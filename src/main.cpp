@@ -32,10 +32,14 @@
 #include <QHBoxLayout>
 #include <QCloseEvent>
 #include <QTimer>
+#include <QHostAddress>
+#include <QTcpServer>
+#include <QTcpSocket>
 
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <vector>
 
 namespace {
@@ -74,6 +78,13 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString generatedSeed() { return QString::number(QRandomGenerator::global()->generate64(), 16).toUpper(); }
+int availableLocalPort() {
+    QTcpServer reservation;
+    if (!reservation.listen(QHostAddress::LocalHost, 0)) return 0;
+    const int port = reservation.serverPort();
+    reservation.close();
+    return port;
+}
 
 QString gameCardStyle() {
     return QStringLiteral("QFrame#card{background:#171a20;border:1px solid #2b3038;border-radius:10px;}");
@@ -147,8 +158,37 @@ public:
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
+        startupConnectTimer_.setInterval(100);
+        connect(&startupConnectTimer_, &QTimer::timeout, this, [this] {
+            if (process_.state() == QProcess::NotRunning) {
+                startupConnectTimer_.stop();
+                return;
+            }
+            if (++startupConnectAttempts_ > 40) {
+                startupConnectTimer_.stop();
+                startupSocket_.abort();
+                startupSkipEnabled_ = false;
+                statusLabel_->setText("Game running · intro skip unavailable; controls are unaffected");
+                return;
+            }
+            if (startupSocket_.state() == QAbstractSocket::UnconnectedState)
+                startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
+        });
+        connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
+            startupConnectTimer_.stop();
+            statusLabel_->setText("Game running · intro skip active");
+            scheduleStartupInputs();
+        });
+        connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { startupSocket_.readAll(); });
         connect(&process_, &QProcess::started, this, [this] {
-            statusLabel_->setText(startupSkipEnabled_ ? "Game running · skipping intro" : "Native game running");
+            if (startupSkipEnabled_) {
+                startupConnectAttempts_ = 0;
+                statusLabel_->setText("Game running · connecting intro skip");
+                startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
+                startupConnectTimer_.start();
+            } else {
+                statusLabel_->setText("Native game running");
+            }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
             if (process_.error() == QProcess::FailedToStart)
@@ -156,6 +196,9 @@ public:
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
+                    startupConnectTimer_.stop();
+                    startupSocket_.abort();
+                    ++startupGeneration_;
                     if (!expectedExit_) statusLabel_->setText("Game closed · clear the screen or retry this round.");
                 });
         updateDisplay();
@@ -170,6 +213,24 @@ protected:
     }
 
 private:
+    void scheduleStartupInputs() {
+        const auto generation = ++startupGeneration_;
+        std::istringstream schedule(startupScript_);
+        long frame = 0;
+        std::string action;
+        while (schedule >> frame >> action) {
+            const auto milliseconds = static_cast<int>(std::clamp<long>(frame * 1000 / 60, 0, 60000));
+            const QString name = QString::fromStdString(action);
+            QTimer::singleShot(milliseconds, this, [this, generation, name] {
+                if (generation != startupGeneration_ || process_.state() != QProcess::Running ||
+                    startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+                const QByteArray command = QByteArray("{\"cmd\":\"action\",\"name\":\"") +
+                    name.toUtf8() + "\",\"frames\":6}\n";
+                startupSocket_.write(command);
+                startupSocket_.flush();
+            });
+        }
+    }
     std::vector<std::size_t> allIndexes() const {
         std::vector<std::size_t> result;
         result.reserve(games_.size());
@@ -200,19 +261,13 @@ private:
             return;
         }
         expectedExit_ = false;
-        startupSkipEnabled_ = false;
+        startupSocket_.abort();
+        startupConnectTimer_.stop();
+        startupScript_ = rr::startupInputScriptForGame(game.title);
+        startupPort_ = startupScript_.empty() ? 0 : availableLocalPort();
+        startupSkipEnabled_ = startupPort_ > 0;
         QStringList arguments{qs(game.romPath)};
-        const std::string startupScript = rr::startupInputScriptForGame(game.title);
-        if (!startupScript.empty()) {
-            const QString inputPath = QDir(binary.absolutePath()).filePath("retro-roulette-startup-input.txt");
-            QFile inputFile(inputPath);
-            if (inputFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                const QByteArray contents(startupScript.data(), static_cast<int>(startupScript.size()));
-                startupSkipEnabled_ = inputFile.write(contents) == contents.size();
-                inputFile.close();
-                if (startupSkipEnabled_) arguments << "--window-input" << inputPath;
-            }
-        }
+        if (startupSkipEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
@@ -220,6 +275,9 @@ private:
         statusLabel_->setText(startupSkipEnabled_ ? "Starting game · intro skip queued…" : "Starting native game…");
     }
     void stopGame() {
+        startupConnectTimer_.stop();
+        startupSocket_.abort();
+        ++startupGeneration_;
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
         process_.terminate();
@@ -279,6 +337,12 @@ private:
     QString seed_;
     bool expectedExit_ = false;
     bool startupSkipEnabled_ = false;
+    int startupPort_ = 0;
+    int startupConnectAttempts_ = 0;
+    std::uint64_t startupGeneration_ = 0;
+    std::string startupScript_;
+    QTcpSocket startupSocket_;
+    QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
