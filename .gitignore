@@ -5,6 +5,10 @@ release/
 roms/
 NES_ROMs/
 *.nes
+*.unf
+*.unif
+*.fds
+*.qd
 *.sav
 *.state
 *.user

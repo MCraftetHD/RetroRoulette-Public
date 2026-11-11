@@ -1,0 +1,3 @@
+[submodule "third_party/nesrecomp"]
+	path = third_party/nesrecomp
+	url = https://github.com/mstan/nesrecomp.git
