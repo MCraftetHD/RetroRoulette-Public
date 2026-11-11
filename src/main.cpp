@@ -263,7 +263,11 @@ public:
                 startupConnectTimer_.stop();
                 startupSocket_.abort();
                 debugConnectionEnabled_ = false;
-                statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
+                const auto& stage = stages_.at(stage_);
+                if (games_.at(stage.gameIndex).title == "Yoshi’s Cookie" && stage.gameLevel >= 0)
+                    statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
+                else
+                    statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
             }
             if (startupSocket_.state() == QAbstractSocket::UnconnectedState)
@@ -280,7 +284,13 @@ public:
                 sendCheat(QString("HOLD 0068 %1").arg(level));
                 statusLabel_->setText(QString("Pac-Man level %1 · original startup path enabled · no buttons injected").arg(stage.gameLevel + 1));
             } else if (game.title == "Yoshi’s Cookie" && stage.gameLevel >= 0) {
-                statusLabel_->setText("Yoshi’s Cookie · waiting for the stage-start screen; no buttons will be pressed");
+                const int round = stage.gameLevel / 10 + 1;
+                const int gameStage = stage.gameLevel % 10 + 1;
+                sendCheat(QString("HOLD 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
+                sendCheat(QString("HOLD 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
+                yoshiHoldsActive_ = true;
+                statusLabel_->setText(QString("Yoshi’s Cookie · randomized Round %1 / Stage %2 held until play starts; press Start when ready")
+                    .arg(round).arg(gameStage));
                 levelPollTimer_.start();
                 pollYoshiMode();
             } else if (game.title == "Wario’s Woods") {
@@ -309,6 +319,7 @@ public:
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
                     yoshiReadPending_ = false;
+                    yoshiHoldsActive_ = false;
                     startupSocket_.abort();
                     if (!expectedExit_) statusLabel_->setText("Game closed · clear the screen or retry this round.");
                 });
@@ -324,18 +335,23 @@ protected:
     }
 
 private:
-    void sendCheat(const QString& text) {
-        const QJsonObject request{{"cmd", "cheat"}, {"text", text}};
+    int sendDebugRequest(QJsonObject request) {
+        const int id = nextDebugRequestId_++;
+        request.insert("id", id);
         startupSocket_.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
         startupSocket_.flush();
+        return id;
+    }
+    void sendCheat(const QString& text) {
+        sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
     }
     void pollYoshiMode() {
-        if (yoshiReadPending_ || yoshiLevelWritten_ ||
+        if (yoshiReadPending_ || !yoshiHoldsActive_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
         yoshiReadPending_ = true;
-        const QJsonObject request{{"cmd", "read_ram"}, {"addr", 0x03D9}, {"len", 1}};
-        startupSocket_.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
-        startupSocket_.flush();
+        // One contiguous read covers mode $03D9 and the round/stage bytes at
+        // $040B/$040C, so the overlay only claims success after readback.
+        yoshiReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x03D9}, {"len", 0x34}});
     }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
@@ -343,21 +359,39 @@ private:
         while ((newline = debugResponseBuffer_.indexOf('\n')) >= 0) {
             const QByteArray line = debugResponseBuffer_.left(newline).trimmed();
             debugResponseBuffer_.remove(0, newline + 1);
-            if (!yoshiReadPending_) continue;
-            yoshiReadPending_ = false;
             const auto response = QJsonDocument::fromJson(line).object();
-            const QString mode = response.value("hex").toString().toUpper();
-            if (!response.value("ok").toBool() || (mode != "14" && mode != "05")) continue;
+            if (!yoshiReadPending_ || response.value("id").toInt(-1) != yoshiReadRequestId_) continue;
+            yoshiReadPending_ = false;
+            if (!response.value("ok").toBool()) continue;
             const auto& stage = stages_.at(stage_);
             if (games_.at(stage.gameIndex).title != "Yoshi’s Cookie" || stage.gameLevel < 0) continue;
             const int round = stage.gameLevel / 10 + 1;
             const int gameStage = stage.gameLevel % 10 + 1;
-            sendCheat(QString("POKE 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
-            sendCheat(QString("POKE 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
-            yoshiLevelWritten_ = true;
-            levelPollTimer_.stop();
-            statusLabel_->setText(QString("Yoshi’s Cookie · round %1, stage %2 set · press Start when ready")
-                .arg(round).arg(gameStage));
+            const QString memory = response.value("hex").toString().toUpper();
+            if (memory.size() < 0x34 * 2) continue;
+            const QString mode = memory.mid(0, 2);
+            bool roundOk = false, stageOk = false;
+            const int actualRound = memory.mid(0x32 * 2, 2).toInt(&roundOk, 16);
+            const int actualStage = memory.mid(0x33 * 2, 2).toInt(&stageOk, 16);
+            if (!roundOk || !stageOk || actualRound != round || actualStage != gameStage) {
+                statusLabel_->setText(QString("Yoshi’s Cookie · applying Round %1 / Stage %2 (RAM readback %3 / %4)")
+                    .arg(round).arg(gameStage).arg(actualRound).arg(actualStage));
+                continue;
+            }
+            if (mode == "14") {
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; press Start when ready")
+                    .arg(round).arg(gameStage));
+            } else if (mode == "05" || mode == "02") {
+                // The game has left its explicit push-Start screen and is
+                // loading/playing; release the holds so later stage progress
+                // remains under the game's control.
+                sendCheat("UNHOLD 040B");
+                sendCheat("UNHOLD 040C");
+                yoshiHoldsActive_ = false;
+                levelPollTimer_.stop();
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; holds released")
+                    .arg(round).arg(gameStage));
+            }
         }
     }
     std::vector<std::size_t> allIndexes() const {
@@ -406,7 +440,8 @@ private:
         levelPollTimer_.stop();
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
-        yoshiLevelWritten_ = false;
+        yoshiHoldsActive_ = false;
+        nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
         debugConnectionEnabled_ = startupPort_ > 0;
         QString runtimeRom;
@@ -427,6 +462,7 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         yoshiReadPending_ = false;
+        yoshiHoldsActive_ = false;
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
@@ -489,8 +525,10 @@ private:
     bool debugConnectionEnabled_ = false;
     int startupPort_ = 0;
     int startupConnectAttempts_ = 0;
+    int nextDebugRequestId_ = 1;
+    int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
-    bool yoshiLevelWritten_ = false;
+    bool yoshiHoldsActive_ = false;
     QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
