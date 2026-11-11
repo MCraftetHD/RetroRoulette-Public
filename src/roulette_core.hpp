@@ -13,6 +13,7 @@ struct Game {
     int difficulty = 1;
     std::string romPath;
     std::string executablePath;
+    std::string buildFlavor;
 };
 
 struct Stage {
