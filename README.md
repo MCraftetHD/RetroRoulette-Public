@@ -103,8 +103,9 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 - Default goal: **30 screens**; configurable from 1 to 100.
 - Default shared life pool: **3 hearts**; configurable from 1 to 9.
 - A player-entered seed reproduces the same game order. Games with higher fixed ratings are favored later in the run.
-- **Screen Clear** advances to the next native game. **Lose a Heart** spends one global heart and retries the current screen; zero hearts ends the run.
-- Generic game completion/death detection is not automatic yet. The player confirms the result in the native overlay. Per-title completion hooks can be added as the recompiler/runtime integration matures.
+- **Next Game · Screen Clear** advances to the next native game. **Lose a Heart** spends one global heart and retries the current screen; zero hearts ends the run.
+- The launcher best-effort advances startup screens with a short, title-specific Start/confirm input schedule for the three catalog games. Inputs are limited to the first three seconds and may need tuning if a title's menu timing differs.
+- The launcher does not yet detect level completion/death automatically. After clearing a level, use **Next Game · Screen Clear** in the overlay; the next roulette game then launches.
 - The library is A–Z by default; click the **Game** or **Console** column header to sort by that field. The current build targets NES; other consoles are future work.
 - ROMs, built executables, and settings are kept in per-user app-data directories.
 

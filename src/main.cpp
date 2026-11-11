@@ -127,7 +127,7 @@ public:
         root->addLayout(meta);
 
         auto* actions = new QHBoxLayout;
-        clearButton_ = new QPushButton("✳   SCREEN CLEAR   ↗");
+        clearButton_ = new QPushButton("✳   NEXT GAME · SCREEN CLEAR   ↗");
         clearButton_->setObjectName("primary");
         loseButton_ = new QPushButton("♥  LOSE A HEART");
         quitButton_ = new QPushButton("QUIT RUN");
@@ -135,7 +135,7 @@ public:
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
-        auto* help = new QLabel("The roulette overlay stays on top. Clear or lose a heart here to move the run along.");
+        auto* help = new QLabel("Game-level clears are not detected automatically yet. After a clear, choose NEXT GAME; LOSE A HEART retries this game.");
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
 
@@ -147,7 +147,9 @@ public:
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
-        connect(&process_, &QProcess::started, this, [this] { statusLabel_->setText("Native game running"); });
+        connect(&process_, &QProcess::started, this, [this] {
+            statusLabel_->setText(startupSkipEnabled_ ? "Game running · skipping intro" : "Native game running");
+        });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
             if (process_.error() == QProcess::FailedToStart)
                 statusLabel_->setText("Could not start this native build. Check its path and permissions.");
@@ -198,11 +200,24 @@ private:
             return;
         }
         expectedExit_ = false;
+        startupSkipEnabled_ = false;
+        QStringList arguments{qs(game.romPath)};
+        const std::string startupScript = rr::startupInputScriptForGame(game.title);
+        if (!startupScript.empty()) {
+            const QString inputPath = QDir(binary.absolutePath()).filePath("retro-roulette-startup-input.txt");
+            QFile inputFile(inputPath);
+            if (inputFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                const QByteArray contents(startupScript.data(), static_cast<int>(startupScript.size()));
+                startupSkipEnabled_ = inputFile.write(contents) == contents.size();
+                inputFile.close();
+                if (startupSkipEnabled_) arguments << "--window-input" << inputPath;
+            }
+        }
         process_.setProgram(binary.absoluteFilePath());
-        process_.setArguments({qs(game.romPath)});
+        process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
         process_.start();
-        statusLabel_->setText("Starting native game…");
+        statusLabel_->setText(startupSkipEnabled_ ? "Starting game · intro skip queued…" : "Starting native game…");
     }
     void stopGame() {
         if (process_.state() == QProcess::NotRunning) return;
@@ -263,6 +278,7 @@ private:
     int lives_ = 3;
     QString seed_;
     bool expectedExit_ = false;
+    bool startupSkipEnabled_ = false;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
