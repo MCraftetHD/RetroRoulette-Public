@@ -283,6 +283,13 @@ public:
             pollYoshiMode();
             pollWarioMode();
         });
+        warioStartDelayTimer_.setSingleShot(true);
+        connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
+            if (!warioHoldActive_ || warioStartPhase_ != 2 ||
+                startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+            sendCheat("POKE 6292 17");
+            warioStartPhase_ = 3;
+        });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
             const auto& stage = stages_.at(stage_);
@@ -297,7 +304,8 @@ public:
                 sendCheat(QString("HOLD 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
                 sendCheat(QString("HOLD 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
                 yoshiHoldsActive_ = true;
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; waiting to auto-start")
+                yoshiStartPhase_ = 0;
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; entering by RAM state")
                     .arg(round).arg(gameStage));
                 levelPollTimer_.start();
                 pollYoshiMode();
@@ -306,7 +314,8 @@ public:
                 const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 6291 %1").arg(value));
                 warioHoldActive_ = true;
-                statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; automatically entering the game")
+                warioStartPhase_ = 0;
+                statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
                     .arg(level));
                 levelPollTimer_.start();
                 pollWarioMode();
@@ -335,11 +344,13 @@ public:
                 [this](int, QProcess::ExitStatus) {
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
+                    warioStartDelayTimer_.stop();
                     yoshiReadPending_ = false;
                     yoshiHoldsActive_ = false;
-                    yoshiStartSent_ = false;
+                    yoshiStartPhase_ = 0;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
+                    warioStartPhase_ = 0;
                     startupSocket_.abort();
                     if (!expectedExit_) statusLabel_->setText("Game closed · clear the level or retry this round.");
                 });
@@ -365,9 +376,6 @@ private:
     void sendCheat(const QString& text) {
         sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
     }
-    void sendPad(const QString& buttons, int frames = 2) {
-        sendDebugRequest(QJsonObject{{"cmd", "pad"}, {"buttons", buttons}, {"frames", frames}});
-    }
     void pollYoshiMode() {
         if (yoshiReadPending_ || !yoshiHoldsActive_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
@@ -380,9 +388,10 @@ private:
         if (warioReadPending_ || !warioHoldActive_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
         warioReadPending_ = true;
-        // $0036-$0037 is the runner-verified live game-state pointer. The
-        // original ROM reaches $DA19 when its selected round has loaded.
-        warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0036}, {"len", 2}});
+        // $6291 is the selected round and $6292 is the game's RAM-driven
+        // startup/menu state. Reading both lets us advance the native state
+        // machine without taking ownership of the player's controller.
+        warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
     }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
@@ -394,14 +403,32 @@ private:
             const int responseId = response.value("id").toInt(-1);
             if (warioReadPending_ && responseId == warioReadRequestId_) {
                 warioReadPending_ = false;
-                if (response.value("ok").toBool() &&
-                    response.value("hex").toString().toUpper() == QStringLiteral("19DA")) {
-                    const auto& stage = stages_.at(stage_);
-                    const int level = stage.gameLevel + 1;
+                if (!response.value("ok").toBool()) continue;
+                const auto& stage = stages_.at(stage_);
+                const int level = stage.gameLevel + 1;
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 4) continue;
+                bool roundOk = false;
+                const int actualRound = memory.mid(0, 2).toInt(&roundOk, 16);
+                if (!roundOk || actualRound != stage.gameLevel) continue;
+                const QString scene = memory.mid(2, 2);
+                if (warioStartPhase_ == 0 && scene == "01") {
+                    sendCheat("POKE 6292 04");
+                    warioStartPhase_ = 1;
+                    statusLabel_->setText(QString("Wario’s Woods · Round %1 queued through game RAM")
+                        .arg(level));
+                } else if (warioStartPhase_ == 1 && scene == "05") {
+                    sendCheat("POKE 6292 07");
+                    warioStartPhase_ = 2;
+                    warioStartDelayTimer_.start(1800);
+                    statusLabel_->setText(QString("Wario’s Woods · Round %1 set; preparing game start")
+                        .arg(level));
+                } else if (warioStartPhase_ == 3 && scene == "00") {
                     sendCheat("UNHOLD 6291");
                     warioHoldActive_ = false;
+                    warioStartPhase_ = 4;
                     levelPollTimer_.stop();
-                    statusLabel_->setText(QString("Wario’s Woods · Round %1 loaded; selection released")
+                    statusLabel_->setText(QString("Wario’s Woods · Round %1 loaded; RAM hold released")
                         .arg(level));
                 }
                 continue;
@@ -424,22 +451,32 @@ private:
                     .arg(round).arg(gameStage).arg(actualRound).arg(actualStage));
                 continue;
             }
-            if (mode == "14") {
-                if (!yoshiStartSent_) {
-                    sendPad("start");
-                    yoshiStartSent_ = true;
-                }
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; auto-starting")
+            if (yoshiStartPhase_ == 0 && mode == "01") {
+                // Move through the game's native menu states with its mode
+                // byte; never synthesize pad input.
+                sendCheat("POKE 03D9 12");
+                yoshiStartPhase_ = 1;
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 selected; opening game menu")
                     .arg(round).arg(gameStage));
-            } else if (mode == "05" || mode == "02") {
-                // The game has left its explicit push-Start screen and is
-                // loading/playing; release the holds so later stage progress
-                // remains under the game's control.
+            } else if (yoshiStartPhase_ == 1 && mode == "12") {
+                sendCheat("POKE 03D9 13");
+                yoshiStartPhase_ = 2;
+            } else if (yoshiStartPhase_ == 2 && mode == "13") {
+                sendCheat("POKE 03D9 14");
+                yoshiStartPhase_ = 3;
+            } else if (yoshiStartPhase_ == 3 && mode == "14") {
+                sendCheat("POKE 03D9 02");
+                yoshiStartPhase_ = 4;
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
+                    .arg(round).arg(gameStage));
+            } else if (yoshiStartPhase_ == 4 && (mode == "05" || mode == "02")) {
+                // The game has entered loading/play; release the holds so
+                // later stage progression remains under its own control.
                 sendCheat("UNHOLD 040B");
                 sendCheat("UNHOLD 040C");
                 yoshiHoldsActive_ = false;
                 levelPollTimer_.stop();
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; holds released")
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
                     .arg(round).arg(gameStage));
             }
         }
@@ -492,12 +529,14 @@ private:
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
+        warioStartDelayTimer_.stop();
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
-        yoshiStartSent_ = false;
+        yoshiStartPhase_ = 0;
         warioReadPending_ = false;
         warioHoldActive_ = false;
+        warioStartPhase_ = 0;
         nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
         debugConnectionEnabled_ = startupPort_ > 0;
@@ -509,22 +548,6 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
-        if (debugConnectionEnabled_ && game.title == "Wario’s Woods" && stages_.at(stage_).gameLevel >= 0) {
-            const QString inputDirectory = appDataRoot() + "/inputs";
-            QDir().mkpath(inputDirectory);
-            const QString inputPath = inputDirectory + "/wario-auto-start.txt";
-            const QByteArray route =
-                "180 START\n182 -\n"
-                "240 START\n242 -\n"
-                "500 A\n502 -\n"
-                "600 START\n602 -\n";
-            QSaveFile inputFile(inputPath);
-            if (!inputFile.open(QIODevice::WriteOnly) || inputFile.write(route) != route.size() || !inputFile.commit()) {
-                statusLabel_->setText("Could not prepare Wario’s automatic level-start controls.");
-                return;
-            }
-            arguments << "--window-input" << inputPath;
-        }
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
@@ -534,11 +557,13 @@ private:
     void stopGame() {
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
+        warioStartDelayTimer_.stop();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
-        yoshiStartSent_ = false;
+        yoshiStartPhase_ = 0;
         warioReadPending_ = false;
         warioHoldActive_ = false;
+        warioStartPhase_ = 0;
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
@@ -605,13 +630,15 @@ private:
     int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
     bool yoshiHoldsActive_ = false;
-    bool yoshiStartSent_ = false;
+    int yoshiStartPhase_ = 0;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
+    int warioStartPhase_ = 0;
     QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
+    QTimer warioStartDelayTimer_;
     QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
@@ -700,6 +727,9 @@ private:
         brand->setStyleSheet("font-size:12px;font-weight:800;letter-spacing:2px;");
         top->addWidget(brand);
         top->addStretch();
+        auto* versionTag = new QLabel("NATIVE DESKTOP  ·  " + QStringLiteral(RR_VERSION));
+        versionTag->setStyleSheet("color:#9b9fa6;font:10px monospace;letter-spacing:.4px;");
+        top->addWidget(versionTag);
         outer->addLayout(top);
 
         auto* hero = new QHBoxLayout;
