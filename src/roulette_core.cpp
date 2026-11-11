@@ -49,8 +49,17 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         }
         std::discrete_distribution<std::size_t> choose(weights.begin(), weights.end());
         const auto gameIndex = candidates[choose(rng)];
-        const int gameLevel = games[gameIndex].title == "Pac-Man"
-            ? std::min(static_cast<int>(i), 254) : -1;
+        int gameLevel = -1;
+        if (games[gameIndex].title == "Pac-Man") {
+            gameLevel = std::min(static_cast<int>(i), 254);
+        } else if (games[gameIndex].title == "Yoshi’s Cookie") {
+            // Round/stage rise with run progress, with a seeded choice inside
+            // the unlocked range so the same run can jump around instead of
+            // replaying a single linear progression.
+            const int highestLevel = static_cast<int>(std::round(progress * 99.0));
+            std::uniform_int_distribution<int> chooseLevel(0, highestLevel);
+            gameLevel = chooseLevel(rng);
+        }
         result.push_back({gameIndex, i + 1,
                           std::clamp(static_cast<int>(std::ceil(1.0 + progress * 4.0)), 1, 5),
                           gameLevel});
@@ -58,12 +67,4 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
     return result;
 }
 
-std::string startupInputScriptForGame(const std::string& gameTitle) {
-    // Short, finite actions only; routed through the runner's action API so
-    // player input remains independent and normal controls stay responsive.
-    if (gameTitle == "Pac-Man") return "90 start\n180 a\n240 start\n";
-    if (gameTitle == "Yoshi’s Cookie") return "90 start\n180 a\n";
-    if (gameTitle == "Wario’s Woods") return "90 start\n180 a\n";
-    return {};
-}
 } // namespace rr

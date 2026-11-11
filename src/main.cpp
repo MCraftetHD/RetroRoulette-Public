@@ -25,6 +25,8 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QTableWidget>
@@ -39,7 +41,6 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <vector>
 
 namespace {
@@ -146,7 +147,7 @@ public:
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
-        auto* help = new QLabel("Game-level clears are not detected automatically yet. After a clear, choose NEXT GAME; LOSE A HEART retries this game.");
+        auto* help = new QLabel("Use the game’s own controls to start and play. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
 
@@ -167,33 +168,38 @@ public:
             if (++startupConnectAttempts_ > 40) {
                 startupConnectTimer_.stop();
                 startupSocket_.abort();
-                startupSkipEnabled_ = false;
-                statusLabel_->setText("Game running · intro skip unavailable; controls are unaffected");
+                debugConnectionEnabled_ = false;
+                statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
             }
             if (startupSocket_.state() == QAbstractSocket::UnconnectedState)
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
         });
+        levelPollTimer_.setInterval(200);
+        connect(&levelPollTimer_, &QTimer::timeout, this, [this] { pollYoshiMode(); });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
             const auto& stage = stages_.at(stage_);
-            if (stage.gameLevel >= 0) {
+            const auto& game = games_.at(stage.gameIndex);
+            if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
                 const QString level = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
-                const QByteArray command = QByteArray("{\"cmd\":\"cheat\",\"text\":\"HOLD 0068 ") +
-                    level.toUtf8() + "\"}\n";
-                startupSocket_.write(command);
-                startupSocket_.flush();
-                statusLabel_->setText(QString("Game running · Pac-Man level %1 · skipping intro").arg(stage.gameLevel + 1));
+                sendCheat(QString("HOLD 0068 %1").arg(level));
+                statusLabel_->setText(QString("Pac-Man level %1 selected · use game controls to begin").arg(stage.gameLevel + 1));
+            } else if (game.title == "Yoshi’s Cookie" && stage.gameLevel >= 0) {
+                statusLabel_->setText("Yoshi’s Cookie · waiting for the stage-start screen; no buttons will be pressed");
+                levelPollTimer_.start();
+                pollYoshiMode();
+            } else if (game.title == "Wario’s Woods") {
+                statusLabel_->setText("Wario’s Woods · direct original-ROM stage selection is not verified; controls remain manual");
             } else {
-                statusLabel_->setText("Game running · intro skip active");
+                statusLabel_->setText("Game running · all controls remain manual");
             }
-            scheduleStartupInputs();
         });
-        connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { startupSocket_.readAll(); });
+        connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
         connect(&process_, &QProcess::started, this, [this] {
-            if (startupSkipEnabled_) {
+            if (debugConnectionEnabled_) {
                 startupConnectAttempts_ = 0;
-                statusLabel_->setText("Game running · connecting intro skip");
+                statusLabel_->setText("Game running · connecting state helper");
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
                 startupConnectTimer_.start();
             } else {
@@ -207,8 +213,9 @@ public:
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
                     startupConnectTimer_.stop();
+                    levelPollTimer_.stop();
+                    yoshiReadPending_ = false;
                     startupSocket_.abort();
-                    ++startupGeneration_;
                     if (!expectedExit_) statusLabel_->setText("Game closed · clear the screen or retry this round.");
                 });
         updateDisplay();
@@ -223,22 +230,40 @@ protected:
     }
 
 private:
-    void scheduleStartupInputs() {
-        const auto generation = ++startupGeneration_;
-        std::istringstream schedule(startupScript_);
-        long frame = 0;
-        std::string action;
-        while (schedule >> frame >> action) {
-            const auto milliseconds = static_cast<int>(std::clamp<long>(frame * 1000 / 60, 0, 60000));
-            const QString name = QString::fromStdString(action);
-            QTimer::singleShot(milliseconds, this, [this, generation, name] {
-                if (generation != startupGeneration_ || process_.state() != QProcess::Running ||
-                    startupSocket_.state() != QAbstractSocket::ConnectedState) return;
-                const QByteArray command = QByteArray("{\"cmd\":\"action\",\"name\":\"") +
-                    name.toUtf8() + "\",\"frames\":6}\n";
-                startupSocket_.write(command);
-                startupSocket_.flush();
-            });
+    void sendCheat(const QString& text) {
+        const QJsonObject request{{"cmd", "cheat"}, {"text", text}};
+        startupSocket_.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        startupSocket_.flush();
+    }
+    void pollYoshiMode() {
+        if (yoshiReadPending_ || yoshiLevelWritten_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        yoshiReadPending_ = true;
+        const QJsonObject request{{"cmd", "read_ram"}, {"addr", 0x03D9}, {"len", 1}};
+        startupSocket_.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+        startupSocket_.flush();
+    }
+    void handleDebugResponses() {
+        debugResponseBuffer_ += startupSocket_.readAll();
+        int newline = -1;
+        while ((newline = debugResponseBuffer_.indexOf('\n')) >= 0) {
+            const QByteArray line = debugResponseBuffer_.left(newline).trimmed();
+            debugResponseBuffer_.remove(0, newline + 1);
+            if (!yoshiReadPending_) continue;
+            yoshiReadPending_ = false;
+            const auto response = QJsonDocument::fromJson(line).object();
+            const QString mode = response.value("hex").toString().toUpper();
+            if (!response.value("ok").toBool() || (mode != "14" && mode != "05")) continue;
+            const auto& stage = stages_.at(stage_);
+            if (games_.at(stage.gameIndex).title != "Yoshi’s Cookie" || stage.gameLevel < 0) continue;
+            const int round = stage.gameLevel / 10 + 1;
+            const int gameStage = stage.gameLevel % 10 + 1;
+            sendCheat(QString("POKE 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
+            sendCheat(QString("POKE 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
+            yoshiLevelWritten_ = true;
+            levelPollTimer_.stop();
+            statusLabel_->setText(QString("Yoshi’s Cookie · round %1, stage %2 set · press Start when ready")
+                .arg(round).arg(gameStage));
         }
     }
     std::vector<std::size_t> allIndexes() const {
@@ -253,10 +278,15 @@ private:
         const auto& game = games_.at(stage.gameIndex);
         titleLabel_->setText(QString("SCREEN %1 <span style='color:#c5f36b'>/ %2</span> — %3")
             .arg(static_cast<int>(stage_ + 1), 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')).arg(qs(game.title).toHtmlEscaped()));
-        if (stage.gameLevel >= 0) {
-            subtitleLabel_->setText(QString("%1 · Pac-Man level %2 · %3/5 difficulty · pressure %4/5")
+        if (stage.gameLevel >= 0 && game.title == "Pac-Man") {
+            subtitleLabel_->setText(QString("%1 · level %2 · %3/5 difficulty · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (stage.gameLevel >= 0 && game.title == "Yoshi’s Cookie") {
+            subtitleLabel_->setText(QString("%1 · round %2, stage %3 · %4/5 difficulty · pressure %5/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel / 10 + 1),
+                     QString::number(stage.gameLevel % 10 + 1), QString::number(game.difficulty),
+                     QString::number(stage.pressure)));
         } else {
             subtitleLabel_->setText(QString("%1 · %2/5 difficulty · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -279,21 +309,25 @@ private:
         expectedExit_ = false;
         startupSocket_.abort();
         startupConnectTimer_.stop();
-        startupScript_ = rr::startupInputScriptForGame(game.title);
-        startupPort_ = startupScript_.empty() ? 0 : availableLocalPort();
-        startupSkipEnabled_ = startupPort_ > 0;
+        levelPollTimer_.stop();
+        debugResponseBuffer_.clear();
+        yoshiReadPending_ = false;
+        yoshiLevelWritten_ = false;
+        startupPort_ = availableLocalPort();
+        debugConnectionEnabled_ = startupPort_ > 0;
         QStringList arguments{qs(game.romPath)};
-        if (startupSkipEnabled_) arguments << "--tcp" << QString::number(startupPort_);
+        if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
         process_.start();
-        statusLabel_->setText(startupSkipEnabled_ ? "Starting game · intro skip queued…" : "Starting native game…");
+        statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
     void stopGame() {
         startupConnectTimer_.stop();
+        levelPollTimer_.stop();
+        yoshiReadPending_ = false;
         startupSocket_.abort();
-        ++startupGeneration_;
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
         process_.terminate();
@@ -352,12 +386,14 @@ private:
     int lives_ = 3;
     QString seed_;
     bool expectedExit_ = false;
-    bool startupSkipEnabled_ = false;
+    bool debugConnectionEnabled_ = false;
     int startupPort_ = 0;
     int startupConnectAttempts_ = 0;
-    std::uint64_t startupGeneration_ = 0;
-    std::string startupScript_;
+    bool yoshiReadPending_ = false;
+    bool yoshiLevelWritten_ = false;
+    QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
+    QTimer levelPollTimer_;
     QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;

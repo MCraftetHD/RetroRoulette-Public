@@ -19,7 +19,8 @@ struct Stage {
     std::size_t gameIndex = 0;
     int number = 0;
     int pressure = 1;
-    // Pac-Man's in-ROM level counter (zero-based); -1 for other titles.
+    // Pac-Man's zero-based level or Yoshi's Cookie's zero-based round/stage
+    // index (10 rounds x 10 stages); -1 where the original ROM is not mapped.
     int gameLevel = -1;
 };
 
@@ -29,8 +30,4 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const std::string& seed);
 std::uint32_t seedValue(const std::string& seed);
 
-// Best-effort title/menu actions for the supported games, in emulated frames.
-// The launcher sends these through NESRecomp's local debug action interface so
-// they compose with physical keyboard/controller input.
-std::string startupInputScriptForGame(const std::string& gameTitle);
 } // namespace rr
