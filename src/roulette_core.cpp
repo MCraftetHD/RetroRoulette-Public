@@ -33,15 +33,27 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
     for (int i = 0; i < goal; ++i) {
         const double progress = goal == 1 ? 1.0 : static_cast<double>(i) / (goal - 1);
         const double target = 1.0 + progress * (hardest - 1);
-        std::vector<double> weights;
-        weights.reserve(eligible.size());
+        std::vector<std::size_t> candidates;
+        const bool hasAlternative = i > 0 && std::any_of(eligible.begin(), eligible.end(), [&](std::size_t index) {
+            return index != result.back().gameIndex;
+        });
         for (const auto index : eligible) {
+            if (!hasAlternative || index != result.back().gameIndex) candidates.push_back(index);
+        }
+
+        std::vector<double> weights;
+        weights.reserve(candidates.size());
+        for (const auto index : candidates) {
             const int rating = std::clamp(games[index].difficulty, 1, 5);
             weights.push_back(std::exp(-std::abs(rating - target) * 1.4));
         }
         std::discrete_distribution<std::size_t> choose(weights.begin(), weights.end());
-        result.push_back({eligible[choose(rng)], i + 1,
-                          std::clamp(static_cast<int>(std::ceil(1.0 + progress * 4.0)), 1, 5)});
+        const auto gameIndex = candidates[choose(rng)];
+        const int gameLevel = games[gameIndex].title == "Pac-Man"
+            ? std::min(static_cast<int>(i), 254) : -1;
+        result.push_back({gameIndex, i + 1,
+                          std::clamp(static_cast<int>(std::ceil(1.0 + progress * 4.0)), 1, 5),
+                          gameLevel});
     }
     return result;
 }
@@ -49,7 +61,7 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
 std::string startupInputScriptForGame(const std::string& gameTitle) {
     // Short, finite actions only; routed through the runner's action API so
     // player input remains independent and normal controls stay responsive.
-    if (gameTitle == "Pac-Man") return "90 start\n";
+    if (gameTitle == "Pac-Man") return "90 start\n180 a\n240 start\n";
     if (gameTitle == "Yoshi’s Cookie") return "90 start\n180 a\n";
     if (gameTitle == "Wario’s Woods") return "90 start\n180 a\n";
     return {};

@@ -1,6 +1,7 @@
 #include "roulette_core.hpp"
 #include "rom_catalog.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
 #include <set>
@@ -26,7 +27,7 @@ int main() {
         catalogTitles.insert(rom.gameTitle);
     }
     check(catalogTitles.size() == 3);
-    check(rr::startupInputScriptForGame("Pac-Man") == "90 start\n");
+    check(rr::startupInputScriptForGame("Pac-Man") == "90 start\n180 a\n240 start\n");
     check(rr::startupInputScriptForGame("Yoshi’s Cookie") == "90 start\n180 a\n");
     check(rr::startupInputScriptForGame("Wario’s Woods") == "90 start\n180 a\n");
     check(rr::startupInputScriptForGame("Unknown game").empty());
@@ -40,13 +41,29 @@ int main() {
     const auto second = rr::makeRun(games, all, 30, "fixed-seed");
     check(first.size() == 30);
     check(first.front().number == 1 && first.back().number == 30);
+    std::set<int> pacmanLevels;
     for (std::size_t i = 0; i < first.size(); ++i) {
         check(first[i].gameIndex == second[i].gameIndex);
         check(first[i].pressure >= 1 && first[i].pressure <= 5);
         check(first[i].gameIndex < games.size());
+        if (i > 0) check(first[i].gameIndex != first[i - 1].gameIndex);
+        if (first[i].gameIndex == 0) {
+            check(first[i].gameLevel == static_cast<int>(i));
+            pacmanLevels.insert(first[i].gameLevel);
+        } else {
+            check(first[i].gameLevel == -1);
+        }
     }
+    check(!pacmanLevels.empty());
+    check(pacmanLevels.size() == static_cast<std::size_t>(std::count_if(first.begin(), first.end(),
+        [](const rr::Stage& stage) { return stage.gameIndex == 0; })));
     const auto solo = rr::makeRun(games, {1}, 4, "solo");
-    for (const auto& stage : solo) check(stage.gameIndex == 1);
+    for (const auto& stage : solo) check(stage.gameIndex == 1 && stage.gameLevel == -1);
+    const auto pacmanOnly = rr::makeRun(games, {0}, 4, "pacman-only");
+    for (std::size_t i = 0; i < pacmanOnly.size(); ++i) {
+        check(pacmanOnly[i].gameIndex == 0);
+        check(pacmanOnly[i].gameLevel == static_cast<int>(i));
+    }
     bool threw = false;
     try { (void)rr::makeRun(games, {}, 10, "empty"); }
     catch (const std::invalid_argument&) { threw = true; }

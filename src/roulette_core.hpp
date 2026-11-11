@@ -19,6 +19,8 @@ struct Stage {
     std::size_t gameIndex = 0;
     int number = 0;
     int pressure = 1;
+    // Pac-Man's in-ROM level counter (zero-based); -1 for other titles.
+    int gameLevel = -1;
 };
 
 std::vector<Stage> makeRun(const std::vector<Game>& games,

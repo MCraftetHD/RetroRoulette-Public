@@ -176,7 +176,17 @@ public:
         });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
-            statusLabel_->setText("Game running · intro skip active");
+            const auto& stage = stages_.at(stage_);
+            if (stage.gameLevel >= 0) {
+                const QString level = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
+                const QByteArray command = QByteArray("{\"cmd\":\"cheat\",\"text\":\"HOLD 0068 ") +
+                    level.toUtf8() + "\"}\n";
+                startupSocket_.write(command);
+                startupSocket_.flush();
+                statusLabel_->setText(QString("Game running · Pac-Man level %1 · skipping intro").arg(stage.gameLevel + 1));
+            } else {
+                statusLabel_->setText("Game running · intro skip active");
+            }
             scheduleStartupInputs();
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { startupSocket_.readAll(); });
@@ -243,8 +253,14 @@ private:
         const auto& game = games_.at(stage.gameIndex);
         titleLabel_->setText(QString("SCREEN %1 <span style='color:#c5f36b'>/ %2</span> — %3")
             .arg(static_cast<int>(stage_ + 1), 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')).arg(qs(game.title).toHtmlEscaped()));
-        subtitleLabel_->setText(QString("%1 · %2/5 difficulty · pressure %3/5")
-            .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
+        if (stage.gameLevel >= 0) {
+            subtitleLabel_->setText(QString("%1 · Pac-Man level %2 · %3/5 difficulty · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else {
+            subtitleLabel_->setText(QString("%1 · %2/5 difficulty · pressure %3/5")
+                .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
+        }
         seedLabel_->setText("SEED  " + seed_);
         progress_->setRange(0, goal_);
         progress_->setValue(static_cast<int>(stage_));
