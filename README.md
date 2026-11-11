@@ -1,6 +1,6 @@
 # Retro Roulette
 
-Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. It does **not** include any game ROMs.
+Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the three ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
 
 Import a legally obtained NES ROM, choose **Build Native**, and Retro Roulette invokes NESRecomp's cycle-game CMake project to generate code and compile a native SDL game executable for the current OS. **Only exact ROMs in the built-in hash catalog are admitted**—filenames and mapper headers alone never qualify a game. Build products and imported ROMs stay in the user's application-data directory; no prebuilt game executable needs to be supplied.
 
@@ -80,59 +80,23 @@ The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 developm
 
 ## Supported ROM catalog and fixed difficulty
 
-Only the exact cartridge dumps below are accepted. The launcher checks **both file size and full-file SHA-1**; a matching filename, title string, mapper, or approximate/modified image is not sufficient. SHA-1/size metadata is based on the [libretro No-Intro NES DAT](https://github.com/libretro/libretro-database/blob/master/dat/Nintendo%20-%20Nintendo%20Entertainment%20System.dat). No ROM bytes are included here or in the launcher package.
+This test catalog contains **only the three ROM files already in this repository**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are calculated directly from the checked-in test files and mirrored in `src/rom_catalog.cpp`.
 
-Difficulty is a fixed catalog indicator of a game's ordinary difficulty, not a per-run setting. It is set by the matched hash record and cannot be edited. The selected games' ratings are used to bias roulette order toward harder titles later.
+The difficulty stars are fixed normal-game indicators, not player settings. The rating is attached to the exact hash match and cannot be edited.
 
-| Supported game | Fixed difficulty | Accepted revisions |
+| Supported game | Fixed difficulty | ROM file in this private test checkout |
 | --- | --- | --- |
-| Pac-Man | ★☆☆☆☆ | USA (Namco), Europe, Japan (English Rev 1) |
-| Duck Hunt | ★☆☆☆☆ | World |
-| Dr. Mario | ★★☆☆☆ | Europe, Japan/USA English, Japan/USA English Rev 1 |
-| Yoshi | ★★☆☆☆ | USA, Japan (Yoshi no Tamago) |
-| Yoshi’s Cookie | ★★☆☆☆ | USA, Europe |
-| Super Mario Bros. | ★★☆☆☆ | World |
-| Wario’s Woods | ★★★☆☆ | USA, Europe |
-| The Legend of Zelda | ★★★☆☆ | USA, USA Rev 1, Europe |
-| Gumshoe | ★★★☆☆ | USA/Europe |
-| Metroid | ★★★★☆ | USA, Europe |
-| Faxanadu | ★★★★☆ | USA, USA Rev 1, Europe |
-| Mega Man 3 | ★★★★☆ | USA, Europe, Europe Rev 1 |
-| Mother | ★★★★☆ | Japan |
+| Pac-Man | ★☆☆☆☆ | `Pac-Man (U) (Namco).nes` |
+| Yoshi’s Cookie | ★★☆☆☆ | `Yoshi's Cookie (U).nes` |
+| Wario’s Woods | ★★★☆☆ | `Wario's Woods (U).nes` |
 
-The exact accepted SHA-1 values and byte sizes are listed here and in `src/rom_catalog.cpp`:
+| Game | Bytes | SHA-1 checked by launcher | NESRecomp mapper |
+| --- | ---: | --- | ---: |
+| Pac-Man | 24592 | `e7d818e128593109b5c480497a050facc0744f1b` | 0 (NROM) |
+| Yoshi’s Cookie | 196624 | `f766507accc0976202c0124d991ddac182cd1aa8` | 4 (MMC3) |
+| Wario’s Woods | 524304 | `f0ba657b91d96062d9dbfbaea81bf6ad4b3e5023` | 4 (MMC3) |
 
-| Game / revision | Bytes | SHA-1 |
-| --- | ---: | --- |
-| Pac-Man — USA (Namco) | 24592 | `ef76cebddc57b7c96cfc95b55dcc712fd5934b2c` |
-| Pac-Man — Europe | 24592 | `ec0402f21653ef0cbe91e5e67d76e84125712124` |
-| Pac-Man — Japan (English Rev 1) | 24592 | `64959ec22c24f28c6bd77352e848d091fd983440` |
-| Duck Hunt — World | 24592 | `f5b310e71129315192c28ef457da16d5fb1bc91e` |
-| Dr. Mario — Europe | 65552 | `e87d760b1c3402011ec0263a890e55d1e063b592` |
-| Dr. Mario — Japan/USA English | 65552 | `d51bf5cabd06ffac94d3b72e6d9bbc0f014ecc9c` |
-| Dr. Mario — Japan/USA English Rev 1 | 65552 | `0f18c2a5760be0647339b0e3cab9183af86fdd8c` |
-| Yoshi — USA | 163856 | `71cc02d4a005c6ad71f1fbf2b3ccd890d65056a3` |
-| Yoshi — Japan (Yoshi no Tamago) | 163856 | `b359987ad511b7fd37c75afd9d7446b359234a39` |
-| Yoshi’s Cookie — USA | 196624 | `b19b67e59dd6bab7977e24e0052de7b48ae214a4` |
-| Yoshi’s Cookie — Europe | 196624 | `7b17dd55f534f87b977ebdc109c62bcfb1e70af3` |
-| Super Mario Bros. — World | 40976 | `33d23c2f2cfa4c9efec87f7bc1321ce3ce6c89bd` |
-| Wario’s Woods — USA | 524304 | `0d6bc457ca0da0210ff45f966dc8116e407e1336` |
-| Wario’s Woods — Europe | 524304 | `a8bb6e01c1e996245652d183192a6131e4e1b840` |
-| The Legend of Zelda — USA | 131088 | `799459548f9636dd263200da494f04058f5540e2` |
-| The Legend of Zelda — USA Rev 1 | 131088 | `4671517d72d09799403f6c672cd2b395933e926e` |
-| The Legend of Zelda — Europe | 131088 | `a91125826c13e9371d212fe1826a3bef40406d9b` |
-| Gumshoe — USA/Europe | 163856 | `1bb98c1e8bc965394304e9556473b40d2459fccf` |
-| Metroid — USA | 131088 | `2080059bea4563ffff7535e6c0a0f3bc2f34b194` |
-| Metroid — Europe | 131088 | `7081920bb09a0a8f38067c367340a3f5e8932c64` |
-| Faxanadu — USA | 262160 | `2e2b95db2be615cf588f0d758e0f7b1ccd81590a` |
-| Faxanadu — USA Rev 1 | 262160 | `bfb085472127eecbe5d89cd8f35bfdda2b4153be` |
-| Faxanadu — Europe | 262160 | `9c178d2247045f0569bb7a86ddd2600a55d25f12` |
-| Mega Man 3 — USA | 393232 | `89bef00ad1c7beb94c072be644d715a233cb3a30` |
-| Mega Man 3 — Europe | 393232 | `526ad2304f3d6cf43f1447ebdfdae99c102d0f27` |
-| Mega Man 3 — Europe Rev 1 | 393232 | `bbf743dad0c81139d82a45d1a13fac1386542324` |
-| Mother — Japan | 393232 | `abd9710251cc5c99152f87b0b4078a3a40fe2950` |
-
-Uncatalogued ROMs are rejected—there is no generic 3★ fallback. Famicom Disk System games are not in this cartridge catalog because they require an additional BIOS. To add another game, add reviewed exact-size/SHA-1 records and a fixed difficulty to `src/rom_catalog.cpp`, then update this README.
+Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. The previous broader title list was not based on the user's supplied ROMs and is intentionally not part of this supported-game catalog. Public releases must remove the private test ROM files; CMake installs only the launcher and NESRecomp source, not the ROMs.
 
 ## Roulette rules
 
@@ -148,7 +112,7 @@ Uncatalogued ROMs are rejected—there is no generic 3★ fallback. Famicom Disk
 
 The app uses the pinned NESRecomp submodule's own `runner/cyc/project` CMake entry point rather than just running the standalone code generator. That entry point builds the host compiler, translates a user-selected ROM, links the generated code with the NES runtime, and produces a native game executable. See upstream [cycle backend project instructions](https://github.com/mstan/nesrecomp/blob/master/runner/cyc/PROJECTS.md), [mapper support](https://github.com/mstan/nesrecomp#mapper-support), and [license](https://github.com/mstan/nesrecomp/blob/master/LICENSE).
 
-The launcher whitelist includes the cartridge titles represented by NESRecomp's public game projects, plus the three initial titles (Pac-Man, Yoshi’s Cookie, and Wario’s Woods). Every accepted revision is listed with its exact file size and SHA-1 above. The original ROM files were removed from this repository; users supply their own matching dumps. Recompiler compatibility still depends on mapper/board support and the particular image; a catalog match permits a build attempt but does not guarantee an error-free playthrough. The Famicom Disk System preview title is intentionally excluded because it requires a separate BIOS image.
+For this implementation pass, the supported catalog is limited to the exact Pac-Man, Yoshi’s Cookie, and Wario’s Woods files in this private development checkout. Each is hash-verified before build and then passed to the NESRecomp cycle-game CMake project. The exact ROM bytes remain local build inputs; no public-release package should include them. The pinned recompiler pipeline was configured and built separately for all three images, and each generated headless native runner completed a 120-frame smoke run. That verifies translation/build/runtime startup for these exact dumps, but not a full playthrough; Yoshi’s Cookie and Wario’s Woods still execute most cycles through the interpreter. The desktop Qt launcher and SDL windowed runners were not built in this environment because Qt 6 and SDL2 development packages are absent.
 
 ## Development tests
 

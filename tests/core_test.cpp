@@ -11,21 +11,21 @@ void check(bool condition) { if (!condition) std::abort(); }
 }
 
 int main() {
-    const auto* pacman = rr::findSupportedRom(24592, "ef76cebddc57b7c96cfc95b55dcc712fd5934b2c");
+    const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);
-    const auto* cookie = rr::findSupportedRom(196624, "b19b67e59dd6bab7977e24e0052de7b48ae214a4");
+    const auto* cookie = rr::findSupportedRom(196624, "f766507accc0976202c0124d991ddac182cd1aa8");
     check(cookie && cookie->gameTitle == "Yoshi’s Cookie" && cookie->difficulty == 2);
-    const auto* woods = rr::findSupportedRom(524304, "0d6bc457ca0da0210ff45f966dc8116e407e1336");
+    const auto* woods = rr::findSupportedRom(524304, "f0ba657b91d96062d9dbfbaea81bf6ad4b3e5023");
     check(woods && woods->gameTitle == "Wario’s Woods" && woods->difficulty == 3);
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
-    check(rr::findSupportedRom(24593, "ef76cebddc57b7c96cfc95b55dcc712fd5934b2c") == nullptr);
+    check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
     for (const auto& rom : rr::supportedRoms()) {
         check(rom.sha1.size() == 40 && rom.fileSize > 16 && rom.difficulty >= 1 && rom.difficulty <= 5);
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(catalogTitles.size() == 13);
+    check(catalogTitles.size() == 3);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", ""},
         {"cookie", "Yoshi's Cookie", "NES", 2, "", ""},
