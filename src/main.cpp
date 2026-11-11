@@ -17,6 +17,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -235,7 +236,7 @@ public:
         root->addLayout(meta);
 
         auto* actions = new QHBoxLayout;
-        clearButton_ = new QPushButton("✳   NEXT GAME · SCREEN CLEAR   ↗");
+        clearButton_ = new QPushButton("✳   NEXT GAME · LEVEL CLEARED   ↗");
         clearButton_->setObjectName("primary");
         loseButton_ = new QPushButton("♥  LOSE A HEART");
         quitButton_ = new QPushButton("QUIT RUN");
@@ -243,7 +244,7 @@ public:
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
-        auto* help = new QLabel("Pac-Man enters through its own startup routine; no buttons are injected. Use game controls for play; hold Tab or controller RT to fast-forward with bounded audio. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
+        auto* help = new QLabel("Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or controller RT to fast-forward. Clear a level to move on, or lose a heart to retry it.");
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
 
@@ -296,7 +297,7 @@ public:
                 sendCheat(QString("HOLD 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
                 sendCheat(QString("HOLD 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
                 yoshiHoldsActive_ = true;
-                statusLabel_->setText(QString("Yoshi’s Cookie · randomized Round %1 / Stage %2 held until play starts; press Start when ready")
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; waiting to auto-start")
                     .arg(round).arg(gameStage));
                 levelPollTimer_.start();
                 pollYoshiMode();
@@ -305,7 +306,7 @@ public:
                 const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 6291 %1").arg(value));
                 warioHoldActive_ = true;
-                statusLabel_->setText(QString("Wario’s Woods · Round %1 queued; use the game’s normal controls to begin")
+                statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; automatically entering the game")
                     .arg(level));
                 levelPollTimer_.start();
                 pollWarioMode();
@@ -336,8 +337,11 @@ public:
                     levelPollTimer_.stop();
                     yoshiReadPending_ = false;
                     yoshiHoldsActive_ = false;
+                    yoshiStartSent_ = false;
+                    warioReadPending_ = false;
+                    warioHoldActive_ = false;
                     startupSocket_.abort();
-                    if (!expectedExit_) statusLabel_->setText("Game closed · clear the screen or retry this round.");
+                    if (!expectedExit_) statusLabel_->setText("Game closed · clear the level or retry this round.");
                 });
         updateDisplay();
     }
@@ -360,6 +364,9 @@ private:
     }
     void sendCheat(const QString& text) {
         sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
+    }
+    void sendPad(const QString& buttons, int frames = 2) {
+        sendDebugRequest(QJsonObject{{"cmd", "pad"}, {"buttons", buttons}, {"frames", frames}});
     }
     void pollYoshiMode() {
         if (yoshiReadPending_ || !yoshiHoldsActive_ ||
@@ -418,7 +425,11 @@ private:
                 continue;
             }
             if (mode == "14") {
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; press Start when ready")
+                if (!yoshiStartSent_) {
+                    sendPad("start");
+                    yoshiStartSent_ = true;
+                }
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 confirmed; auto-starting")
                     .arg(round).arg(gameStage));
             } else if (mode == "05" || mode == "02") {
                 // The game has left its explicit push-Start screen and is
@@ -443,7 +454,7 @@ private:
         if (stage_ >= stages_.size()) return;
         const auto& stage = stages_.at(stage_);
         const auto& game = games_.at(stage.gameIndex);
-        titleLabel_->setText(QString("SCREEN %1 <span style='color:#c5f36b'>/ %2</span> — %3")
+        titleLabel_->setText(QString("LEVEL %1 <span style='color:#c5f36b'>/ %2</span> — %3")
             .arg(static_cast<int>(stage_ + 1), 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')).arg(qs(game.title).toHtmlEscaped()));
         if (stage.gameLevel >= 0 && game.title == "Pac-Man") {
             subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
@@ -484,6 +495,7 @@ private:
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiStartSent_ = false;
         warioReadPending_ = false;
         warioHoldActive_ = false;
         nextDebugRequestId_ = 1;
@@ -497,6 +509,22 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
+        if (debugConnectionEnabled_ && game.title == "Wario’s Woods" && stages_.at(stage_).gameLevel >= 0) {
+            const QString inputDirectory = appDataRoot() + "/inputs";
+            QDir().mkpath(inputDirectory);
+            const QString inputPath = inputDirectory + "/wario-auto-start.txt";
+            const QByteArray route =
+                "180 START\n182 -\n"
+                "240 START\n242 -\n"
+                "500 A\n502 -\n"
+                "600 START\n602 -\n";
+            QSaveFile inputFile(inputPath);
+            if (!inputFile.open(QIODevice::WriteOnly) || inputFile.write(route) != route.size() || !inputFile.commit()) {
+                statusLabel_->setText("Could not prepare Wario’s automatic level-start controls.");
+                return;
+            }
+            arguments << "--window-input" << inputPath;
+        }
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
@@ -508,6 +536,7 @@ private:
         levelPollTimer_.stop();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiStartSent_ = false;
         warioReadPending_ = false;
         warioHoldActive_ = false;
         startupSocket_.abort();
@@ -524,7 +553,7 @@ private:
         ++stage_;
         if (stage_ >= stages_.size()) {
             titleLabel_->setText("RUN COMPLETE ✳");
-            subtitleLabel_->setText(QString("All %1 screens cleared. Seed %2") .arg(goal_).arg(seed_));
+            subtitleLabel_->setText(QString("All %1 levels cleared. Seed %2") .arg(goal_).arg(seed_));
             statusLabel_->setText("A perfect run.");
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
@@ -541,7 +570,7 @@ private:
         --lives_;
         if (lives_ <= 0) {
             titleLabel_->setText("OUT OF HEARTS");
-            subtitleLabel_->setText(QString("You reached screen %1 of %2. Seed %3")
+            subtitleLabel_->setText(QString("You reached level %1 of %2. Seed %3")
                 .arg(stage_ + 1).arg(goal_).arg(seed_));
             statusLabel_->setText("Run over · restart from the launcher.");
             clearButton_->setEnabled(false);
@@ -552,7 +581,7 @@ private:
             return;
         }
         updateDisplay();
-        statusLabel_->setText("Heart lost · retrying this screen.");
+        statusLabel_->setText("Heart lost · retrying this level.");
         launchCurrent();
     }
     void updateDisplayAfterGameOver() {
@@ -576,6 +605,7 @@ private:
     int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
     bool yoshiHoldsActive_ = false;
+    bool yoshiStartSent_ = false;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
@@ -670,18 +700,15 @@ private:
         brand->setStyleSheet("font-size:12px;font-weight:800;letter-spacing:2px;");
         top->addWidget(brand);
         top->addStretch();
-        auto* nativeTag = new QLabel("●  NATIVE DESKTOP  ·  " + QStringLiteral(RR_VERSION));
-        nativeTag->setStyleSheet("color:#9b9fa6;font:10px monospace;");
-        top->addWidget(nativeTag);
         outer->addLayout(top);
 
         auto* hero = new QHBoxLayout;
         auto* copy = new QVBoxLayout;
-        auto* eyebrow = new QLabel("THE 8-BIT GAUNTLET  /  LOCAL BUILDS ONLY");
+        auto* eyebrow = new QLabel("A CLASSIC-GAME GAUNTLET  /  PICK YOUR NEXT LEVEL");
         eyebrow->setStyleSheet("color:#c5f36b;font:10px monospace;letter-spacing:2px;");
         auto* headline = new QLabel("YOUR GAMES. YOUR GAUNTLET.");
-        headline->setStyleSheet("font-size:31px;font-weight:800;letter-spacing:-1px;color:#f4f1e9;");
-        auto* intro = new QLabel("Bring your own NES ROMs. Build compatible games natively from the launcher, then spin through a custom run with one shared life pool.");
+        headline->setStyleSheet("font-size:34px;font-weight:800;letter-spacing:-1px;color:#f4f1e9;");
+        auto* intro = new QLabel("Add supported NES cartridges, build native versions, then take on a custom run with one shared pool of hearts.");
         intro->setWordWrap(true);
         intro->setMaximumWidth(740);
         intro->setStyleSheet("color:#a0a3aa;font-size:12px;line-height:1.4;");
@@ -696,7 +723,7 @@ private:
         auto* libraryHead = new QHBoxLayout;
         auto* libraryText = new QVBoxLayout;
         auto* libraryTitle = new QLabel("YOUR CARTRIDGES"); libraryTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
-        auto* libraryHint = new QLabel("Only catalog-matched ROM hashes are accepted; names do not affect matching."); libraryHint->setStyleSheet("color:#898e97;font-size:10px;");
+        auto* libraryHint = new QLabel("Add supported NES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
         libraryText->addWidget(libraryTitle); libraryText->addWidget(libraryHint);
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
         auto* import = new QPushButton("＋  ADD ROMS"); import->setObjectName("secondary");
@@ -720,18 +747,15 @@ private:
         table_->setMinimumHeight(310);
         table_->setStyleSheet("QTableWidget{background:#13161b;border:1px solid #2a2f37;border-radius:5px;color:#e5e3dc;} QHeaderView::section{background:#1d2128;color:#888e98;border:0;border-bottom:1px solid #30353e;padding:7px 6px;font:9px monospace;letter-spacing:1px;} QTableWidget::item{border:0;border-bottom:1px solid #262a31;padding:4px;} QTableWidget::item:selected{background:#22282d;}");
         left->addWidget(table_, 1);
-        auto* libraryFooter = new QLabel("SHA-1 + FILE SIZE VERIFIED   ·   NO ROMS BUNDLED");
-        libraryFooter->setStyleSheet("color:#777d86;font:8px monospace;letter-spacing:.4px;");
-        left->addWidget(libraryFooter);
         columns->addWidget(library, 1);
 
         auto* setup = new QFrame; setup->setObjectName("card"); setup->setStyleSheet(gameCardStyle()); setup->setMinimumWidth(272); setup->setMaximumWidth(335);
         auto* right = new QVBoxLayout(setup); right->setContentsMargins(18, 17, 18, 16); right->setSpacing(12);
         auto* setupTitle = new QLabel("RUN SETTINGS"); setupTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
-        auto* setupHint = new QLabel("Your run, your rules."); setupHint->setStyleSheet("color:#898e97;font-size:10px;");
+        auto* setupHint = new QLabel("Set your run length and difficulty curve."); setupHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
         right->addWidget(setupTitle); right->addWidget(setupHint);
-        auto* goalLabel = new QLabel("SCREENS TO WIN"); goalLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
-        goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setSuffix(" screens");
+        auto* goalLabel = new QLabel("LEVELS TO CLEAR"); goalLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
+        goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setSuffix(" levels");
         styleInput(goalSpin_); right->addWidget(goalLabel); right->addWidget(goalSpin_);
         auto* livesLabel = new QLabel("SHARED STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
         livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
@@ -758,21 +782,19 @@ private:
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
         auto* reroll = new QPushButton("↻"); reroll->setToolTip("Generate a new seed"); reroll->setStyleSheet("QPushButton{background:#23272e;border:1px solid #373d47;border-radius:4px;color:#c5f36b;padding:8px 10px;font-size:16px;}");
         seedRow->addWidget(seedInput_, 1); seedRow->addWidget(reroll); right->addWidget(seedLabel); right->addLayout(seedRow);
-        auto* note = new QLabel("Select a ROM and press BUILD NATIVE. NESRecomp generates and compiles a native game in your local app-data folder; no game ROMs or executables ship with the launcher.");
+        auto* note = new QLabel("Select a cartridge and build its native version here. Your ROM and game build stay on this device.");
         note->setWordWrap(true); note->setStyleSheet("background:#20231c;border:1px solid #3c4530;border-radius:4px;color:#b9bea9;padding:9px;font-size:10px;line-height:1.35;");
         right->addWidget(note);
-        auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(44); start->setCursor(Qt::PointingHandCursor);
+        auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(48); start->setCursor(Qt::PointingHandCursor);
+        auto* startGlow = new QGraphicsDropShadowEffect(start);
+        startGlow->setBlurRadius(24);
+        startGlow->setColor(QColor(197, 243, 107, 75));
+        startGlow->setOffset(0, 0);
+        start->setGraphicsEffect(startGlow);
         right->addWidget(start); right->addStretch();
-        auto* tip = new QLabel("WEIGHTS CONTROL ODDS · STARS ARE REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#82868e;font:8px monospace;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
+        auto* tip = new QLabel("WEIGHTS SET ODDS  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#9297a0;font:8px monospace;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
-
-        auto* foot = new QHBoxLayout;
-        auto* footLeft = new QLabel("RETRO ROULETTE  ·  NATIVE FRONTEND");
-        auto* footRight = new QLabel("CACHY OS / LINUX  ·  WINDOWS");
-        footLeft->setStyleSheet("color:#747982;font:8px monospace;letter-spacing:1px;");
-        footRight->setStyleSheet("color:#747982;font:8px monospace;letter-spacing:1px;");
-        foot->addWidget(footLeft); foot->addStretch(); foot->addWidget(footRight); outer->addLayout(foot);
 
         setCentralWidget(page);
         setStyleSheet("QMainWindow,#page{background:#101216;color:#f4f1e9;} QPushButton{font-size:10px;font-weight:700;letter-spacing:.8px;}");
