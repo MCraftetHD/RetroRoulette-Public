@@ -1,3 +1,12 @@
-Planned_ROMs/
-node_modules/
-dist/
+build/
+cmake-build-*/
+out/
+release/
+roms/
+NES_ROMs/
+*.nes
+*.sav
+*.state
+*.user
+.idea/
+.vscode/
