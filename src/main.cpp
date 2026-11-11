@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QColor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -188,10 +189,11 @@ QString gameCardStyle() {
 class RunWindow final : public QDialog {
 public:
     RunWindow(const std::vector<rr::Game>& games, const std::vector<std::size_t>& selected,
-              int goal, int startingLives, const QString& seed, QWidget* parent = nullptr)
+              int goal, int startingLives, const QString& seed, const rr::RunSettings& runSettings,
+              QWidget* parent = nullptr)
         : QDialog(parent), goal_(goal), startingLives_(startingLives), lives_(startingLives), seed_(seed) {
         for (auto index : selected) games_.push_back(games.at(index));
-        stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_));
+        stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
         setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
         setMinimumWidth(590);
@@ -266,6 +268,8 @@ public:
                 const auto& stage = stages_.at(stage_);
                 if (games_.at(stage.gameIndex).title == "Yoshi’s Cookie" && stage.gameLevel >= 0)
                     statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
+                else if (games_.at(stage.gameIndex).title == "Wario’s Woods" && stage.gameLevel >= 0)
+                    statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
@@ -274,7 +278,10 @@ public:
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
         });
         levelPollTimer_.setInterval(200);
-        connect(&levelPollTimer_, &QTimer::timeout, this, [this] { pollYoshiMode(); });
+        connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
+            pollYoshiMode();
+            pollWarioMode();
+        });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
             const auto& stage = stages_.at(stage_);
@@ -293,8 +300,17 @@ public:
                     .arg(round).arg(gameStage));
                 levelPollTimer_.start();
                 pollYoshiMode();
+            } else if (game.title == "Wario’s Woods" && stage.gameLevel >= 0) {
+                const int level = stage.gameLevel + 1;
+                const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
+                sendCheat(QString("HOLD 6291 %1").arg(value));
+                warioHoldActive_ = true;
+                statusLabel_->setText(QString("Wario’s Woods · Round %1 queued; use the game’s normal controls to begin")
+                    .arg(level));
+                levelPollTimer_.start();
+                pollWarioMode();
             } else if (game.title == "Wario’s Woods") {
-                statusLabel_->setText("Wario’s Woods · direct original-ROM stage selection is not verified; controls remain manual");
+                statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
                 statusLabel_->setText("Game running · all controls remain manual");
             }
@@ -353,6 +369,14 @@ private:
         // $040B/$040C, so the overlay only claims success after readback.
         yoshiReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x03D9}, {"len", 0x34}});
     }
+    void pollWarioMode() {
+        if (warioReadPending_ || !warioHoldActive_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        warioReadPending_ = true;
+        // $0036-$0037 is the runner-verified live game-state pointer. The
+        // original ROM reaches $DA19 when its selected round has loaded.
+        warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0036}, {"len", 2}});
+    }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
         int newline = -1;
@@ -360,7 +384,22 @@ private:
             const QByteArray line = debugResponseBuffer_.left(newline).trimmed();
             debugResponseBuffer_.remove(0, newline + 1);
             const auto response = QJsonDocument::fromJson(line).object();
-            if (!yoshiReadPending_ || response.value("id").toInt(-1) != yoshiReadRequestId_) continue;
+            const int responseId = response.value("id").toInt(-1);
+            if (warioReadPending_ && responseId == warioReadRequestId_) {
+                warioReadPending_ = false;
+                if (response.value("ok").toBool() &&
+                    response.value("hex").toString().toUpper() == QStringLiteral("19DA")) {
+                    const auto& stage = stages_.at(stage_);
+                    const int level = stage.gameLevel + 1;
+                    sendCheat("UNHOLD 6291");
+                    warioHoldActive_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("Wario’s Woods · Round %1 loaded; selection released")
+                        .arg(level));
+                }
+                continue;
+            }
+            if (!yoshiReadPending_ || responseId != yoshiReadRequestId_) continue;
             yoshiReadPending_ = false;
             if (!response.value("ok").toBool()) continue;
             const auto& stage = stages_.at(stage_);
@@ -415,6 +454,10 @@ private:
                 .arg(qs(game.console), QString::number(stage.gameLevel / 10 + 1),
                      QString::number(stage.gameLevel % 10 + 1), QString::number(game.difficulty),
                      QString::number(stage.pressure)));
+        } else if (stage.gameLevel >= 0 && game.title == "Wario’s Woods") {
+            subtitleLabel_->setText(QString("%1 · round %2 · %3/5 difficulty · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
         } else {
             subtitleLabel_->setText(QString("%1 · %2/5 difficulty · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -441,6 +484,8 @@ private:
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        warioReadPending_ = false;
+        warioHoldActive_ = false;
         nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
         debugConnectionEnabled_ = startupPort_ > 0;
@@ -463,6 +508,8 @@ private:
         levelPollTimer_.stop();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        warioReadPending_ = false;
+        warioHoldActive_ = false;
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
@@ -529,6 +576,9 @@ private:
     int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
     bool yoshiHoldsActive_ = false;
+    int warioReadRequestId_ = 0;
+    bool warioReadPending_ = false;
+    bool warioHoldActive_ = false;
     QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
@@ -563,6 +613,9 @@ private:
         QSettings settings;
         goal_ = settings.value("goal", 30).toInt();
         lives_ = settings.value("lives", 3).toInt();
+        startingDifficulty_ = settings.value("startingDifficulty", 1).toInt();
+        endingDifficulty_ = settings.value("endingDifficulty", 0).toInt();
+        rampStyle_ = settings.value("rampStyle", static_cast<int>(rr::RampStyle::Steady)).toInt();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
             const auto map = entry.toMap();
@@ -601,6 +654,9 @@ private:
         settings.setValue("library", entries);
         settings.setValue("goal", goalSpin_->value());
         settings.setValue("lives", livesSpin_->value());
+        settings.setValue("startingDifficulty", startDifficultyCombo_->currentData().toInt());
+        settings.setValue("endingDifficulty", endDifficultyCombo_->currentData().toInt());
+        settings.setValue("rampStyle", rampCombo_->currentData().toInt());
         settings.sync();
     }
     void buildUi() {
@@ -681,6 +737,45 @@ private:
         auto* livesLabel = new QLabel("SHARED STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
         livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
         styleInput(livesSpin_); right->addWidget(livesLabel); right->addWidget(livesSpin_);
+
+        auto* difficultyTitle = new QLabel("DIFFICULTY RAMP");
+        difficultyTitle->setStyleSheet("color:#c5f36b;font:9px monospace;letter-spacing:1px;");
+        right->addWidget(difficultyTitle);
+        auto* difficultyRow = new QHBoxLayout;
+        difficultyRow->setSpacing(8);
+        auto* startColumn = new QVBoxLayout;
+        auto* startDifficultyLabel = new QLabel("START");
+        startDifficultyLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
+        startDifficultyCombo_ = new QComboBox;
+        for (int level = 1; level <= 5; ++level)
+            startDifficultyCombo_->addItem(QString("%1 · %2").arg(level).arg(level == 1 ? "Easy" : level == 5 ? "Hard" : "Normal"), level);
+        startDifficultyCombo_->setCurrentIndex(std::max(0, startDifficultyCombo_->findData(std::clamp(startingDifficulty_, 1, 5))));
+        styleInput(startDifficultyCombo_);
+        startColumn->addWidget(startDifficultyLabel); startColumn->addWidget(startDifficultyCombo_);
+        auto* endColumn = new QVBoxLayout;
+        auto* endDifficultyLabel = new QLabel("FINISH");
+        endDifficultyLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
+        endDifficultyCombo_ = new QComboBox;
+        endDifficultyCombo_->addItem("Auto · hardest", 0);
+        for (int level = 1; level <= 5; ++level)
+            endDifficultyCombo_->addItem(QString("%1 · %2").arg(level).arg(level == 1 ? "Easy" : level == 5 ? "Hard" : "Normal"), level);
+        endDifficultyCombo_->setCurrentIndex(std::max(0, endDifficultyCombo_->findData(std::clamp(endingDifficulty_, 0, 5))));
+        styleInput(endDifficultyCombo_);
+        endColumn->addWidget(endDifficultyLabel); endColumn->addWidget(endDifficultyCombo_);
+        auto* rampColumn = new QVBoxLayout;
+        auto* rampLabel = new QLabel("PACE");
+        rampLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
+        rampCombo_ = new QComboBox;
+        rampCombo_->addItem("Steady", static_cast<int>(rr::RampStyle::Steady));
+        rampCombo_->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
+        rampCombo_->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
+        rampCombo_->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
+        rampCombo_->setToolTip("Steady: even rise · Gentle: slow start · Fast: hard early · No ramp: keep the start level");
+        rampCombo_->setCurrentIndex(std::max(0, rampCombo_->findData(std::clamp(rampStyle_, 0, 3))));
+        styleInput(rampCombo_);
+        rampColumn->addWidget(rampLabel); rampColumn->addWidget(rampCombo_);
+        difficultyRow->addLayout(startColumn, 1); difficultyRow->addLayout(endColumn, 1); difficultyRow->addLayout(rampColumn, 1);
+        right->addLayout(difficultyRow);
         auto* seedLabel = new QLabel("RUN SEED"); seedLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
         auto* seedRow = new QHBoxLayout;
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
@@ -709,9 +804,12 @@ private:
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
+        connect(startDifficultyCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
+        connect(endDifficultyCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
+        connect(rampCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
     }
     void styleInput(QWidget* widget) {
-        widget->setStyleSheet("QSpinBox,QLineEdit{background:#111419;border:1px solid #353a44;border-radius:4px;color:#c5f36b;padding:8px;font:12px monospace;} QSpinBox::up-button,QSpinBox::down-button{width:18px;border:0;}");
+        widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#111419;border:1px solid #353a44;border-radius:4px;color:#c5f36b;padding:7px;font:11px monospace;} QSpinBox::up-button,QSpinBox::down-button{width:18px;border:0;} QComboBox::drop-down{border:0;width:18px;} QComboBox QAbstractItemView{background:#171a20;color:#c5f36b;selection-background-color:#303a26;border:1px solid #353a44;}");
     }
     void refreshTable() {
         table_->setSortingEnabled(false);
@@ -962,7 +1060,12 @@ private:
         }
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
-        auto* run = new RunWindow(games_, selected, goalSpin_->value(), livesSpin_->value(), seedInput_->text().trimmed(), this);
+        rr::RunSettings runSettings;
+        runSettings.startingDifficulty = startDifficultyCombo_->currentData().toInt();
+        runSettings.endingDifficulty = endDifficultyCombo_->currentData().toInt();
+        runSettings.rampStyle = static_cast<rr::RampStyle>(rampCombo_->currentData().toInt());
+        auto* run = new RunWindow(games_, selected, goalSpin_->value(), livesSpin_->value(),
+                                  seedInput_->text().trimmed(), runSettings, this);
         run->setAttribute(Qt::WA_DeleteOnClose);
         run->begin();
         run->show();
@@ -975,7 +1078,13 @@ private:
     QTableWidget* table_ = nullptr;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;
+    QComboBox* startDifficultyCombo_ = nullptr;
+    QComboBox* endDifficultyCombo_ = nullptr;
+    QComboBox* rampCombo_ = nullptr;
     QLineEdit* seedInput_ = nullptr;
+    int startingDifficulty_ = 1;
+    int endingDifficulty_ = 0;
+    int rampStyle_ = static_cast<int>(rr::RampStyle::Steady);
 };
 } // namespace
 

@@ -18,7 +18,8 @@ std::uint32_t seedValue(const std::string& seed) {
 std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const std::vector<std::size_t>& eligible,
                            int goal,
-                           const std::string& seed) {
+                           const std::string& seed,
+                           const RunSettings& settings) {
     if (eligible.empty()) throw std::invalid_argument("Select at least one game.");
     goal = std::clamp(goal, 1, 1000);
     int hardest = 1;
@@ -27,12 +28,25 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         hardest = std::max(hardest, std::clamp(games[index].difficulty, 1, 5));
     }
 
+    const int startDifficulty = std::clamp(settings.startingDifficulty, 1, 5);
+    const int endDifficulty = settings.endingDifficulty == 0
+        ? hardest : std::clamp(settings.endingDifficulty, 1, 5);
+    const auto shapedProgress = [&](double progress) {
+        switch (settings.rampStyle) {
+        case RampStyle::Gentle: return progress * progress;
+        case RampStyle::Fast: return std::sqrt(progress);
+        case RampStyle::None: return 0.0;
+        case RampStyle::Steady: default: return progress;
+        }
+    };
+
     std::mt19937 rng(seedValue(seed));
     std::vector<Stage> result;
     result.reserve(static_cast<std::size_t>(goal));
     for (int i = 0; i < goal; ++i) {
         const double progress = goal == 1 ? 1.0 : static_cast<double>(i) / (goal - 1);
-        const double target = 1.0 + progress * (hardest - 1);
+        const double rampProgress = shapedProgress(progress);
+        const double target = startDifficulty + rampProgress * (endDifficulty - startDifficulty);
         std::vector<std::size_t> candidates;
         const bool hasAlternative = i > 0 && std::any_of(eligible.begin(), eligible.end(), [&](std::size_t index) {
             return index != result.back().gameIndex;
@@ -58,15 +72,24 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // harder combinations as the run progresses without a linear lock.
             std::vector<double> levelWeights;
             levelWeights.reserve(100);
-            const double targetLevel = progress * 99.0;
+            const double targetLevel = rampProgress * 99.0;
             for (int level = 0; level < 100; ++level)
                 levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 16.0));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
+        } else if (games[gameIndex].title == "Wario’s Woods") {
+            // The supported US ROM accepts a zero-based round byte at $6291;
+            // values 0..103 map to the game's visible rounds 1..104.
+            std::vector<double> levelWeights;
+            levelWeights.reserve(104);
+            const double targetLevel = rampProgress * 103.0;
+            for (int level = 0; level < 104; ++level)
+                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 16.0));
+            std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
+            gameLevel = chooseLevel(rng);
         }
-        result.push_back({gameIndex, i + 1,
-                          std::clamp(static_cast<int>(std::ceil(1.0 + progress * 4.0)), 1, 5),
-                          gameLevel});
+        const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
+        result.push_back({gameIndex, i + 1, pressure, gameLevel});
     }
     return result;
 }
