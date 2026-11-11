@@ -1,0 +1,30 @@
+# Project hook for NESRecomp's cycle game CMake entry point. It runs before
+# target creation, then defers the source swap until the project has added
+# nes_game and its SDL host sources.
+function(rr_replace_cycle_audio_source)
+    if(NOT TARGET nes_game)
+        return()
+    endif()
+    if(NOT RR_PATCHED_CYC_SDL OR NOT EXISTS "${RR_PATCHED_CYC_SDL}")
+        message(FATAL_ERROR "Retro Roulette's patched cyc_sdl.c is missing: ${RR_PATCHED_CYC_SDL}")
+    endif()
+
+    get_target_property(_rr_sources nes_game SOURCES)
+    set(_rr_kept_sources "")
+    set(_rr_found_sdl FALSE)
+    foreach(_rr_source IN LISTS _rr_sources)
+        get_filename_component(_rr_name "${_rr_source}" NAME)
+        if(_rr_name STREQUAL "cyc_sdl.c")
+            set(_rr_found_sdl TRUE)
+        else()
+            list(APPEND _rr_kept_sources "${_rr_source}")
+        endif()
+    endforeach()
+    if(_rr_found_sdl)
+        set_property(TARGET nes_game PROPERTY SOURCES "${_rr_kept_sources}")
+        target_sources(nes_game PRIVATE "${RR_PATCHED_CYC_SDL}")
+        message(STATUS "Retro Roulette: retaining bounded game audio during fast-forward")
+    endif()
+endfunction()
+
+cmake_language(DEFER CALL rr_replace_cycle_audio_source)
