@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network)
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt")
@@ -20,7 +20,7 @@ add_executable(retro-roulette
   src/rom_catalog.cpp
   src/rom_catalog.hpp
 )
-target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"

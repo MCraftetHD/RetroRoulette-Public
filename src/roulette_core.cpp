@@ -47,11 +47,11 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
 }
 
 std::string startupInputScriptForGame(const std::string& gameTitle) {
-    // Brief title/confirm taps are limited to the known repository ROMs. Avoid
-    // repeated Start presses after gameplay begins (which could pause a game).
-    if (gameTitle == "Pac-Man") return "90 START\n96 -\n";
-    if (gameTitle == "Yoshi’s Cookie") return "90 START\n96 -\n180 A\n186 -\n";
-    if (gameTitle == "Wario’s Woods") return "90 START\n96 -\n180 A\n186 -\n";
+    // Short, finite actions only; routed through the runner's action API so
+    // player input remains independent and normal controls stay responsive.
+    if (gameTitle == "Pac-Man") return "90 start\n";
+    if (gameTitle == "Yoshi’s Cookie") return "90 start\n180 a\n";
+    if (gameTitle == "Wario’s Woods") return "90 start\n180 a\n";
     return {};
 }
 } // namespace rr

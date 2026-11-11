@@ -27,7 +27,8 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const std::string& seed);
 std::uint32_t seedValue(const std::string& seed);
 
-// Best-effort startup button schedule for the supported titles. The schedule
-// format is accepted by NESRecomp's --window-input option.
+// Best-effort title/menu actions for the supported games, in emulated frames.
+// The launcher sends these through NESRecomp's local debug action interface so
+// they compose with physical keyboard/controller input.
 std::string startupInputScriptForGame(const std::string& gameTitle);
 } // namespace rr

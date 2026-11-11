@@ -26,9 +26,9 @@ int main() {
         catalogTitles.insert(rom.gameTitle);
     }
     check(catalogTitles.size() == 3);
-    check(rr::startupInputScriptForGame("Pac-Man") == "90 START\n96 -\n");
-    check(rr::startupInputScriptForGame("Yoshi’s Cookie") == "90 START\n96 -\n180 A\n186 -\n");
-    check(rr::startupInputScriptForGame("Wario’s Woods") == "90 START\n96 -\n180 A\n186 -\n");
+    check(rr::startupInputScriptForGame("Pac-Man") == "90 start\n");
+    check(rr::startupInputScriptForGame("Yoshi’s Cookie") == "90 start\n180 a\n");
+    check(rr::startupInputScriptForGame("Wario’s Woods") == "90 start\n180 a\n");
     check(rr::startupInputScriptForGame("Unknown game").empty());
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", ""},
