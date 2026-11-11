@@ -106,8 +106,6 @@ int main() {
     check(lateLevelTotal > earlyLevelTotal + 20 * 35);
 
     rr::RunSettings noRamp;
-    noRamp.startingDifficulty = 4;
-    noRamp.endingDifficulty = 2;
     noRamp.rampStyle = rr::RampStyle::None;
     const auto flatRun = rr::makeRun(games, all, 30, "custom-flat", noRamp);
     const auto flatRunAgain = rr::makeRun(games, all, 30, "custom-flat", noRamp);
@@ -116,23 +114,33 @@ int main() {
         check(flatRun[i].gameIndex == flatRunAgain[i].gameIndex);
         check(flatRun[i].gameLevel == flatRunAgain[i].gameLevel);
     }
-    rr::RunSettings easyRunSettings;
-    easyRunSettings.startingDifficulty = 1;
-    easyRunSettings.endingDifficulty = 1;
-    easyRunSettings.rampStyle = rr::RampStyle::None;
-    rr::RunSettings hardRunSettings;
-    hardRunSettings.startingDifficulty = 5;
-    hardRunSettings.endingDifficulty = 5;
-    hardRunSettings.rampStyle = rr::RampStyle::None;
-    const auto easyBiasedRun = rr::makeRun(games, all, 200, "difficulty-choice", easyRunSettings);
-    const auto hardBiasedRun = rr::makeRun(games, all, 200, "difficulty-choice", hardRunSettings);
-    int easyRatingTotal = 0;
-    int hardRatingTotal = 0;
-    for (std::size_t i = 0; i < easyBiasedRun.size(); ++i) {
-        easyRatingTotal += games[easyBiasedRun[i].gameIndex].difficulty;
-        hardRatingTotal += games[hardBiasedRun[i].gameIndex].difficulty;
+    auto weightedGames = games;
+    weightedGames[0].selectionWeight = 400;
+    weightedGames[1].selectionWeight = 100;
+    weightedGames[2].selectionWeight = 100;
+    const auto weightedRun = rr::makeRun(weightedGames, all, 3000, "game-weights");
+    std::vector<int> gameCounts(games.size(), 0);
+    bool weightedRepeatSeen = false;
+    for (std::size_t i = 0; i < weightedRun.size(); ++i) {
+        ++gameCounts[weightedRun[i].gameIndex];
+        if (i > 0 && weightedRun[i].gameIndex == weightedRun[i - 1].gameIndex) weightedRepeatSeen = true;
     }
-    check(hardRatingTotal > easyRatingTotal + 100);
+    check(gameCounts[0] > gameCounts[1] && gameCounts[0] > gameCounts[2]);
+    check(gameCounts[0] > gameCounts[1] + gameCounts[2]);
+    check(weightedRepeatSeen);
+    auto differentStars = weightedGames;
+    differentStars[0].difficulty = 5;
+    differentStars[1].difficulty = 1;
+    differentStars[2].difficulty = 4;
+    const auto sameWeightsDifferentStars = rr::makeRun(differentStars, all, 3000, "game-weights");
+    for (std::size_t i = 0; i < weightedRun.size(); ++i) {
+        check(weightedRun[i].gameIndex == sameWeightsDifferentStars[i].gameIndex);
+        check(weightedRun[i].gameLevel == sameWeightsDifferentStars[i].gameLevel);
+    }
+    auto zeroWeightGames = weightedGames;
+    zeroWeightGames[2].selectionWeight = 0;
+    const auto zeroExcludedRun = rr::makeRun(zeroWeightGames, all, 100, "zero-weight");
+    for (const auto& stage : zeroExcludedRun) check(stage.gameIndex != 2);
 
     rr::RunSettings gentleRamp;
     gentleRamp.rampStyle = rr::RampStyle::Gentle;
@@ -166,6 +174,12 @@ int main() {
     }
     bool threw = false;
     try { (void)rr::makeRun(games, {}, 10, "empty"); }
+    catch (const std::invalid_argument&) { threw = true; }
+    check(threw);
+    auto disabledGames = games;
+    for (auto& game : disabledGames) game.selectionWeight = 0;
+    threw = false;
+    try { (void)rr::makeRun(disabledGames, all, 10, "zero-all"); }
     catch (const std::invalid_argument&) { threw = true; }
     check(threw);
 }

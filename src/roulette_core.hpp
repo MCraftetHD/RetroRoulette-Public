@@ -10,10 +10,11 @@ struct Game {
     std::string id;
     std::string title;
     std::string console = "NES";
-    int difficulty = 1;
+    int difficulty = 1; // Catalog reference only; not used to select games.
     std::string romPath;
     std::string executablePath;
     std::string buildFlavor;
+    int selectionWeight = 100; // Relative chance; 0 disables a selected game.
 };
 
 struct Stage {
@@ -29,9 +30,6 @@ struct Stage {
 enum class RampStyle { Steady, Gentle, Fast, None };
 
 struct RunSettings {
-    int startingDifficulty = 1;
-    // Zero follows the hardest selected game's catalog rating.
-    int endingDifficulty = 0;
     RampStyle rampStyle = RampStyle::Steady;
 };
 

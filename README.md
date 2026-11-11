@@ -78,13 +78,13 @@ The end user needs a working MSVC C++ build environment, CMake, Python, and SDL2
 
 The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 development files. If SDL2 is missing, NESRecomp can fall back to a headless build; Retro Roulette detects that and asks you to install SDL2 rather than treating it as a playable game. Unsupported mapper/board, malformed images, and other code-generation/build errors are shown in the build log.
 
-## Supported ROM catalog and fixed difficulty
+## Supported ROM catalog and reference ratings
 
 This test catalog contains **only the three ROM files already in this repository**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are calculated directly from the checked-in test files and mirrored in `src/rom_catalog.cpp`.
 
-The difficulty stars are fixed normal-game indicators, not player settings. The rating is attached to the exact hash match and cannot be edited.
+The difficulty stars are fixed normal-game reference indicators, not player settings. Each imported game also has an editable relative selection weight; the stars do not influence how frequently the planner selects it.
 
-| Supported game | Fixed difficulty | ROM file in this private test checkout |
+| Supported game | Catalog star reference | ROM file in this private test checkout |
 | --- | --- | --- |
 | Pac-Man | ★☆☆☆☆ | `Pac-Man (U) (Namco).nes` |
 | Yoshi’s Cookie | ★★☆☆☆ | `Yoshi's Cookie (U).nes` |
@@ -102,9 +102,9 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 
 - Default goal: **30 screens**; configurable from 1 to 100.
 - Default shared life pool: **3 hearts**; configurable from 1 to 9.
-- Run difficulty can start at any catalog rating from 1–5 and finish at a chosen rating or **Auto · hardest** (the default). Ramp pace can be **Steady**, **Gentle** (slow start), **Fast** (harder early), or **No ramp**. The difficulty range guides game-selection weighting; pace shapes pressure and Yoshi’s round/stage bias. Fixed catalog ratings remain unchanged. Settings are saved locally.
-- A player-entered seed reproduces the same game order. Games with higher fixed ratings are favored later in the run, according to the selected difficulty range and ramp pace.
-- The same game is not selected twice in a row when the pool contains multiple games. Pac-Man levels advance with roulette screens. Yoshi’s Cookie gets a seeded random round/stage (all 100 combinations are eligible on every screen), and Wario’s Woods gets a seeded round from 1–104; both are probability-biased toward later, harder starts as the run progresses.
+- Each game has a saved relative selection weight from **0% to 500%**. **100%** is the baseline, higher weights make a game more common, and **0%** removes it from roulette selection without removing it from the library. Weights—not catalog stars—determine game frequency; the fixed 1–5-star rating is reference only.
+- Ramp pace can be **Steady**, **Gentle** (slow start), **Fast** (hard early), or **No ramp**. It shapes pressure and the run’s Yoshi’s Cookie and Wario’s Woods level progression. A player-entered seed reproduces the same game order and level selections.
+- With equal positive weights, the same game is not selected twice in a row when another weighted game is available; unequal weights use the requested relative chances directly and may produce consecutive picks. Pac-Man levels advance with roulette screens. Yoshi’s Cookie gets a seeded random round/stage (all 100 combinations are eligible on every screen), and Wario’s Woods gets a seeded round from 1–104; both are probability-biased toward later, harder starts as the run progresses.
 - **Next Game · Screen Clear** advances to the next native game. **Lose a Heart** spends one global heart and retries the current screen; zero hearts ends the run.
 - The launcher never presses Start, A, or other game buttons. Pac-Man’s exact catalogued ROM gets a private three-byte startup-path patch: after natural reset/initialization, its own existing Start-transition code runs and clears demo mode. The original ROM is never modified; the selected level is still set through the runner’s local RAM interface. The other games keep their normal startup paths and player controls remain manual. For Yoshi’s Cookie, the runner holds the selected round/stage RAM bytes through the game’s startup and releases them as gameplay begins; the player still presses Start manually.
 - Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior.

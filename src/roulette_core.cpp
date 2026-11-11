@@ -22,15 +22,22 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const RunSettings& settings) {
     if (eligible.empty()) throw std::invalid_argument("Select at least one game.");
     goal = std::clamp(goal, 1, 1000);
-    int hardest = 1;
     for (const auto index : eligible) {
         if (index >= games.size()) throw std::out_of_range("Game selection is invalid.");
-        hardest = std::max(hardest, std::clamp(games[index].difficulty, 1, 5));
+    }
+    const bool hasWeightedGame = std::any_of(eligible.begin(), eligible.end(), [&](std::size_t index) {
+        return games[index].selectionWeight > 0;
+    });
+    if (!hasWeightedGame) throw std::invalid_argument("At least one selected game must have a positive weight.");
+    int firstWeight = -1;
+    bool equalWeights = true;
+    for (const auto index : eligible) {
+        if (games[index].selectionWeight <= 0) continue;
+        const int weight = std::clamp(games[index].selectionWeight, 0, 10000);
+        if (firstWeight < 0) firstWeight = weight;
+        else if (weight != firstWeight) equalWeights = false;
     }
 
-    const int startDifficulty = std::clamp(settings.startingDifficulty, 1, 5);
-    const int endDifficulty = settings.endingDifficulty == 0
-        ? hardest : std::clamp(settings.endingDifficulty, 1, 5);
     const auto shapedProgress = [&](double progress) {
         switch (settings.rampStyle) {
         case RampStyle::Gentle: return progress * progress;
@@ -46,21 +53,21 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
     for (int i = 0; i < goal; ++i) {
         const double progress = goal == 1 ? 1.0 : static_cast<double>(i) / (goal - 1);
         const double rampProgress = shapedProgress(progress);
-        const double target = startDifficulty + rampProgress * (endDifficulty - startDifficulty);
         std::vector<std::size_t> candidates;
-        const bool hasAlternative = i > 0 && std::any_of(eligible.begin(), eligible.end(), [&](std::size_t index) {
-            return index != result.back().gameIndex;
+        // Preserve the old no-repeat default for equal weights. Once the player
+        // sets unequal weights, sample the requested relative chances directly.
+        const bool hasAlternative = equalWeights && i > 0 && std::any_of(eligible.begin(), eligible.end(), [&](std::size_t index) {
+            return index != result.back().gameIndex && games[index].selectionWeight > 0;
         });
         for (const auto index : eligible) {
+            if (games[index].selectionWeight <= 0) continue;
             if (!hasAlternative || index != result.back().gameIndex) candidates.push_back(index);
         }
 
         std::vector<double> weights;
         weights.reserve(candidates.size());
-        for (const auto index : candidates) {
-            const int rating = std::clamp(games[index].difficulty, 1, 5);
-            weights.push_back(std::exp(-std::abs(rating - target) * 1.4));
-        }
+        for (const auto index : candidates)
+            weights.push_back(static_cast<double>(std::clamp(games[index].selectionWeight, 0, 10000)));
         std::discrete_distribution<std::size_t> choose(weights.begin(), weights.end());
         const auto gameIndex = candidates[choose(rng)];
         int gameLevel = -1;
