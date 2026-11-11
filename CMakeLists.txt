@@ -8,25 +8,44 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets)
 
+set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
+if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt")
+  message(FATAL_ERROR "NESRecomp source is missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
+endif()
+
 add_executable(retro-roulette
   src/main.cpp
   src/roulette_core.cpp
   src/roulette_core.hpp
+  src/rom_catalog.cpp
+  src/rom_catalog.hpp
 )
 target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
-target_compile_definitions(retro-roulette PRIVATE RR_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(retro-roulette PRIVATE
+  RR_VERSION="${PROJECT_VERSION}"
+  RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"
+)
 
 if(MSVC)
-  target_compile_options(retro-roulette PRIVATE /W4 /permissive-)
+  target_compile_options(retro-roulette PRIVATE /W4 /permissive- /utf-8)
 else()
   target_compile_options(retro-roulette PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/rom_catalog.cpp src/rom_catalog.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   add_test(NAME roulette-core COMMAND roulette-core-test)
 endif()
 
 install(TARGETS retro-roulette RUNTIME DESTINATION bin)
+# Ship the upstream source/toolchain code, not any cartridge images. The native
+# launcher needs this source tree when a player asks to build a game from their
+# own ROM. Preserve upstream licenses and source notices.
+install(DIRECTORY "${NESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/nesrecomp
+  PATTERN ".git" EXCLUDE
+  PATTERN ".github" EXCLUDE
+  PATTERN "docs" EXCLUDE
+  PATTERN "tests" EXCLUDE
+)
