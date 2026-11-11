@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.4.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,8 @@ add_executable(retro-roulette
   src/roulette_core.hpp
   src/rom_catalog.cpp
   src/rom_catalog.hpp
+  src/rom_patch.cpp
+  src/rom_patch.hpp
 )
 target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
 target_compile_definitions(retro-roulette PRIVATE
@@ -34,7 +36,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/rom_catalog.cpp src/rom_catalog.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   add_test(NAME roulette-core COMMAND roulette-core-test)
 endif()

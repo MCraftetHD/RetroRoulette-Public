@@ -1,5 +1,6 @@
 #include "roulette_core.hpp"
 #include "rom_catalog.hpp"
+#include "rom_patch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,23 @@ void check(bool condition) { if (!condition) std::abort(); }
 }
 
 int main() {
+    std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
+    patchFixture[0x501] = 0x4C;
+    patchFixture[0x502] = 0x50;
+    patchFixture[0x503] = 0xC2;
+    const auto originalFixture = patchFixture;
+    check(rr::applyPacmanStartupPatch(patchFixture));
+    for (std::size_t i = 0; i < patchFixture.size(); ++i)
+        if (i != 0x502 && i != 0x503) check(patchFixture[i] == originalFixture[i]);
+    check(patchFixture[0x500] == 0xA5);
+    check(patchFixture[0x501] == 0x4C && patchFixture[0x502] == 0xFD && patchFixture[0x503] == 0xC4);
+    auto wrongRom = patchFixture;
+    const auto wrongRomBefore = wrongRom;
+    check(!rr::applyPacmanStartupPatch(wrongRom));
+    check(wrongRom == wrongRomBefore);
+    std::vector<std::uint8_t> shortRom(0x503, 0);
+    check(!rr::applyPacmanStartupPatch(shortRom));
+
     const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);
     const auto* cookie = rr::findSupportedRom(196624, "f766507accc0976202c0124d991ddac182cd1aa8");
@@ -29,9 +47,9 @@ int main() {
     }
     check(catalogTitles.size() == 3);
     const std::vector<rr::Game> games{
-        {"pac", "Pac-Man", "NES", 1, "", ""},
-        {"cookie", "Yoshi’s Cookie", "NES", 2, "", ""},
-        {"woods", "Wario’s Woods", "NES", 3, "", ""},
+        {"pac", "Pac-Man", "NES", 1, "", "", ""},
+        {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},
+        {"woods", "Wario’s Woods", "NES", 3, "", "", ""},
     };
     const std::vector<std::size_t> all{0, 1, 2};
     const auto first = rr::makeRun(games, all, 30, "fixed-seed");

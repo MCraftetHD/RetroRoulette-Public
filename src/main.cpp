@@ -1,5 +1,6 @@
 #include "roulette_core.hpp"
 #include "rom_catalog.hpp"
+#include "rom_patch.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -22,6 +23,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
+#include <QSaveFile>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -39,6 +41,7 @@
 #include <QTcpSocket>
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -77,6 +80,52 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
         sha256.addData(chunk);
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
+}
+QString buildFlavorFor(const rr::Game& game) {
+    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1") : QStringLiteral("legacy");
+}
+bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
+    const QString sourcePath = qs(game.romPath);
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly)) {
+        error = "The local ROM could not be read.";
+        return false;
+    }
+    const QByteArray image = source.readAll();
+    if (source.error() != QFileDevice::NoError) {
+        error = "The local ROM could not be read completely.";
+        return false;
+    }
+    const QString sha1 = QString::fromLatin1(QCryptographicHash::hash(image, QCryptographicHash::Sha1).toHex());
+    const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(image, QCryptographicHash::Sha256).toHex());
+    const auto* catalog = rr::findSupportedRom(static_cast<std::uint64_t>(image.size()), ss(sha1));
+    if (!catalog || QString::fromStdString(game.id) != sha256.left(16)) {
+        error = "The local ROM no longer matches the exact supported catalog entry.";
+        return false;
+    }
+    if (game.title != "Pac-Man") {
+        runtimePath = QFileInfo(sourcePath).absoluteFilePath();
+        return true;
+    }
+    std::vector<std::uint8_t> patched(image.begin(), image.end());
+    if (!rr::applyPacmanStartupPatch(patched)) {
+        error = "The catalogued Pac-Man startup instruction did not match; no ROM was changed.";
+        return false;
+    }
+    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-pacman-start.nes";
+    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+        error = "Could not create the private runtime-ROM directory.";
+        return false;
+    }
+    QSaveFile output(destination);
+    if (!output.open(QIODevice::WriteOnly) ||
+        output.write(reinterpret_cast<const char*>(patched.data()), static_cast<qint64>(patched.size())) != static_cast<qint64>(patched.size()) ||
+        !output.commit()) {
+        error = "Could not write the private Pac-Man startup-patched ROM copy.";
+        return false;
+    }
+    runtimePath = QFileInfo(destination).absoluteFilePath();
+    return true;
 }
 QString generatedSeed() { return QString::number(QRandomGenerator::global()->generate64(), 16).toUpper(); }
 int availableLocalPort() {
@@ -147,7 +196,7 @@ public:
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
-        auto* help = new QLabel("Use the game’s own controls to start and play. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
+        auto* help = new QLabel("Pac-Man enters through its own startup routine; no buttons are injected. Use game controls to play other titles. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
 
@@ -184,7 +233,7 @@ public:
             if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
                 const QString level = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 0068 %1").arg(level));
-                statusLabel_->setText(QString("Pac-Man level %1 selected · use game controls to begin").arg(stage.gameLevel + 1));
+                statusLabel_->setText(QString("Pac-Man level %1 · original startup path enabled · no buttons injected").arg(stage.gameLevel + 1));
             } else if (game.title == "Yoshi’s Cookie" && stage.gameLevel >= 0) {
                 statusLabel_->setText("Yoshi’s Cookie · waiting for the stage-start screen; no buttons will be pressed");
                 levelPollTimer_.start();
@@ -315,7 +364,13 @@ private:
         yoshiLevelWritten_ = false;
         startupPort_ = availableLocalPort();
         debugConnectionEnabled_ = startupPort_ > 0;
-        QStringList arguments{qs(game.romPath)};
+        QString runtimeRom;
+        QString runtimeRomError;
+        if (!prepareRuntimeRom(game, runtimeRom, runtimeRomError)) {
+            statusLabel_->setText(runtimeRomError);
+            return;
+        }
+        QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
@@ -440,7 +495,11 @@ private:
             game.console = "NES";
             game.difficulty = catalog->difficulty;
             game.romPath = ss(romPath);
-            game.executablePath = ss(map.value("native").toString());
+            const QString expectedFlavor = buildFlavorFor(game);
+            const QString storedFlavor = map.value("buildFlavor", QStringLiteral("legacy")).toString();
+            game.buildFlavor = ss(storedFlavor);
+            if (storedFlavor == expectedFlavor)
+                game.executablePath = ss(map.value("native").toString());
             games_.push_back(game);
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
@@ -452,6 +511,7 @@ private:
             map.insert("id", qs(game.id)); map.insert("title", qs(game.title));
             map.insert("console", qs(game.console)); map.insert("difficulty", game.difficulty);
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
+            map.insert("buildFlavor", qs(game.buildFlavor));
             entries.push_back(map);
         }
         QSettings settings;
@@ -687,7 +747,15 @@ private:
             QMessageBox::critical(this, "CMake is required", "Install CMake to compile a native game from this ROM.");
             return;
         }
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id);
+        QString buildRomPath;
+        QString patchError;
+        if (!prepareRuntimeRom(*game, buildRomPath, patchError)) {
+            QMessageBox::critical(this, "Could not prepare game ROM", patchError);
+            return;
+        }
+        const QString buildFlavor = buildFlavorFor(*game);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) +
+            (game->title == "Pac-Man" ? QStringLiteral("/") + buildFlavor : QString());
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -716,7 +784,7 @@ private:
             }
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, buildPhase, buildDir, cmake, gameId = id](int code, QProcess::ExitStatus status) {
+            [this, process, outputView, close, buildPhase, buildDir, buildFlavor, cmake, gameId = id](int code, QProcess::ExitStatus status) {
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
                 const bool ok = status == QProcess::NormalExit && code == 0;
@@ -756,6 +824,7 @@ private:
                     return;
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                builtGame->buildFlavor = ss(buildFlavor);
                 saveLibrary(); refreshTable();
                 outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
                 close->setEnabled(true);
@@ -765,7 +834,7 @@ private:
             if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
         });
         process->start(cmake, {"-S", project, "-B", buildDir,
-                               "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + qs(game->romPath)});
+                               "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath});
         dialog->exec();
     }
     void removeGame(const std::string& id) {
