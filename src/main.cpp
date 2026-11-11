@@ -446,20 +446,20 @@ private:
         titleLabel_->setText(QString("SCREEN %1 <span style='color:#c5f36b'>/ %2</span> — %3")
             .arg(static_cast<int>(stage_ + 1), 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')).arg(qs(game.title).toHtmlEscaped()));
         if (stage.gameLevel >= 0 && game.title == "Pac-Man") {
-            subtitleLabel_->setText(QString("%1 · level %2 · %3/5 difficulty · pressure %4/5")
+            subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
         } else if (stage.gameLevel >= 0 && game.title == "Yoshi’s Cookie") {
-            subtitleLabel_->setText(QString("%1 · round %2, stage %3 · %4/5 difficulty · pressure %5/5")
+            subtitleLabel_->setText(QString("%1 · round %2, stage %3 · catalog stars %4/5 (reference) · pressure %5/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel / 10 + 1),
                      QString::number(stage.gameLevel % 10 + 1), QString::number(game.difficulty),
                      QString::number(stage.pressure)));
         } else if (stage.gameLevel >= 0 && game.title == "Wario’s Woods") {
-            subtitleLabel_->setText(QString("%1 · round %2 · %3/5 difficulty · pressure %4/5")
+            subtitleLabel_->setText(QString("%1 · round %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
         } else {
-            subtitleLabel_->setText(QString("%1 · %2/5 difficulty · pressure %3/5")
+            subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
         }
         seedLabel_->setText("SEED  " + seed_);
@@ -613,8 +613,6 @@ private:
         QSettings settings;
         goal_ = settings.value("goal", 30).toInt();
         lives_ = settings.value("lives", 3).toInt();
-        startingDifficulty_ = settings.value("startingDifficulty", 1).toInt();
-        endingDifficulty_ = settings.value("endingDifficulty", 0).toInt();
         rampStyle_ = settings.value("rampStyle", static_cast<int>(rr::RampStyle::Steady)).toInt();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
@@ -630,6 +628,7 @@ private:
             game.title = catalog->gameTitle;
             game.console = "NES";
             game.difficulty = catalog->difficulty;
+            game.selectionWeight = std::clamp(map.value("weight", 100).toInt(), 0, 500);
             game.romPath = ss(romPath);
             const QString expectedFlavor = buildFlavorFor(game);
             const QString storedFlavor = map.value("buildFlavor", QStringLiteral("legacy")).toString();
@@ -646,6 +645,7 @@ private:
             QVariantMap map;
             map.insert("id", qs(game.id)); map.insert("title", qs(game.title));
             map.insert("console", qs(game.console)); map.insert("difficulty", game.difficulty);
+            map.insert("weight", game.selectionWeight);
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
             map.insert("buildFlavor", qs(game.buildFlavor));
             entries.push_back(map);
@@ -654,8 +654,6 @@ private:
         settings.setValue("library", entries);
         settings.setValue("goal", goalSpin_->value());
         settings.setValue("lives", livesSpin_->value());
-        settings.setValue("startingDifficulty", startDifficultyCombo_->currentData().toInt());
-        settings.setValue("endingDifficulty", endDifficultyCombo_->currentData().toInt());
         settings.setValue("rampStyle", rampCombo_->currentData().toInt());
         settings.sync();
     }
@@ -703,8 +701,8 @@ private:
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
         auto* import = new QPushButton("＋  ADD ROMS"); import->setObjectName("secondary");
         libraryHead->addWidget(import); left->addLayout(libraryHead);
-        table_ = new QTableWidget(0, 6);
-        table_->setHorizontalHeaderLabels({"USE", "GAME / LOCAL ROM", "CONSOLE", "DIFFICULTY", "NATIVE BUILD", ""});
+        table_ = new QTableWidget(0, 7);
+        table_->setHorizontalHeaderLabels({"USE", "GAME / LOCAL ROM", "CONSOLE", "STARS · REF", "WEIGHT", "NATIVE BUILD", ""});
         table_->setSortingEnabled(true);
         table_->verticalHeader()->setVisible(false);
         table_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -717,6 +715,7 @@ private:
         table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+        table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setMinimumHeight(31);
         table_->setMinimumHeight(310);
         table_->setStyleSheet("QTableWidget{background:#13161b;border:1px solid #2a2f37;border-radius:5px;color:#e5e3dc;} QHeaderView::section{background:#1d2128;color:#888e98;border:0;border-bottom:1px solid #30353e;padding:7px 6px;font:9px monospace;letter-spacing:1px;} QTableWidget::item{border:0;border-bottom:1px solid #262a31;padding:4px;} QTableWidget::item:selected{background:#22282d;}");
@@ -738,44 +737,22 @@ private:
         livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
         styleInput(livesSpin_); right->addWidget(livesLabel); right->addWidget(livesSpin_);
 
-        auto* difficultyTitle = new QLabel("DIFFICULTY RAMP");
-        difficultyTitle->setStyleSheet("color:#c5f36b;font:9px monospace;letter-spacing:1px;");
-        right->addWidget(difficultyTitle);
-        auto* difficultyRow = new QHBoxLayout;
-        difficultyRow->setSpacing(8);
-        auto* startColumn = new QVBoxLayout;
-        auto* startDifficultyLabel = new QLabel("START");
-        startDifficultyLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
-        startDifficultyCombo_ = new QComboBox;
-        for (int level = 1; level <= 5; ++level)
-            startDifficultyCombo_->addItem(QString("%1 · %2").arg(level).arg(level == 1 ? "Easy" : level == 5 ? "Hard" : "Normal"), level);
-        startDifficultyCombo_->setCurrentIndex(std::max(0, startDifficultyCombo_->findData(std::clamp(startingDifficulty_, 1, 5))));
-        styleInput(startDifficultyCombo_);
-        startColumn->addWidget(startDifficultyLabel); startColumn->addWidget(startDifficultyCombo_);
-        auto* endColumn = new QVBoxLayout;
-        auto* endDifficultyLabel = new QLabel("FINISH");
-        endDifficultyLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
-        endDifficultyCombo_ = new QComboBox;
-        endDifficultyCombo_->addItem("Auto · hardest", 0);
-        for (int level = 1; level <= 5; ++level)
-            endDifficultyCombo_->addItem(QString("%1 · %2").arg(level).arg(level == 1 ? "Easy" : level == 5 ? "Hard" : "Normal"), level);
-        endDifficultyCombo_->setCurrentIndex(std::max(0, endDifficultyCombo_->findData(std::clamp(endingDifficulty_, 0, 5))));
-        styleInput(endDifficultyCombo_);
-        endColumn->addWidget(endDifficultyLabel); endColumn->addWidget(endDifficultyCombo_);
-        auto* rampColumn = new QVBoxLayout;
-        auto* rampLabel = new QLabel("PACE");
-        rampLabel->setStyleSheet("color:#898e97;font:8px monospace;letter-spacing:.7px;");
+        auto* rampTitle = new QLabel("STAGE RAMP PACE");
+        rampTitle->setStyleSheet("color:#c5f36b;font:9px monospace;letter-spacing:1px;");
+        right->addWidget(rampTitle);
         rampCombo_ = new QComboBox;
         rampCombo_->addItem("Steady", static_cast<int>(rr::RampStyle::Steady));
         rampCombo_->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
         rampCombo_->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
         rampCombo_->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
-        rampCombo_->setToolTip("Steady: even rise · Gentle: slow start · Fast: hard early · No ramp: keep the start level");
+        rampCombo_->setToolTip("Controls how Yoshi’s Cookie and Wario’s Woods stage selections bias toward harder levels");
         rampCombo_->setCurrentIndex(std::max(0, rampCombo_->findData(std::clamp(rampStyle_, 0, 3))));
         styleInput(rampCombo_);
-        rampColumn->addWidget(rampLabel); rampColumn->addWidget(rampCombo_);
-        difficultyRow->addLayout(startColumn, 1); difficultyRow->addLayout(endColumn, 1); difficultyRow->addLayout(rampColumn, 1);
-        right->addLayout(difficultyRow);
+        right->addWidget(rampCombo_);
+        auto* rampHint = new QLabel("Paces the harder stage selections in Yoshi’s Cookie and Wario’s Woods.");
+        rampHint->setWordWrap(true);
+        rampHint->setStyleSheet("color:#898e97;font-size:9px;");
+        right->addWidget(rampHint);
         auto* seedLabel = new QLabel("RUN SEED"); seedLabel->setStyleSheet("color:#b9bbc0;font:9px monospace;letter-spacing:1px;");
         auto* seedRow = new QHBoxLayout;
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
@@ -786,7 +763,7 @@ private:
         right->addWidget(note);
         auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(44); start->setCursor(Qt::PointingHandCursor);
         right->addWidget(start); right->addStretch();
-        auto* tip = new QLabel("TOUGHER RATINGS ARE FAVORED LATER"); tip->setStyleSheet("color:#82868e;font:8px monospace;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
+        auto* tip = new QLabel("WEIGHTS CONTROL ODDS · STARS ARE REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#82868e;font:8px monospace;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
 
@@ -804,8 +781,6 @@ private:
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
-        connect(startDifficultyCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
-        connect(endDifficultyCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
         connect(rampCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
     }
     void styleInput(QWidget* widget) {
@@ -832,13 +807,25 @@ private:
             const QString rating = QString(game.difficulty, QChar(0x2605)) + QString(5 - game.difficulty, QChar(0x2606));
             auto* difficulty = new QLabel(rating);
             difficulty->setAlignment(Qt::AlignCenter);
-            difficulty->setToolTip("Fixed catalog rating for typical game difficulty; not a player setting.");
+            difficulty->setToolTip("Catalog reference only; stars do not affect how often this game is picked.");
             difficulty->setStyleSheet("color:#e5c15b;font-size:13px;letter-spacing:1px;");
+            auto* weight = new QSpinBox;
+            weight->setRange(0, 500);
+            weight->setValue(std::clamp(game.selectionWeight, 0, 500));
+            weight->setSuffix("%");
+            weight->setAlignment(Qt::AlignCenter);
+            weight->setToolTip("Relative selection weight: 100% is baseline, 200% is twice the weight, 0% excludes this game.");
+            styleInput(weight);
+            connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
+                if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
+                saveLibrary();
+            });
             auto* console = new QTableWidgetItem(qs(game.console));
             console->setData(Qt::UserRole, qs(game.id));
             console->setForeground(QColor("#a3a9b1"));
             table_->setItem(row, 2, console);
             table_->setCellWidget(row, 3, difficulty);
+            table_->setCellWidget(row, 4, weight);
             const bool built = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
             auto* build = new QPushButton(built ? "REBUILD" : "BUILD NATIVE");
             build->setToolTip("Use the bundled NESRecomp source and this ROM to compile a native game build.");
@@ -846,12 +833,12 @@ private:
                 ? "QPushButton{background:#273020;border:1px solid #48553a;border-radius:3px;color:#c5f36b;padding:7px;}"
                 : "QPushButton{background:#c5f36b;border:0;border-radius:3px;color:#171a14;padding:7px;font-weight:800;}");
             connect(build, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id); });
-            table_->setCellWidget(row, 4, build);
+            table_->setCellWidget(row, 5, build);
             auto* remove = new QPushButton("×");
             remove->setToolTip("Remove this game from the library");
             remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#888d95;font-size:17px;padding:2px 7px;} QPushButton:hover{color:#ff7886;}");
             connect(remove, &QPushButton::clicked, this, [this, id = game.id] { removeGame(id); });
-            table_->setCellWidget(row, 5, remove);
+            table_->setCellWidget(row, 6, remove);
             table_->setRowHeight(row, 48);
         }
         table_->blockSignals(false);
@@ -1049,6 +1036,12 @@ private:
         if (selected.empty()) {
             QMessageBox::information(this, "Choose games", "Select at least one imported ROM to include in your run."); return;
         }
+        const bool hasPositiveWeight = std::any_of(selected.begin(), selected.end(), [&](std::size_t index) {
+            return games_[index].selectionWeight > 0;
+        });
+        if (!hasPositiveWeight) {
+            QMessageBox::information(this, "Set a game weight", "At least one selected game must have a weight above 0%."); return;
+        }
         QStringList missing;
         for (auto index : selected) {
             if (games_[index].executablePath.empty() || !QFileInfo::exists(qs(games_[index].executablePath)))
@@ -1061,8 +1054,6 @@ private:
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
         rr::RunSettings runSettings;
-        runSettings.startingDifficulty = startDifficultyCombo_->currentData().toInt();
-        runSettings.endingDifficulty = endDifficultyCombo_->currentData().toInt();
         runSettings.rampStyle = static_cast<rr::RampStyle>(rampCombo_->currentData().toInt());
         auto* run = new RunWindow(games_, selected, goalSpin_->value(), livesSpin_->value(),
                                   seedInput_->text().trimmed(), runSettings, this);
@@ -1078,12 +1069,8 @@ private:
     QTableWidget* table_ = nullptr;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;
-    QComboBox* startDifficultyCombo_ = nullptr;
-    QComboBox* endDifficultyCombo_ = nullptr;
     QComboBox* rampCombo_ = nullptr;
     QLineEdit* seedInput_ = nullptr;
-    int startingDifficulty_ = 1;
-    int endingDifficulty_ = 0;
     int rampStyle_ = static_cast<int>(rr::RampStyle::Steady);
 };
 } // namespace
