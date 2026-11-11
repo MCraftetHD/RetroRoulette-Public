@@ -53,11 +53,15 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         if (games[gameIndex].title == "Pac-Man") {
             gameLevel = std::min(static_cast<int>(i), 254);
         } else if (games[gameIndex].title == "Yoshi’s Cookie") {
-            // Round/stage rise with run progress, with a seeded choice inside
-            // the unlocked range so the same run can jump around instead of
-            // replaying a single linear progression.
-            const int highestLevel = static_cast<int>(std::round(progress * 99.0));
-            std::uniform_int_distribution<int> chooseLevel(0, highestLevel);
+            // Sample every one of the 100 round/stage combinations at every
+            // screen. A broad exponential weight shifts the odds toward later,
+            // harder combinations as the run progresses without a linear lock.
+            std::vector<double> levelWeights;
+            levelWeights.reserve(100);
+            const double targetLevel = progress * 99.0;
+            for (int level = 0; level < 100; ++level)
+                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 16.0));
+            std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
         }
         result.push_back({gameIndex, i + 1,

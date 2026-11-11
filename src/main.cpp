@@ -1,6 +1,7 @@
 #include "roulette_core.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
+#include "runner_audio_patch.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -65,6 +66,18 @@ QString nesrecompRoot() {
     }
     return {};
 }
+QString supportRoot() {
+    QStringList candidates;
+#ifdef RR_SUPPORT_DIR
+    candidates << QString::fromUtf8(RR_SUPPORT_DIR);
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << QDir::cleanPath(appDir + "/../share/retro-roulette");
+    for (const auto& candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/cmake/retro_roulette_runner_audio.cmake")) return QDir::cleanPath(candidate);
+    }
+    return {};
+}
 QString qs(const std::string& value) { return QString::fromStdString(value); }
 std::string ss(const QString& value) { return value.toStdString(); }
 struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; };
@@ -82,7 +95,7 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1") : QStringLiteral("legacy");
+    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1") : QStringLiteral("runner-audio-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -125,6 +138,38 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         return false;
     }
     runtimePath = QFileInfo(destination).absoluteFilePath();
+    return true;
+}
+bool prepareRunnerAudioSource(const QString& buildDir, QString& patchedPath, QString& error) {
+    const QString sourcePath = nesrecompRoot() + "/runner/cyc/cyc_sdl.c";
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly)) {
+        error = "NESRecomp's SDL host source could not be read.";
+        return false;
+    }
+    const QByteArray bytes = source.readAll();
+    if (source.error() != QFileDevice::NoError) {
+        error = "NESRecomp's SDL host source could not be read completely.";
+        return false;
+    }
+    const auto patched = rr::patchFastForwardAudio(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    if (!patched) {
+        error = "The pinned NESRecomp SDL audio policy did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
+    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+        error = "Could not create the per-build SDL audio patch directory.";
+        return false;
+    }
+    QSaveFile output(destination);
+    if (!output.open(QIODevice::WriteOnly) ||
+        output.write(patched->data(), static_cast<qint64>(patched->size())) != static_cast<qint64>(patched->size()) ||
+        !output.commit()) {
+        error = "Could not write the per-build SDL audio source copy.";
+        return false;
+    }
+    patchedPath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
 QString generatedSeed() { return QString::number(QRandomGenerator::global()->generate64(), 16).toUpper(); }
@@ -196,7 +241,7 @@ public:
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
-        auto* help = new QLabel("Pac-Man enters through its own startup routine; no buttons are injected. Use game controls to play other titles. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
+        auto* help = new QLabel("Pac-Man enters through its own startup routine; no buttons are injected. Use game controls for play; hold Tab or controller RT to fast-forward with bounded audio. After a clear, choose NEXT GAME; LOSE A HEART retries this screen.");
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
 
@@ -754,9 +799,21 @@ private:
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) +
-            (game->title == "Pac-Man" ? QStringLiteral("/") + buildFlavor : QString());
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
+        QString patchedAudioSource;
+        QString audioPatchError;
+        if (!prepareRunnerAudioSource(buildDir, patchedAudioSource, audioPatchError)) {
+            QMessageBox::critical(this, "Could not enable fast-forward audio", audioPatchError);
+            return;
+        }
+        const QString appSupport = supportRoot();
+        const QString audioHook = appSupport + "/cmake/retro_roulette_runner_audio.cmake";
+        if (appSupport.isEmpty() || !QFileInfo::exists(audioHook)) {
+            QMessageBox::critical(this, "Build support file missing",
+                "Retro Roulette's NESRecomp audio hook could not be found. Reinstall or rebuild the application.");
+            return;
+        }
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle("NESRecomp · Native build");
@@ -834,7 +891,9 @@ private:
             if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
         });
         process->start(cmake, {"-S", project, "-B", buildDir,
-                               "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath});
+                               "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
+                               "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
+                               "-DRR_PATCHED_CYC_SDL=" + patchedAudioSource});
         dialog->exec();
     }
     void removeGame(const std::string& id) {

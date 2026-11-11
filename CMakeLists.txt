@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.5.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,11 +21,14 @@ add_executable(retro-roulette
   src/rom_catalog.hpp
   src/rom_patch.cpp
   src/rom_patch.hpp
+  src/runner_audio_patch.cpp
+  src/runner_audio_patch.hpp
 )
 target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"
+  RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 if(MSVC)
@@ -36,12 +39,13 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   add_test(NAME roulette-core COMMAND roulette-core-test)
 endif()
 
 install(TARGETS retro-roulette RUNTIME DESTINATION bin)
+install(FILES cmake/retro_roulette_runner_audio.cmake DESTINATION share/retro-roulette/cmake)
 # Ship the upstream source/toolchain code, not any cartridge images. The native
 # launcher needs this source tree when a player asks to build a game from their
 # own ROM. Preserve upstream licenses and source notices.

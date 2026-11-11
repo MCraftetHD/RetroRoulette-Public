@@ -1,6 +1,7 @@
 #include "roulette_core.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
+#include "runner_audio_patch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,16 @@ int main() {
     check(wrongRom == wrongRomBefore);
     std::vector<std::uint8_t> shortRom(0x503, 0);
     check(!rr::applyPacmanStartupPatch(shortRom));
+
+    const std::string runnerAudioFixture =
+        "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
+        "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n"
+        "if (fast || s_uncapped) { next = tnow; }\n";
+    const auto patchedAudio = rr::patchFastForwardAudio(runnerAudioFixture);
+    check(patchedAudio.has_value());
+    check(patchedAudio->find("if (replay || !dev || open || inactive") != std::string::npos);
+    check(patchedAudio->find("if (fast || s_uncapped)") != std::string::npos);
+    check(!rr::patchFastForwardAudio("different upstream source"));
 
     const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);
@@ -69,8 +80,6 @@ int main() {
             pacmanLevels.insert(first[i].gameLevel);
         } else if (first[i].gameIndex == 1) {
             check(first[i].gameLevel >= 0 && first[i].gameLevel <= 99);
-            const int progressMax = static_cast<int>(std::round((i / 29.0) * 99.0));
-            check(first[i].gameLevel <= progressMax);
             cookieLevels.insert(first[i].gameLevel);
         } else {
             check(first[i].gameLevel == -1);
@@ -87,6 +96,14 @@ int main() {
         soloCookieLevels.insert(stage.gameLevel);
     }
     check(soloCookieLevels.size() > 1);
+    const auto cookieProgression = rr::makeRun(games, {1}, 100, "cookie-progress-bias");
+    int earlyLevelTotal = 0;
+    int lateLevelTotal = 0;
+    for (int i = 0; i < 20; ++i) {
+        earlyLevelTotal += cookieProgression[static_cast<std::size_t>(i)].gameLevel;
+        lateLevelTotal += cookieProgression[static_cast<std::size_t>(80 + i)].gameLevel;
+    }
+    check(lateLevelTotal > earlyLevelTotal + 20 * 35);
     const auto woodsOnly = rr::makeRun(games, {2}, 4, "woods-only");
     for (const auto& stage : woodsOnly) check(stage.gameIndex == 2 && stage.gameLevel == -1);
     const auto pacmanOnly = rr::makeRun(games, {0}, 4, "pacman-only");
