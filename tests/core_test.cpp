@@ -82,7 +82,7 @@ int main() {
             check(first[i].gameLevel >= 0 && first[i].gameLevel <= 99);
             cookieLevels.insert(first[i].gameLevel);
         } else {
-            check(first[i].gameLevel == -1);
+            check(first[i].gameLevel >= 0 && first[i].gameLevel <= 103);
         }
     }
     check(!pacmanLevels.empty());
@@ -104,8 +104,61 @@ int main() {
         lateLevelTotal += cookieProgression[static_cast<std::size_t>(80 + i)].gameLevel;
     }
     check(lateLevelTotal > earlyLevelTotal + 20 * 35);
+
+    rr::RunSettings noRamp;
+    noRamp.startingDifficulty = 4;
+    noRamp.endingDifficulty = 2;
+    noRamp.rampStyle = rr::RampStyle::None;
+    const auto flatRun = rr::makeRun(games, all, 30, "custom-flat", noRamp);
+    const auto flatRunAgain = rr::makeRun(games, all, 30, "custom-flat", noRamp);
+    for (std::size_t i = 0; i < flatRun.size(); ++i) {
+        check(flatRun[i].pressure == 1);
+        check(flatRun[i].gameIndex == flatRunAgain[i].gameIndex);
+        check(flatRun[i].gameLevel == flatRunAgain[i].gameLevel);
+    }
+    rr::RunSettings easyRunSettings;
+    easyRunSettings.startingDifficulty = 1;
+    easyRunSettings.endingDifficulty = 1;
+    easyRunSettings.rampStyle = rr::RampStyle::None;
+    rr::RunSettings hardRunSettings;
+    hardRunSettings.startingDifficulty = 5;
+    hardRunSettings.endingDifficulty = 5;
+    hardRunSettings.rampStyle = rr::RampStyle::None;
+    const auto easyBiasedRun = rr::makeRun(games, all, 200, "difficulty-choice", easyRunSettings);
+    const auto hardBiasedRun = rr::makeRun(games, all, 200, "difficulty-choice", hardRunSettings);
+    int easyRatingTotal = 0;
+    int hardRatingTotal = 0;
+    for (std::size_t i = 0; i < easyBiasedRun.size(); ++i) {
+        easyRatingTotal += games[easyBiasedRun[i].gameIndex].difficulty;
+        hardRatingTotal += games[hardBiasedRun[i].gameIndex].difficulty;
+    }
+    check(hardRatingTotal > easyRatingTotal + 100);
+
+    rr::RunSettings gentleRamp;
+    gentleRamp.rampStyle = rr::RampStyle::Gentle;
+    rr::RunSettings fastRamp;
+    fastRamp.rampStyle = rr::RampStyle::Fast;
+    const auto gentleRun = rr::makeRun(games, {1}, 20, "custom-pace", gentleRamp);
+    const auto fastRun = rr::makeRun(games, {1}, 20, "custom-pace", fastRamp);
+    for (std::size_t i = 0; i < gentleRun.size(); ++i) {
+        check(gentleRun[i].pressure <= fastRun[i].pressure);
+    }
+
     const auto woodsOnly = rr::makeRun(games, {2}, 4, "woods-only");
-    for (const auto& stage : woodsOnly) check(stage.gameIndex == 2 && stage.gameLevel == -1);
+    std::set<int> woodsLevels;
+    for (const auto& stage : woodsOnly) {
+        check(stage.gameIndex == 2 && stage.gameLevel >= 0 && stage.gameLevel <= 103);
+        woodsLevels.insert(stage.gameLevel);
+    }
+    check(woodsLevels.size() > 1);
+    const auto woodsProgression = rr::makeRun(games, {2}, 100, "woods-progress-bias");
+    int earlyWoodsLevelTotal = 0;
+    int lateWoodsLevelTotal = 0;
+    for (int i = 0; i < 20; ++i) {
+        earlyWoodsLevelTotal += woodsProgression[static_cast<std::size_t>(i)].gameLevel;
+        lateWoodsLevelTotal += woodsProgression[static_cast<std::size_t>(80 + i)].gameLevel;
+    }
+    check(lateWoodsLevelTotal > earlyWoodsLevelTotal + 20 * 35);
     const auto pacmanOnly = rr::makeRun(games, {0}, 4, "pacman-only");
     for (std::size_t i = 0; i < pacmanOnly.size(); ++i) {
         check(pacmanOnly[i].gameIndex == 0);
