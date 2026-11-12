@@ -1,7 +1,9 @@
 build/
+build-win64/
 cmake-build-*/
 out/
 release/
+dist-win64/
 roms/
 NES_ROMs/
 *.nes

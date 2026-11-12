@@ -26,6 +26,7 @@
 #include <QLineEdit>
 #include <QList>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
 #include <QMediaPlayer>
 #include <QPlainTextEdit>
@@ -39,8 +40,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSpinBox>
+#include <QSlider>
 #include <QStandardPaths>
 #include <QTableWidget>
+#include <QTabWidget>
+#include <QToolButton>
+#include <QWidgetAction>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QUrl>
@@ -250,6 +255,9 @@ int bestSoftcoreMedal(const QString& gameId) {
     QSettings settings;
     return std::clamp(settings.value("softcore/medals/" + gameId, 0).toInt(), 0, 3);
 }
+int configuredCueVolumePercent() {
+    return std::clamp(QSettings().value("audio/cueVolume", 100).toInt(), 0, 100);
+}
 
 QString checkpointMetadataPath() { return appDataRoot() + "/run-checkpoint.json"; }
 bool writeRunCheckpoint(const std::vector<rr::Game>& games, int goal, int startingLives, int lives,
@@ -295,15 +303,17 @@ public:
         for (auto index : selected) games_.push_back(games.at(index));
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
-        setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
+        if (QSettings().value("graphics/runPanelOnTop", true).toBool())
+            setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
         QSettings soundSettings;
         levelClearedSoundPath_ = soundSettings.value("soundboard/level-cleared").toString();
         lifeLostSoundPath_ = soundSettings.value("soundboard/life-lost").toString();
-        clearSoundOutput_.setVolume(1.0);
-        lostLifeSoundOutput_.setVolume(1.0);
+        const qreal cueVolume = configuredCueVolumePercent() / 100.0;
+        clearSoundOutput_.setVolume(cueVolume);
+        lostLifeSoundOutput_.setVolume(cueVolume);
         clearSoundPlayer_.setAudioOutput(&clearSoundOutput_);
         lostLifeSoundPlayer_.setAudioOutput(&lostLifeSoundOutput_);
-        setMinimumWidth(590);
+        setMinimumWidth(680);
         setStyleSheet(QStringLiteral("QDialog{background:#141e2d;color:#f4f1e9;} QLabel{color:#f4f1e9;}"));
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(23, 20, 23, 20);
@@ -339,7 +349,7 @@ public:
         reopenButton_ = new QPushButton("↻ REOPEN GAME");
         reopenButton_->setObjectName("reopen");
         reopenButton_->setToolTip("Reopen the current game if its window was closed.");
-        reopenButton_->setFixedSize(112, 28);
+        reopenButton_->setFixedSize(132, 34);
         reopenButton_->hide();
         statusLabel_ = new QLabel("Game ready");
         statusLabel_->setStyleSheet("color:#92969e;font-size:10px;");
@@ -380,10 +390,10 @@ public:
         }
 
         setStyleSheet(styleSheet() + QStringLiteral(
-            "QPushButton{background:#344960;border:0;color:#deddd7;border-radius:0;padding:11px 13px;font-size:10px;font-weight:700;letter-spacing:1px;}"
+            "QPushButton{background:#344960;border:0;color:#deddd7;border-radius:0;padding:12px 14px;font-size:12px;font-weight:700;letter-spacing:.5px;min-height:34px;}"
             "QPushButton:hover{background:#405c73;color:#c5f36b;}"
             "QPushButton#primary{background:#c5f36b;color:#171a14;border:0;} QPushButton#primary:hover{background:#d7ff7c;color:#171a14;}"
-            "QPushButton#reopen{background:#344960;border:0;color:#c5f36b;border-radius:0;padding:4px 8px;font-size:9px;font-weight:700;}"
+            "QPushButton#reopen{background:#344960;border:0;color:#c5f36b;border-radius:0;padding:6px 9px;font-size:10px;font-weight:700;}"
             "QPushButton#reopen:hover{background:#c5f36b;color:#171a14;}"));
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
@@ -1200,7 +1210,7 @@ public:
         layout->addWidget(close, 0, Qt::AlignRight);
         connect(close, &QPushButton::clicked, this, &QDialog::accept);
         previewPlayer_.setAudioOutput(&previewOutput_);
-        previewOutput_.setVolume(1.0);
+        previewOutput_.setVolume(configuredCueVolumePercent() / 100.0);
         connect(&previewPlayer_, &QMediaPlayer::errorOccurred, this,
             [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Preview failed: " + text); });
         refreshLabels();
@@ -1301,21 +1311,173 @@ public:
         QCoreApplication::setOrganizationName("RetroRoulette");
         QCoreApplication::setApplicationName("RetroRoulette");
         setWindowTitle("Retro Roulette");
-        setMinimumSize(920, 680);
-        resize(1160, 790);
+        setMinimumSize(1024, 620);
         loadLibrary();
+        applyWindowPreset();
         buildUi();
         refreshTable();
     }
 
 private:
+    void applyWindowPreset() {
+        if (windowSizePreset_ == 2) {
+            showMaximized();
+            return;
+        }
+        if (isMaximized()) showNormal();
+        resize(windowSizePreset_ == 1 ? QSize(1600, 900) : QSize(1280, 720));
+    }
+    void openGeneralSettings() {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Retro Roulette · General Settings");
+        dialog.setMinimumWidth(500);
+        dialog.setStyleSheet("QDialog{background:#141e2d;color:#f4f1e9;} QLabel{color:#f4f1e9;}");
+        auto* root = new QVBoxLayout(&dialog);
+        root->setContentsMargins(18, 16, 18, 14);
+        auto* tabs = new QTabWidget;
+        root->addWidget(tabs);
+
+        auto* gameplayPage = new QWidget;
+        auto* gameplayLayout = new QVBoxLayout(gameplayPage);
+        auto* softcoreCheck = new QCheckBox("Enable Softcore Medals mode");
+        softcoreCheck->setChecked(softcoreEnabled_);
+        auto* softcoreHelp = new QLabel("When enabled, new runs use timed survival and the launcher shows its target and per-game medal records.");
+        softcoreHelp->setWordWrap(true);
+        softcoreHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        gameplayLayout->addWidget(softcoreCheck);
+        gameplayLayout->addWidget(softcoreHelp);
+        auto* targetRow = new QWidget;
+        auto* targetLayout = new QHBoxLayout(targetRow);
+        targetLayout->setContentsMargins(0, 0, 0, 0);
+        targetLayout->addWidget(new QLabel("Gold medal target"));
+        auto* targetSpin = new QSpinBox;
+        targetSpin->setRange(1, 180);
+        targetSpin->setSuffix(" minutes");
+        targetSpin->setValue(survivalMinutes_);
+        styleInput(targetSpin);
+        targetLayout->addWidget(targetSpin);
+        targetLayout->addStretch();
+        gameplayLayout->addWidget(targetRow);
+        auto* medalHint = new QLabel("Bronze and Silver unlock at one-third and two-thirds of this time.");
+        medalHint->setWordWrap(true);
+        medalHint->setStyleSheet("color:#898e97;font-size:10px;");
+        gameplayLayout->addWidget(medalHint);
+        auto* rampRow = new QWidget;
+        auto* rampLayout = new QHBoxLayout(rampRow);
+        rampLayout->setContentsMargins(0, 6, 0, 0);
+        rampLayout->addWidget(new QLabel("Stage ramp pace · Classic Hearts"));
+        auto* rampControl = new QComboBox;
+        rampControl->addItem("Steady", static_cast<int>(rr::RampStyle::Steady));
+        rampControl->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
+        rampControl->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
+        rampControl->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
+        rampControl->setCurrentIndex(std::max(0, rampControl->findData(rampStyle_)));
+        rampControl->setToolTip("Controls the difficulty ramp in Classic Hearts runs for games with selected level sequences.");
+        rampControl->setEnabled(!softcoreEnabled_);
+        styleInput(rampControl);
+        rampLayout->addWidget(rampControl, 1);
+        gameplayLayout->addWidget(rampRow);
+        gameplayLayout->addStretch();
+        targetRow->setVisible(softcoreEnabled_);
+        medalHint->setVisible(softcoreEnabled_);
+        connect(softcoreCheck, &QCheckBox::toggled, this, [targetRow, medalHint, rampControl](bool enabled) {
+            targetRow->setVisible(enabled);
+            medalHint->setVisible(enabled);
+            rampControl->setEnabled(!enabled);
+        });
+        tabs->addTab(gameplayPage, "Gameplay");
+
+        auto* audioPage = new QWidget;
+        auto* audioLayout = new QVBoxLayout(audioPage);
+        auto* audioTitle = new QLabel("Custom sound cue volume");
+        audioTitle->setStyleSheet("font-weight:700;font-size:13px;");
+        auto* audioHelp = new QLabel("Controls the level-clear and lost-life sounds you assign in the soundboard.");
+        audioHelp->setWordWrap(true);
+        audioHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* volumeRow = new QHBoxLayout;
+        auto* volumeSlider = new QSlider(Qt::Horizontal);
+        volumeSlider->setRange(0, 100);
+        volumeSlider->setValue(cueVolumePercent_);
+        auto* volumeValue = new QLabel(QString("%1%").arg(cueVolumePercent_));
+        volumeValue->setMinimumWidth(44);
+        volumeRow->addWidget(volumeSlider, 1);
+        volumeRow->addWidget(volumeValue);
+        connect(volumeSlider, &QSlider::valueChanged, volumeValue, [volumeValue](int value) {
+            volumeValue->setText(QString("%1%").arg(value));
+        });
+        audioLayout->addWidget(audioTitle);
+        audioLayout->addWidget(audioHelp);
+        audioLayout->addLayout(volumeRow);
+        audioLayout->addStretch();
+        tabs->addTab(audioPage, "Audio");
+
+        auto* displayPage = new QWidget;
+        auto* displayLayout = new QVBoxLayout(displayPage);
+        auto* displayForm = new QFormLayout;
+        auto* windowSize = new QComboBox;
+        windowSize->addItem("720p · 1280 × 720", 0);
+        windowSize->addItem("900p · 1600 × 900", 1);
+        windowSize->addItem("Maximized", 2);
+        windowSize->setCurrentIndex(std::max(0, windowSize->findData(windowSizePreset_)));
+        styleInput(windowSize);
+        auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
+        alwaysOnTop->setChecked(runPanelOnTop_);
+        displayForm->addRow("Launcher window", windowSize);
+        displayForm->addRow(alwaysOnTop);
+        displayLayout->addLayout(displayForm);
+        displayLayout->addStretch();
+        tabs->addTab(displayPage, "Display");
+
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        root->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        softcoreEnabled_ = softcoreCheck->isChecked();
+        runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
+        survivalMinutes_ = targetSpin->value();
+        rampStyle_ = rampControl->currentData().toInt();
+        cueVolumePercent_ = volumeSlider->value();
+        windowSizePreset_ = windowSize->currentData().toInt();
+        runPanelOnTop_ = alwaysOnTop->isChecked();
+        QSettings settings;
+        settings.setValue("softcore/enabled", softcoreEnabled_);
+        settings.setValue("survivalMinutes", survivalMinutes_);
+        settings.setValue("rampStyle", rampStyle_);
+        settings.setValue("audio/cueVolume", cueVolumePercent_);
+        settings.setValue("graphics/windowSize", windowSizePreset_);
+        settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.sync();
+        if (softcoreStatusLabel_) {
+            softcoreStatusLabel_->setVisible(softcoreEnabled_);
+            softcoreStatusLabel_->setText(QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_));
+        }
+        if (courseGoalLabel_) courseGoalLabel_->setVisible(!softcoreEnabled_);
+        if (goalSpin_) goalSpin_->setVisible(!softcoreEnabled_);
+        if (blindSeedActions_) blindSeedActions_->setVisible(!softcoreEnabled_);
+        if (resumeButton_) {
+            resumeButton_->setVisible(!softcoreEnabled_);
+            resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
+        }
+        if (table_) {
+            table_->setColumnHidden(6, !softcoreEnabled_);
+            refreshTable();
+        }
+        applyWindowPreset();
+        saveLibrary();
+    }
     void loadLibrary() {
         QSettings settings;
         goal_ = settings.value("goal", 30).toInt();
         lives_ = settings.value("lives", 3).toInt();
-        rampStyle_ = settings.value("rampStyle", static_cast<int>(rr::RampStyle::Steady)).toInt();
-        runMode_ = static_cast<RunMode>(std::clamp(settings.value("runMode", 0).toInt(), 0, 1));
+        rampStyle_ = std::clamp(settings.value("rampStyle", static_cast<int>(rr::RampStyle::Steady)).toInt(), 0, 3);
+        softcoreEnabled_ = settings.value("softcore/enabled", settings.value("runMode", 0).toInt() == 1).toBool();
+        runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
         survivalMinutes_ = std::clamp(settings.value("survivalMinutes", 5).toInt(), 1, 180);
+        cueVolumePercent_ = configuredCueVolumePercent();
+        windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
+        runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
             const auto map = entry.toMap();
@@ -1361,17 +1523,20 @@ private:
         settings.setValue("library", entries);
         settings.setValue("goal", goalSpin_->value());
         settings.setValue("lives", livesSpin_->value());
-        settings.setValue("rampStyle", rampCombo_->currentData().toInt());
-        settings.setValue("runMode", modeCombo_->currentData().toInt());
-        settings.setValue("survivalMinutes", survivalMinutesSpin_->value());
+        settings.setValue("rampStyle", rampStyle_);
+        settings.setValue("softcore/enabled", softcoreEnabled_);
+        settings.setValue("survivalMinutes", survivalMinutes_);
+        settings.setValue("audio/cueVolume", cueVolumePercent_);
+        settings.setValue("graphics/windowSize", windowSizePreset_);
+        settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.sync();
     }
     void buildUi() {
         auto* page = new QWidget;
         page->setObjectName("page");
         auto* outer = new QVBoxLayout(page);
-        outer->setContentsMargins(32, 23, 32, 18);
-        outer->setSpacing(18);
+        outer->setContentsMargins(20, 14, 20, 12);
+        outer->setSpacing(11);
 
         auto* top = new QHBoxLayout;
         auto* brand = new QLabel("<span style='color:#171a14;background:#c5f36b;padding:7px 8px;border-radius:0'>RR</span> &nbsp; RETRO<span style='color:#c5f36b'>ROULETTE</span>");
@@ -1382,15 +1547,24 @@ private:
         auto* versionTag = new QLabel("NATIVE DESKTOP  ·  " + QStringLiteral(RR_VERSION));
         versionTag->setStyleSheet("color:#9b9fa6;font:10px sans-serif;letter-spacing:.4px;");
         top->addWidget(versionTag);
+        auto* settingsButton = new QToolButton;
+        settingsButton->setObjectName("settingsGear");
+        settingsButton->setText(QString::fromUtf8("⚙"));
+        settingsButton->setToolTip("General settings");
+        settingsButton->setAccessibleName("General settings");
+        settingsButton->setFixedSize(44, 44);
+        top->addSpacing(12);
+        top->addWidget(settingsButton);
+        connect(settingsButton, &QToolButton::clicked, this, [this] { openGeneralSettings(); });
         outer->addLayout(top);
 
         auto* hero = new QHBoxLayout;
         auto* copy = new QVBoxLayout;
-        auto* eyebrow = new QLabel("A CLASSIC-GAME GAUNTLET  /  PICK YOUR NEXT LEVEL");
+        auto* eyebrow = new QLabel("A CLASSIC-GAME GAUNTLET  /  PICK YOUR NEXT CHALLENGE");
         eyebrow->setStyleSheet("color:#c5f36b;font:10px sans-serif;letter-spacing:2px;");
         auto* headline = new QLabel("YOUR GAMES. YOUR GAUNTLET.");
         headline->setStyleSheet("font-size:34px;font-weight:800;letter-spacing:-1px;color:#f4f1e9;");
-        auto* intro = new QLabel("Add supported NES cartridges, build native versions, then take on a custom run with one shared pool of hearts.");
+        auto* intro = new QLabel("Add supported NES cartridges, build native versions, then choose a shared-heart course or timed survival challenge.");
         intro->setWordWrap(true);
         intro->setMaximumWidth(740);
         intro->setStyleSheet("color:#a0a3aa;font-size:12px;line-height:1.4;");
@@ -1399,17 +1573,25 @@ private:
         outer->addLayout(hero);
 
         auto* columns = new QHBoxLayout;
-        columns->setSpacing(16);
+        columns->setSpacing(12);
         auto* library = new QFrame; library->setObjectName("card"); library->setStyleSheet(gameCardStyle());
-        auto* left = new QVBoxLayout(library); left->setContentsMargins(17, 16, 17, 14); left->setSpacing(10);
+        auto* left = new QVBoxLayout(library); left->setContentsMargins(12, 12, 12, 12); left->setSpacing(8);
         auto* libraryHead = new QHBoxLayout;
         auto* libraryText = new QVBoxLayout;
         auto* libraryTitle = new QLabel("YOUR CARTRIDGES"); libraryTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
         auto* libraryHint = new QLabel("Add supported NES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
         libraryText->addWidget(libraryTitle); libraryText->addWidget(libraryHint);
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
+        filterButton_ = new QToolButton;
+        filterButton_->setObjectName("secondary");
+        filterButton_->setText("FILTERS  ▾");
+        filterButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        filterButton_->setPopupMode(QToolButton::InstantPopup);
+        filterButton_->setMinimumHeight(40);
         auto* import = new QPushButton("＋  ADD ROMS"); import->setObjectName("secondary");
-        libraryHead->addWidget(import); left->addLayout(libraryHead);
+        libraryHead->addWidget(filterButton_);
+        libraryHead->addWidget(import);
+        left->addLayout(libraryHead);
 
         auto* filterPanel = new QFrame;
         filterPanel->setObjectName("filterPanel");
@@ -1421,10 +1603,19 @@ private:
         auto* filterTitle = new QLabel("FILTER GAMES · VISIBILITY ONLY; USE SELECTS THE RUN POOL");
         filterTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;font-weight:700;letter-spacing:.5px;");
         filterResultsLabel_ = new QLabel("Showing all games");
-        filterResultsLabel_->setStyleSheet("color:#8f949d;font-size:9px;");
+        filterResultsLabel_->setStyleSheet("color:#c3ccd8;font-size:10px;");
+        auto* clearFilters = new QPushButton("RESET FILTERS");
+        clearFilters->setObjectName("secondary");
+        clearFilters->setMinimumHeight(34);
         filterHeading->addWidget(filterTitle);
         filterHeading->addStretch();
         filterHeading->addWidget(filterResultsLabel_);
+        filterHeading->addWidget(clearFilters);
+        connect(clearFilters, &QPushButton::clicked, this, [this] {
+            const QList<QComboBox*> controls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
+                yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
+            for (auto* control : controls) if (control) control->setCurrentIndex(0);
+        });
         filterLayout->addLayout(filterHeading);
         auto* filterGrid = new QGridLayout;
         filterGrid->setContentsMargins(0, 0, 0, 0);
@@ -1436,7 +1627,7 @@ private:
             cellLayout->setContentsMargins(0, 0, 0, 0);
             cellLayout->setSpacing(2);
             auto* caption = new QLabel(label);
-            caption->setStyleSheet("color:#8e949e;font:8px sans-serif;letter-spacing:.5px;");
+            caption->setStyleSheet("color:#aeb9c8;font:9px sans-serif;letter-spacing:.3px;");
             combo = new QComboBox;
             styleInput(combo);
             combo->setMinimumContentsLength(7);
@@ -1472,7 +1663,12 @@ private:
         runPoolFilter_->addItem("Weight is 0", 4);
         for (int column = 0; column < 4; ++column) filterGrid->setColumnStretch(column, 1);
         filterLayout->addLayout(filterGrid);
-        left->addWidget(filterPanel);
+        filterPanel->setMinimumWidth(640);
+        auto* filterMenu = new QMenu(filterButton_);
+        auto* filterWidgetAction = new QWidgetAction(filterMenu);
+        filterWidgetAction->setDefaultWidget(filterPanel);
+        filterMenu->addAction(filterWidgetAction);
+        filterButton_->setMenu(filterMenu);
 
         auto* sortPanel = new QFrame;
         sortPanel->setObjectName("sortPanel");
@@ -1507,6 +1703,7 @@ private:
 
         table_ = new QTableWidget(0, 8);
         table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "NATIVE BUILD", "SOFTCORE MEDAL", ""});
+        table_->setColumnHidden(6, !softcoreEnabled_);
         table_->setSortingEnabled(false);
         table_->verticalHeader()->setVisible(false);
         table_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -1521,80 +1718,44 @@ private:
         table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
-        table_->horizontalHeader()->setMinimumHeight(31);
+        table_->horizontalHeader()->setMinimumHeight(36);
         table_->setMinimumHeight(240);
-        table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;} QHeaderView::section{background:#32465e;color:#888e98;border:0;border-bottom:1px solid #405670;padding:7px 6px;font:9px sans-serif;letter-spacing:1px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:4px;} QTableWidget::item:selected{background:#33594e;}");
+        table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;font-size:12px;} QHeaderView::section{background:#32465e;color:#c3ccd8;border:0;border-bottom:1px solid #405670;padding:8px 7px;font:10px sans-serif;font-weight:700;letter-spacing:.4px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:6px;} QTableWidget::item:selected{background:#33594e;}");
         left->addWidget(table_, 1);
         columns->addWidget(library, 1);
 
         auto* setup = new QFrame; setup->setObjectName("card"); setup->setStyleSheet(gameCardStyle()); setup->setMinimumWidth(272); setup->setMaximumWidth(335);
-        auto* right = new QVBoxLayout(setup); right->setContentsMargins(18, 17, 18, 16); right->setSpacing(12);
-        auto* setupTitle = new QLabel("RUN SETTINGS"); setupTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
-        auto* setupHint = new QLabel("Set your run length and difficulty curve."); setupHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
-        right->addWidget(setupTitle); right->addWidget(setupHint);
-        auto* modeLabel = new QLabel("OPTIONAL MODE"); modeLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
-        modeCombo_ = new QComboBox;
-        modeCombo_->addItem("Classic Hearts · course", static_cast<int>(RunMode::ClassicHearts));
-        modeCombo_->addItem("Softcore Medals · survival", static_cast<int>(RunMode::SoftcoreMedals));
-        modeCombo_->setCurrentIndex(std::max(0, modeCombo_->findData(static_cast<int>(runMode_))));
-        styleInput(modeCombo_);
-        auto* survivalMinutesLabel = new QLabel("SURVIVE FOR"); survivalMinutesLabel->setStyleSheet("color:#c5f36b;font:9px sans-serif;letter-spacing:1px;");
-        survivalMinutesSpin_ = new QSpinBox;
-        survivalMinutesSpin_->setRange(1, 180);
-        survivalMinutesSpin_->setSuffix(" minutes");
-        survivalMinutesSpin_->setValue(survivalMinutes_);
-        styleInput(survivalMinutesSpin_);
-        right->addWidget(modeLabel); right->addWidget(modeCombo_);
-        right->addWidget(survivalMinutesLabel); right->addWidget(survivalMinutesSpin_);
-        auto* goalLabel = new QLabel("LEVELS TO CLEAR"); goalLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
+        auto* right = new QVBoxLayout(setup); right->setContentsMargins(14, 13, 14, 12); right->setSpacing(8);
+        auto* setupTitle = new QLabel("RUN SETTINGS"); setupTitle->setStyleSheet("font-size:14px;font-weight:800;letter-spacing:1px;");
+        softcoreStatusLabel_ = new QLabel(QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_));
+        softcoreStatusLabel_->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
+        softcoreStatusLabel_->setVisible(softcoreEnabled_);
+        right->addWidget(setupTitle);
+        right->addWidget(softcoreStatusLabel_);
+        courseGoalLabel_ = new QLabel("LEVELS TO CLEAR"); courseGoalLabel_->setStyleSheet("color:#b9bbc0;font:10px sans-serif;letter-spacing:.5px;");
         goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setSuffix(" levels");
-        styleInput(goalSpin_); right->addWidget(goalLabel); right->addWidget(goalSpin_);
-        auto* livesLabel = new QLabel("SHARED STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
+        styleInput(goalSpin_); right->addWidget(courseGoalLabel_); right->addWidget(goalSpin_);
+        courseGoalLabel_->setVisible(!softcoreEnabled_);
+        goalSpin_->setVisible(!softcoreEnabled_);
+        auto* livesLabel = new QLabel("SHARED STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:10px sans-serif;letter-spacing:.5px;");
         livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
         styleInput(livesSpin_); right->addWidget(livesLabel); right->addWidget(livesSpin_);
-
-        auto* rampTitle = new QLabel("STAGE RAMP PACE");
-        rampTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;letter-spacing:1px;");
-        right->addWidget(rampTitle);
-        rampCombo_ = new QComboBox;
-        rampCombo_->addItem("Steady", static_cast<int>(rr::RampStyle::Steady));
-        rampCombo_->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
-        rampCombo_->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
-        rampCombo_->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
-        rampCombo_->setToolTip("Controls how Yoshi’s Cookie, Wario’s Woods, and Dr. Mario level selections bias toward harder levels");
-        rampCombo_->setCurrentIndex(std::max(0, rampCombo_->findData(std::clamp(rampStyle_, 0, 3))));
-        styleInput(rampCombo_);
-        right->addWidget(rampCombo_);
-        auto* rampHint = new QLabel("Paces harder level selections in Yoshi’s Cookie, Wario’s Woods, and Dr. Mario.");
-        rampHint->setWordWrap(true);
-        rampHint->setStyleSheet("color:#898e97;font-size:9px;");
-        right->addWidget(rampHint);
-        auto updateModeSettings = [this, setupHint, survivalMinutesLabel, goalLabel, rampTitle, rampHint] {
-            const bool softcore = modeCombo_->currentData().toInt() == static_cast<int>(RunMode::SoftcoreMedals);
-            runMode_ = softcore ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
-            setupHint->setText(softcore ? "Stay alive to earn game-specific time medals." : "Set your course length and difficulty curve.");
-            survivalMinutesLabel->setVisible(softcore);
-            survivalMinutesSpin_->setVisible(softcore);
-            goalLabel->setVisible(!softcore);
-            goalSpin_->setVisible(!softcore);
-            rampTitle->setVisible(!softcore);
-            rampCombo_->setVisible(!softcore);
-            rampHint->setVisible(!softcore);
-        };
-        updateModeSettings();
         auto* seedLabel = new QLabel("RUN SEED"); seedLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
         auto* seedRow = new QHBoxLayout;
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
         auto* reroll = new QPushButton("↻"); reroll->setToolTip("Generate a new seed"); reroll->setStyleSheet("QPushButton{background:#344960;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:8px 10px;font-size:16px;}");
         seedRow->addWidget(seedInput_, 1); seedRow->addWidget(reroll); right->addWidget(seedLabel); right->addLayout(seedRow);
-        auto* seedActions = new QHBoxLayout;
+        blindSeedActions_ = new QWidget;
+        auto* seedActions = new QHBoxLayout(blindSeedActions_);
+        seedActions->setContentsMargins(0, 0, 0, 0);
         auto* saveSeed = new QPushButton("SAVE BLIND SEED");
         auto* openSeed = new QPushButton("OPEN BLIND SEED");
         saveSeed->setObjectName("secondary");
         openSeed->setObjectName("secondary");
         seedActions->addWidget(saveSeed);
         seedActions->addWidget(openSeed);
-        right->addLayout(seedActions);
+        blindSeedActions_->setVisible(!softcoreEnabled_);
+        right->addWidget(blindSeedActions_);
         auto* soundboard = new QPushButton("CUSTOM SOUNDBOARD");
         soundboard->setObjectName("secondary");
         soundboard->setToolTip("Add, preview, or remove your own level-clear and lost-life sounds.");
@@ -1604,37 +1765,29 @@ private:
         right->addWidget(note);
         auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(48); start->setCursor(Qt::PointingHandCursor);
         right->addWidget(start);
-        auto* resume = new QPushButton("RESUME SAVED LEVEL   ↻");
-        resume->setObjectName("secondary");
-        resume->setMinimumHeight(42);
-        resume->setEnabled(QFileInfo::exists(checkpointMetadataPath()));
-        resume->setToolTip("Restore the latest automatically saved level and run settings.");
-        right->addWidget(resume);
+        resumeButton_ = new QPushButton("RESUME SAVED LEVEL   ↻");
+        resumeButton_->setObjectName("secondary");
+        resumeButton_->setMinimumHeight(42);
+        resumeButton_->setEnabled(QFileInfo::exists(checkpointMetadataPath()) && !softcoreEnabled_);
+        resumeButton_->setVisible(!softcoreEnabled_);
+        resumeButton_->setToolTip("Restore the latest automatically saved Classic Hearts level and run settings.");
+        right->addWidget(resumeButton_);
         right->addStretch();
-        auto* tip = new QLabel("WEIGHTS SET ODDS  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#9297a0;font:8px sans-serif;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
+        auto* tip = new QLabel("WEIGHTS SET ODDS  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#aeb9c8;font:9px sans-serif;letter-spacing:.3px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
 
         setCentralWidget(page);
-        setStyleSheet("QMainWindow,#page{background:#101827;color:#f4f1e9;} QPushButton{font-size:10px;font-weight:700;letter-spacing:.8px;}");
+        setStyleSheet("QMainWindow,#page{background:#101827;color:#f4f1e9;} QPushButton{font-size:12px;font-weight:700;letter-spacing:.4px;min-height:34px;}");
         connect(import, &QPushButton::clicked, this, [this] { importRoms(); });
         connect(reroll, &QPushButton::clicked, this, [this] { seedInput_->setText(generatedSeed()); });
         connect(saveSeed, &QPushButton::clicked, this, [this] { saveBlindSeed(); });
         connect(openSeed, &QPushButton::clicked, this, [this] { openBlindSeed(); });
         connect(soundboard, &QPushButton::clicked, this, [this] { SoundboardDialog dialog(this); dialog.exec(); });
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
-        connect(resume, &QPushButton::clicked, this, [this] { resumeRun(); });
+        connect(resumeButton_, &QPushButton::clicked, this, [this] { resumeRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
-        connect(rampCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
-        connect(modeCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, updateModeSettings] {
-            updateModeSettings();
-            saveLibrary();
-        });
-        connect(survivalMinutesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
-            survivalMinutes_ = value;
-            saveLibrary();
-        });
         const QList<QComboBox*> filterControls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
             yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
         for (auto* control : filterControls)
@@ -1649,7 +1802,7 @@ private:
         refreshFilterOptions();
     }
     void styleInput(QWidget* widget) {
-        widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#162234;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:7px;font:11px sans-serif;} QSpinBox::up-button,QSpinBox::down-button{width:18px;border:0;} QComboBox::drop-down{border:0;width:18px;} QComboBox QAbstractItemView{background:#1d2b3d;color:#c5f36b;selection-background-color:#33594e;border:1px solid #3b526c;}");
+        widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#162234;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:8px;font:12px sans-serif;min-height:30px;} QSpinBox::up-button,QSpinBox::down-button{width:20px;border:0;} QComboBox::drop-down{border:0;width:22px;} QComboBox QAbstractItemView{background:#1d2b3d;color:#c5f36b;selection-background-color:#33594e;border:1px solid #3b526c;}");
     }
     void populateTextFilter(QComboBox* combo, const QString& label, QStringList values) {
         const QString previous = combo->currentData().toString();
@@ -1793,8 +1946,17 @@ private:
         emptyState();
         applyFilters();
     }
+    void updateFilterButton() {
+        if (!filterButton_) return;
+        const QList<QComboBox*> controls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
+            yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
+        int active = 0;
+        for (const auto* control : controls) if (control && control->currentIndex() > 0) ++active;
+        filterButton_->setText(active > 0 ? QString("FILTERS · %1  ▾").arg(active) : QStringLiteral("FILTERS  ▾"));
+    }
     void applyFilters() {
         if (!table_ || !filterResultsLabel_) return;
+        updateFilterButton();
         if (games_.empty()) {
             filterResultsLabel_->setText("0 games");
             return;
@@ -2037,7 +2199,7 @@ private:
         package.seed = ss(seedInput_->text().trimmed());
         package.goal = goalSpin_->value();
         package.startingLives = livesSpin_->value();
-        package.rampStyle = static_cast<rr::RampStyle>(rampCombo_->currentData().toInt());
+        package.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
         bool hasPositiveWeight = false;
         for (const auto index : selected) {
             const auto& game = games_.at(index);
@@ -2229,11 +2391,12 @@ private:
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
         rr::RunSettings runSettings;
-        runSettings.rampStyle = static_cast<rr::RampStyle>(rampCombo_->currentData().toInt());
-        const int courseGoal = runMode_ == RunMode::SoftcoreMedals ? 1 : goalSpin_->value();
+        runSettings.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
+        runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
+        const int courseGoal = softcoreEnabled_ ? 1 : goalSpin_->value();
         auto* run = new RunWindow(games_, selected, courseGoal, livesSpin_->value(),
             seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
-            runMode_, survivalMinutesSpin_->value() * 60);
+            runMode_, survivalMinutes_ * 60);
         run->setAttribute(Qt::WA_DeleteOnClose);
         connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
         run->begin();
@@ -2257,16 +2420,22 @@ private:
     QComboBox* sortByCombo_ = nullptr;
     QComboBox* sortOrderCombo_ = nullptr;
     QLabel* filterResultsLabel_ = nullptr;
+    QLabel* softcoreStatusLabel_ = nullptr;
+    QLabel* courseGoalLabel_ = nullptr;
+    QToolButton* filterButton_ = nullptr;
     std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;
-    QComboBox* rampCombo_ = nullptr;
-    QComboBox* modeCombo_ = nullptr;
-    QSpinBox* survivalMinutesSpin_ = nullptr;
     QLineEdit* seedInput_ = nullptr;
+    QWidget* blindSeedActions_ = nullptr;
+    QPushButton* resumeButton_ = nullptr;
     int rampStyle_ = static_cast<int>(rr::RampStyle::Steady);
     RunMode runMode_ = RunMode::ClassicHearts;
     int survivalMinutes_ = 5;
+    int cueVolumePercent_ = 100;
+    int windowSizePreset_ = 0;
+    bool softcoreEnabled_ = false;
+    bool runPanelOnTop_ = true;
 };
 } // namespace
 
@@ -2276,12 +2445,22 @@ int main(int argc, char* argv[]) {
     QApplication::setStyle("Fusion");
     QFont uiFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     uiFont.setStyleHint(QFont::SansSerif);
-    uiFont.setPointSize(10);
+    uiFont.setPointSize(11);
     application.setFont(uiFont);
     application.setStyleSheet(QStringLiteral(
-        "QPushButton#primary{background:#c5f36b;border:0;border-radius:0;color:#171a14;padding:10px;font-weight:800;letter-spacing:1px;}"
-        "QPushButton#primary:hover{background:#d9ff83;} QPushButton#secondary{background:#344960;border:0;border-radius:0;color:#c5f36b;padding:8px 10px;}"
-        "QPushButton#secondary:hover{background:#405c73;} QToolTip{background:#26384d;color:#fff;border:1px solid #425a73;padding:5px;}"));
+        "QPushButton{background:#344960;color:#f4f1e9;border:0;padding:10px 12px;font-size:12px;font-weight:700;min-height:34px;} QPushButton:hover{background:#405c73;color:#c5f36b;}"
+        "QPushButton#primary{background:#c5f36b;border:0;border-radius:0;color:#171a14;padding:12px 14px;font-size:13px;font-weight:800;letter-spacing:.6px;min-height:40px;}"
+        "QPushButton#primary:hover{background:#d9ff83;} QPushButton#secondary,QToolButton#secondary{background:#344960;border:0;border-radius:0;color:#c5f36b;padding:10px 12px;font-size:12px;font-weight:700;}"
+        "QPushButton#secondary:hover,QToolButton#secondary:hover{background:#405c73;}"
+        "QToolButton#settingsGear{background:#c5f36b;color:#17221e;border:0;padding:0;font-size:23px;font-weight:700;}"
+        "QToolButton#settingsGear:hover{background:#d9ff83;}"
+        "QMenu{background:#1d2b3d;color:#f4f1e9;border:1px solid #3b526c;padding:3px;} QMenu::item:selected{background:#33594e;color:#fff;}"
+        "QTabWidget::pane{background:#1d2b3d;border:1px solid #31465d;} QTabBar::tab{background:#283a50;color:#c3ccd8;padding:9px 16px;margin-right:2px;}"
+        "QTabBar::tab:selected{background:#c5f36b;color:#17221e;font-weight:700;}"
+        "QCheckBox{spacing:9px;} QCheckBox::indicator{width:18px;height:18px;background:#162234;border:1px solid #3b526c;}"
+        "QCheckBox::indicator:checked{background:#c5f36b;border-color:#c5f36b;}"
+        "QSlider::groove:horizontal{height:6px;background:#344960;} QSlider::handle:horizontal{width:18px;margin:-6px 0;background:#c5f36b;border:0;}"
+        "QToolTip{background:#26384d;color:#fff;border:1px solid #425a73;padding:6px;}"));
     MainWindow window;
     window.show();
     return application.exec();
