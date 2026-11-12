@@ -64,12 +64,12 @@ The MinGW cross-build uses vcpkg's community `x64-mingw-dynamic` triplet. The co
 
 | Distribution | Cross-build packages |
 | --- | --- |
-| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64 autoconf autoconf-archive automake libtool` |
-| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git curl zip unzip pkgconf-pkg-config mingw64-gcc-c++ autoconf autoconf-archive automake libtool` |
-| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git curl zip unzip pkgconf mingw-w64-gcc autoconf autoconf-archive automake libtool` |
-| openSUSE | `sudo zypper install gcc-c++ cmake ninja git curl zip unzip pkg-config mingw64-cross-gcc-c++ autoconf autoconf-archive automake libtool` |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64 nasm autoconf autoconf-archive automake libtool` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git curl zip unzip pkgconf-pkg-config mingw64-gcc-c++ nasm autoconf autoconf-archive automake libtool` |
+| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git curl zip unzip pkgconf mingw-w64-gcc nasm autoconf autoconf-archive automake libtool` |
+| openSUSE | `sudo zypper install gcc-c++ cmake ninja git curl zip unzip pkg-config mingw64-cross-gcc-c++ nasm autoconf autoconf-archive automake libtool` |
 
-The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Without them, vcpkg stops during its x64-linux host-package build. The Windows-only `windeployqt` feature warning on the Linux host is expected; the cross-build script passes vcpkg's `--allow-unsupported` flag and still builds the Windows target packages.
+The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Qt Multimedia's FFmpeg dependency also needs `nasm` for the MinGW target. If either set is missing, vcpkg stops before building Qt. The Windows-only `windeployqt` feature warning on the Linux host is expected; the cross-build script passes vcpkg's `--allow-unsupported` flag and still builds the Windows target packages.
 
 ```sh
 # One command installs supported Linux prerequisites, bootstraps ~/vcpkg,
