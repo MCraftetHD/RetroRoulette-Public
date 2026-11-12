@@ -316,6 +316,9 @@ public:
                 yoshiTitleStableReads_ = 0;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; waiting for title initialization")
                     .arg(round).arg(gameStage));
+                // Poll the short RAM-driven menu transitions at 20 Hz so
+                // intermediate screens are visible for less time.
+                levelPollTimer_.setInterval(50);
                 yoshiStartupDelayTimer_.start(2000);
                 levelPollTimer_.start();
                 pollYoshiMode();
@@ -327,6 +330,9 @@ public:
                 warioStartPhase_ = 0;
                 statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
                     .arg(level));
+                // Keep the RAM-driven scene transitions responsive without
+                // forcing a sequence of long-lived menu frames.
+                levelPollTimer_.setInterval(50);
                 levelPollTimer_.start();
                 pollWarioMode();
             } else if (game.title == "Wario’s Woods") {
@@ -354,6 +360,7 @@ public:
                 [this](int, QProcess::ExitStatus) {
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
+                    levelPollTimer_.setInterval(200);
                     warioStartDelayTimer_.stop();
                     yoshiStartupDelayTimer_.stop();
                     yoshiReadPending_ = false;
@@ -441,6 +448,7 @@ private:
                     warioHoldActive_ = false;
                     warioStartPhase_ = 4;
                     levelPollTimer_.stop();
+                    levelPollTimer_.setInterval(200);
                     statusLabel_->setText(QString("Wario’s Woods · Round %1 loaded; RAM hold released")
                         .arg(level));
                 }
@@ -500,6 +508,7 @@ private:
                 yoshiTitleStableReads_ = 0;
                 yoshiStartupDelayTimer_.stop();
                 levelPollTimer_.stop();
+                levelPollTimer_.setInterval(200);
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
                     .arg(round).arg(gameStage));
             }
@@ -553,6 +562,7 @@ private:
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
+        levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         debugResponseBuffer_.clear();
@@ -584,6 +594,7 @@ private:
     void stopGame() {
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
+        levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         yoshiReadPending_ = false;
