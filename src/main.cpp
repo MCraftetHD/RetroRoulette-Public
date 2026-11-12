@@ -97,7 +97,7 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1") : QStringLiteral("runner-audio-v1");
+    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1-window-v1") : QStringLiteral("runner-audio-v1-window-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -154,9 +154,14 @@ bool prepareRunnerAudioSource(const QString& buildDir, QString& patchedPath, QSt
         error = "NESRecomp's SDL host source could not be read completely.";
         return false;
     }
-    const auto patched = rr::patchFastForwardAudio(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())));
-    if (!patched) {
+    const auto audioPatched = rr::patchFastForwardAudio(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+    if (!audioPatched) {
         error = "The pinned NESRecomp SDL audio policy did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const auto patched = rr::patchRunnerWindowVisibility(*audioPatched);
+    if (!patched) {
+        error = "The pinned NESRecomp SDL window hooks did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -273,6 +278,15 @@ public:
             }
             if (++startupConnectAttempts_ > 40) {
                 startupConnectTimer_.stop();
+                if (yoshiWindowHidden_ && process_.state() != QProcess::NotRunning) {
+                    startupSocket_.abort();
+                    yoshiVisibleFallbackPending_ = true;
+                    forceVisibleYoshiLaunch_ = true;
+                    expectedExit_ = true;
+                    statusLabel_->setText("Yoshi’s Cookie · helper unavailable; reopening visibly");
+                    process_.terminate();
+                    return;
+                }
                 startupSocket_.abort();
                 debugConnectionEnabled_ = false;
                 const auto& stage = stages_.at(stage_);
@@ -306,6 +320,16 @@ public:
                 startupSocket_.state() != QAbstractSocket::ConnectedState) return;
             yoshiStartupReady_ = true;
             pollYoshiMode();
+        });
+        yoshiRevealTimer_.setSingleShot(true);
+        connect(&yoshiRevealTimer_, &QTimer::timeout, this, [this] {
+            if (!yoshiWindowHidden_ || process_.state() == QProcess::NotRunning ||
+                startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+            sendDebugRequest(QJsonObject{{"cmd", "window_visible"}, {"visible", true}});
+            yoshiWindowHidden_ = false;
+            const auto& stage = stages_.at(stage_);
+            statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 ready")
+                .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1));
         });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
@@ -373,16 +397,20 @@ public:
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
+                    const bool relaunchVisibleYoshi = yoshiVisibleFallbackPending_;
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
                     levelPollTimer_.setInterval(200);
                     warioStartDelayTimer_.stop();
                     yoshiStartupDelayTimer_.stop();
+                    yoshiRevealTimer_.stop();
                     yoshiReadPending_ = false;
                     yoshiHoldsActive_ = false;
                     yoshiStartupReady_ = false;
                     yoshiTitleStableReads_ = 0;
                     yoshiStartPhase_ = 0;
+                    yoshiWindowHidden_ = false;
+                    yoshiVisibleFallbackPending_ = false;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
                     warioStartPhase_ = 0;
@@ -391,6 +419,10 @@ public:
                         statusLabel_->setText("Game closed · reopen this level or clear it to continue.");
                         reopenButton_->setEnabled(true);
                         reopenButton_->show();
+                    }
+                    if (relaunchVisibleYoshi) {
+                        forceVisibleYoshiLaunch_ = true;
+                        QTimer::singleShot(0, this, [this] { launchCurrent(); });
                     }
                 });
         updateDisplay();
@@ -515,9 +547,9 @@ private:
                 yoshiStartPhase_ = 4;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
                     .arg(round).arg(gameStage));
-            } else if (yoshiStartPhase_ == 4 && (mode == "05" || mode == "02")) {
-                // The game has entered loading/play; release the holds so
-                // later stage progression remains under its own control.
+            } else if (yoshiStartPhase_ == 4 && mode == "02") {
+                // Keep the window hidden while the title/menu states flash by;
+                // reveal only after the active board state has been confirmed.
                 sendCheat("UNHOLD 040B-040C");
                 yoshiHoldsActive_ = false;
                 yoshiStartupReady_ = false;
@@ -525,8 +557,14 @@ private:
                 yoshiStartupDelayTimer_.stop();
                 levelPollTimer_.stop();
                 levelPollTimer_.setInterval(200);
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
-                    .arg(round).arg(gameStage));
+                if (yoshiWindowHidden_) {
+                    statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loading cleanly")
+                        .arg(round).arg(gameStage));
+                    yoshiRevealTimer_.start(350);
+                } else {
+                    statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
+                        .arg(round).arg(gameStage));
+                }
             }
         }
     }
@@ -581,6 +619,9 @@ private:
         levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
+        yoshiRevealTimer_.stop();
+        yoshiWindowHidden_ = false;
+        yoshiVisibleFallbackPending_ = false;
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
@@ -601,6 +642,12 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
+        const bool hideYoshiForStartup = debugConnectionEnabled_ &&
+            game.title == "Yoshi’s Cookie" && stages_.at(stage_).gameLevel >= 0 &&
+            !forceVisibleYoshiLaunch_;
+        if (hideYoshiForStartup) arguments << "--hidden";
+        yoshiWindowHidden_ = hideYoshiForStartup;
+        forceVisibleYoshiLaunch_ = false;
         reopenButton_->hide();
         reopenButton_->setEnabled(false);
         process_.setProgram(binary.absoluteFilePath());
@@ -615,6 +662,9 @@ private:
         levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
+        yoshiRevealTimer_.stop();
+        yoshiWindowHidden_ = false;
+        yoshiVisibleFallbackPending_ = false;
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
         yoshiStartupReady_ = false;
@@ -694,6 +744,9 @@ private:
     bool yoshiStartupReady_ = false;
     int yoshiTitleStableReads_ = 0;
     int yoshiStartPhase_ = 0;
+    bool yoshiWindowHidden_ = false;
+    bool yoshiVisibleFallbackPending_ = false;
+    bool forceVisibleYoshiLaunch_ = false;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
@@ -703,6 +756,7 @@ private:
     QTimer levelPollTimer_;
     QTimer warioStartDelayTimer_;
     QTimer yoshiStartupDelayTimer_;
+    QTimer yoshiRevealTimer_;
     QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
