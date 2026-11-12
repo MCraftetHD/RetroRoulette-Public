@@ -19,9 +19,11 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -31,6 +33,7 @@
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSpinBox>
@@ -39,6 +42,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QCloseEvent>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QHostAddress>
 #include <QTcpServer>
@@ -48,6 +52,8 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -98,9 +104,9 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -190,9 +196,14 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         error = "The pinned NESRecomp SDL audio policy did not match the expected source; no upstream file was modified.";
         return false;
     }
-    const auto patched = rr::patchRunnerVisualHold(*audioPatched);
-    if (!patched) {
+    const auto visualPatched = rr::patchRunnerVisualHold(*audioPatched);
+    if (!visualPatched) {
         error = "The pinned NESRecomp SDL presentation hooks did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const auto patched = rr::patchRunnerFullPause(*visualPatched);
+    if (!patched) {
+        error = "The pinned NESRecomp SDL execution hooks did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -222,13 +233,45 @@ int availableLocalPort() {
 QString gameCardStyle() {
     return QStringLiteral("QFrame#card{background:#171a20;border:1px solid #2b3038;border-radius:10px;}");
 }
+QString checkpointMetadataPath() { return appDataRoot() + "/run-checkpoint.json"; }
+bool writeRunCheckpoint(const std::vector<rr::Game>& games, int goal, int startingLives, int lives,
+                        const QString& seed, rr::RunSettings settings, std::size_t stage,
+                        bool blindMode, qint64 elapsedMs, const QString& statePath, QString& error) {
+    QJsonArray entries;
+    for (const auto& game : games)
+        entries.append(QJsonObject{{"id", qs(game.id)}, {"weight", game.selectionWeight}});
+    const QJsonObject root{{"version", 1}, {"games", entries}, {"goal", goal},
+        {"startingLives", startingLives}, {"lives", lives}, {"seed", seed},
+        {"rampStyle", static_cast<int>(settings.rampStyle)}, {"stage", static_cast<qint64>(stage)},
+        {"blind", blindMode}, {"elapsedMs", elapsedMs}, {"statePath", statePath}};
+    QString previousStatePath;
+    QFile oldMetadata(checkpointMetadataPath());
+    if (oldMetadata.open(QIODevice::ReadOnly)) {
+        previousStatePath = QJsonDocument::fromJson(oldMetadata.readAll()).object().value("statePath").toString();
+        oldMetadata.close();
+    }
+    QSaveFile file(checkpointMetadataPath());
+    const QByteArray data = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit()) {
+        error = "Could not save the run checkpoint metadata.";
+        return false;
+    }
+    const QFileInfo previousInfo(previousStatePath);
+    if (previousStatePath != statePath && previousInfo.absolutePath() == QDir(appDataRoot()).absolutePath() &&
+        previousInfo.fileName().startsWith("run-checkpoint-") && previousInfo.fileName().endsWith(".state"))
+        QFile::remove(previousStatePath);
+    return true;
+}
 
 class RunWindow final : public QDialog {
 public:
     RunWindow(const std::vector<rr::Game>& games, const std::vector<std::size_t>& selected,
               int goal, int startingLives, const QString& seed, const rr::RunSettings& runSettings,
-              QWidget* parent = nullptr, bool blindMode = false)
-        : QDialog(parent), goal_(goal), startingLives_(startingLives), lives_(startingLives), seed_(seed), blindMode_(blindMode) {
+              QWidget* parent = nullptr, bool blindMode = false, std::size_t resumeStage = 0,
+              int resumeLives = -1, QString resumeStatePath = {}, qint64 elapsedMs = 0)
+        : QDialog(parent), stage_(resumeStage), goal_(goal), startingLives_(startingLives),
+          lives_(resumeLives < 0 ? startingLives : resumeLives), seed_(seed), blindMode_(blindMode),
+          runSettings_(runSettings), resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs) {
         for (auto index : selected) games_.push_back(games.at(index));
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
@@ -271,18 +314,25 @@ public:
         reopenButton_->hide();
         statusLabel_ = new QLabel("Game ready");
         statusLabel_->setStyleSheet("color:#92969e;font-size:10px;");
+        timeLabel_ = new QLabel("00:00");
+        timeLabel_->setStyleSheet("color:#c5f36b;font-family:monospace;font-size:12px;font-weight:700;");
         meta->addWidget(heartsLabel_);
         meta->addWidget(reopenButton_);
         meta->addStretch();
+        meta->addWidget(timeLabel_);
+        meta->addSpacing(12);
         meta->addWidget(statusLabel_);
         root->addLayout(meta);
 
         auto* actions = new QHBoxLayout;
         clearButton_ = new QPushButton("✳   NEXT GAME · LEVEL CLEARED   ↗");
         clearButton_->setObjectName("primary");
+        pauseButton_ = new QPushButton("Ⅱ  FULL PAUSE");
+        pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
         loseButton_ = new QPushButton("♥  LOSE A HEART");
         quitButton_ = new QPushButton("QUIT RUN");
         actions->addWidget(clearButton_, 2);
+        actions->addWidget(pauseButton_);
         actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -298,9 +348,14 @@ public:
             "QPushButton#reopen:hover{background:#c5f36b;color:#171a14;}"));
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
+        connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
+        runDisplayTimer_.setInterval(250);
+        connect(&runDisplayTimer_, &QTimer::timeout, this, [this] { updateRunTimerDisplay(); });
+        updateRunTimerDisplay();
+        runDisplayTimer_.start();
         startupConnectTimer_.setInterval(100);
         connect(&startupConnectTimer_, &QTimer::timeout, this, [this] {
             if (process_.state() == QProcess::NotRunning) {
@@ -310,7 +365,15 @@ public:
             if (++startupConnectAttempts_ > 40) {
                 startupConnectTimer_.stop();
                 startupSocket_.abort();
+                runnerConnected_ = false;
                 debugConnectionEnabled_ = false;
+                if (!resumeStatePath_.isEmpty()) {
+                    stopGame();
+                    statusLabel_->setText("Could not connect to restore the saved state; rebuild this native game.");
+                    reopenButton_->setEnabled(true);
+                    reopenButton_->show();
+                    return;
+                }
                 const auto& stage = stages_.at(stage_);
                 if (games_.at(stage.gameIndex).title == "Yoshi’s Cookie" && stage.gameLevel >= 0)
                     statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
@@ -357,6 +420,12 @@ public:
         });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
+            runnerConnected_ = true;
+            if (!resumeStatePath_.isEmpty()) {
+                resumeLoadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "load_state"}, {"path", resumeStatePath_}});
+                statusLabel_->setText("Restoring saved level state…");
+                return;
+            }
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
             if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
@@ -404,6 +473,8 @@ public:
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
         connect(&process_, &QProcess::started, this, [this] {
+            runnerConnected_ = false;
+            if (!paused_) setRunClockActive(true);
             reopenButton_->hide();
             reopenButton_->setEnabled(true);
             if (debugConnectionEnabled_) {
@@ -429,6 +500,17 @@ public:
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
                     startupConnectTimer_.stop();
+                    runnerConnected_ = false;
+                    setRunClockActive(false);
+                    paused_ = false;
+                    pauseButton_->setText("Ⅱ  FULL PAUSE");
+                    pauseButton_->setEnabled(true);
+                    if (saveCheckpointRequestId_ > 0) {
+                        saveCheckpointRequestId_ = 0;
+                        clearButton_->setEnabled(true);
+                        loseButton_->setEnabled(true);
+                        quitButton_->setEnabled(true);
+                    }
                     levelPollTimer_.stop();
                     levelPollTimer_.setInterval(200);
                     warioStartDelayTimer_.stop();
@@ -497,6 +579,55 @@ private:
             debugResponseBuffer_.remove(0, newline + 1);
             const auto response = QJsonDocument::fromJson(line).object();
             const int responseId = response.value("id").toInt(-1);
+            if (responseId == pendingPauseRequestId_ && pendingPauseRequestId_ > 0) {
+                pendingPauseRequestId_ = 0;
+                pauseButton_->setEnabled(true);
+                if (response.value("ok").toBool()) {
+                    paused_ = pendingPauseDesired_;
+                    setRunClockActive(!paused_ && process_.state() == QProcess::Running);
+                    pauseButton_->setText(paused_ ? "▶  RESUME GAME" : "Ⅱ  FULL PAUSE");
+                    statusLabel_->setText(paused_ ? "Game fully paused · timer stopped" : "Game resumed");
+                } else statusLabel_->setText("Runner pause command unavailable · rebuild this native game");
+                continue;
+            }
+            if (responseId == resumeLoadRequestId_ && resumeLoadRequestId_ > 0) {
+                resumeLoadRequestId_ = 0;
+                if (response.value("ok").toBool()) {
+                    resumeStatePath_.clear();
+                    statusLabel_->setText("Saved level restored · clear it to continue the run");
+                } else {
+                    const QString error = response.value("err").toString();
+                    stopGame();
+                    statusLabel_->setText("Could not restore saved level: " + error);
+                    reopenButton_->setEnabled(true);
+                    reopenButton_->show();
+                }
+                continue;
+            }
+            if (responseId == saveCheckpointRequestId_ && saveCheckpointRequestId_ > 0) {
+                saveCheckpointRequestId_ = 0;
+                if (!response.value("ok").toBool()) {
+                    clearButton_->setEnabled(true);
+                    pauseButton_->setEnabled(true);
+                    loseButton_->setEnabled(true);
+                    quitButton_->setEnabled(true);
+                    statusLabel_->setText("Checkpoint save failed · " + response.value("err").toString());
+                } else {
+                    QString error;
+                    if (writeRunCheckpoint(games_, goal_, startingLives_, lives_, seed_, runSettings_, stage_,
+                                           blindMode_, currentElapsedMs(), pendingCheckpointStatePath_, error)) {
+                        statusLabel_->setText("Level checkpoint saved · advancing");
+                        completeClearStage();
+                    } else {
+                        clearButton_->setEnabled(true);
+                        pauseButton_->setEnabled(true);
+                        loseButton_->setEnabled(true);
+                        quitButton_->setEnabled(true);
+                        statusLabel_->setText(error);
+                    }
+                }
+                continue;
+            }
             if (warioReadPending_ && responseId == warioReadRequestId_) {
                 warioReadPending_ = false;
                 if (!response.value("ok").toBool()) continue;
@@ -603,6 +734,42 @@ private:
         for (std::size_t i = 0; i < games_.size(); ++i) result.push_back(i);
         return result;
     }
+    qint64 currentElapsedMs() const {
+        return elapsedMs_ + (runClockActive_ ? runClock_.elapsed() : 0);
+    }
+    void setRunClockActive(bool active) {
+        if (runClockActive_ == active) return;
+        if (runClockActive_) elapsedMs_ += runClock_.elapsed();
+        runClockActive_ = active;
+        if (runClockActive_) runClock_.start();
+        updateRunTimerDisplay();
+    }
+    void updateRunTimerDisplay() {
+        const qint64 totalSeconds = std::max<qint64>(0, currentElapsedMs() / 1000);
+        const qint64 hours = totalSeconds / 3600;
+        const qint64 minutes = (totalSeconds / 60) % 60;
+        const qint64 seconds = totalSeconds % 60;
+        timeLabel_->setText(hours > 0
+            ? QString("%1:%2:%3").arg(hours, 2, 10, QChar('0')).arg(minutes, 2, 10, QChar('0')).arg(seconds, 2, 10, QChar('0'))
+            : QString("%1:%2").arg(totalSeconds / 60, 2, 10, QChar('0')).arg(seconds, 2, 10, QChar('0')));
+    }
+    void requestPause(bool pause) {
+        if (!runnerConnected_ || startupSocket_.state() != QAbstractSocket::ConnectedState || pendingPauseRequestId_ > 0) {
+            statusLabel_->setText("Pause control needs an active runner connection; rebuild if necessary.");
+            return;
+        }
+        pendingPauseDesired_ = pause;
+        pendingPauseRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", pause}});
+        pauseButton_->setEnabled(false);
+        statusLabel_->setText(pause ? "Pausing emulation and audio…" : "Resuming emulation and audio…");
+        QTimer::singleShot(1200, this, [this] {
+            if (pendingPauseRequestId_ > 0) {
+                pendingPauseRequestId_ = 0;
+                pauseButton_->setEnabled(true);
+                statusLabel_->setText("Pause response timed out · rebuild this native game");
+            }
+        });
+    }
     void updateDisplay() {
         if (stage_ >= stages_.size()) return;
         const auto& stage = stages_.at(stage_);
@@ -647,6 +814,10 @@ private:
             return;
         }
         expectedExit_ = false;
+        runnerConnected_ = false;
+        paused_ = false;
+        pauseButton_->setText("Ⅱ  FULL PAUSE");
+        pauseButton_->setEnabled(true);
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -674,7 +845,7 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
-        if (game.title == "Dr. Mario") {
+        if (game.title == "Dr. Mario" && resumeStatePath_.isEmpty()) {
             QString inputPath;
             QString inputError;
             if (!prepareRuntimeInput(game, stage, inputPath, inputError)) {
@@ -693,6 +864,8 @@ private:
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
     void stopGame() {
+        setRunClockActive(false);
+        runnerConnected_ = false;
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         levelPollTimer_.setInterval(200);
@@ -718,6 +891,32 @@ private:
         }
     }
     void clearStage() {
+        if (saveCheckpointRequestId_ > 0) return;
+        if (runnerConnected_ && startupSocket_.state() == QAbstractSocket::ConnectedState && process_.state() == QProcess::Running) {
+            pendingCheckpointStatePath_ = appDataRoot() + "/run-checkpoint-" +
+                QString::number(QRandomGenerator::global()->generate64(), 16) + ".state";
+            saveCheckpointRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "save_state"}, {"path", pendingCheckpointStatePath_}});
+            const int requestId = saveCheckpointRequestId_;
+            QTimer::singleShot(5000, this, [this, requestId] {
+                if (saveCheckpointRequestId_ != requestId) return;
+                saveCheckpointRequestId_ = 0;
+                clearButton_->setEnabled(true);
+                pauseButton_->setEnabled(true);
+                loseButton_->setEnabled(true);
+                quitButton_->setEnabled(true);
+                statusLabel_->setText("Checkpoint request timed out · try clearing the level again");
+            });
+            clearButton_->setEnabled(false);
+            pauseButton_->setEnabled(false);
+            loseButton_->setEnabled(false);
+            quitButton_->setEnabled(false);
+            statusLabel_->setText("Saving a resumable level checkpoint…");
+            return;
+        }
+        statusLabel_->setText("Runner unavailable · advancing without a saved state");
+        completeClearStage();
+    }
+    void completeClearStage() {
         stopGame();
         ++stage_;
         if (stage_ >= stages_.size()) {
@@ -729,11 +928,17 @@ private:
             statusLabel_->setText("A perfect run.");
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
+            pauseButton_->setEnabled(false);
             loseButton_->setEnabled(false);
+            quitButton_->setEnabled(true);
             quitButton_->setText("DONE");
             connect(quitButton_, &QPushButton::clicked, this, &QDialog::accept, Qt::UniqueConnection);
             return;
         }
+        clearButton_->setEnabled(true);
+        pauseButton_->setEnabled(true);
+        loseButton_->setEnabled(true);
+        quitButton_->setEnabled(true);
         updateDisplay();
         launchCurrent();
     }
@@ -772,8 +977,20 @@ private:
     int lives_ = 3;
     QString seed_;
     bool blindMode_ = false;
+    rr::RunSettings runSettings_;
+    QString resumeStatePath_;
+    QString pendingCheckpointStatePath_;
+    qint64 elapsedMs_ = 0;
+    QElapsedTimer runClock_;
+    bool runClockActive_ = false;
+    bool paused_ = false;
+    bool runnerConnected_ = false;
     bool expectedExit_ = false;
     bool debugConnectionEnabled_ = false;
+    bool pendingPauseDesired_ = false;
+    int pendingPauseRequestId_ = 0;
+    int resumeLoadRequestId_ = 0;
+    int saveCheckpointRequestId_ = 0;
     int startupPort_ = 0;
     int startupConnectAttempts_ = 0;
     int nextDebugRequestId_ = 1;
@@ -795,15 +1012,18 @@ private:
     QTimer yoshiStartupDelayTimer_;
     QTimer yoshiVisualReleaseTimer_;
     QTimer startupConnectTimer_;
+    QTimer runDisplayTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;
     QLabel* heartsLabel_ = nullptr;
+    QLabel* timeLabel_ = nullptr;
     QPushButton* reopenButton_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
+    QPushButton* pauseButton_ = nullptr;
     QPushButton* loseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
 };
@@ -841,6 +1061,10 @@ private:
             game.title = catalog->gameTitle;
             game.console = "NES";
             game.difficulty = catalog->difficulty;
+            game.publisher = catalog->publisher;
+            game.series = catalog->series;
+            game.releaseYear = catalog->releaseYear;
+            game.genres = catalog->genres;
             game.selectionWeight = std::clamp(map.value("weight", 100).toInt(), 0, 500);
             game.romPath = ss(romPath);
             const QString expectedFlavor = buildFlavorFor(game);
@@ -849,6 +1073,7 @@ private:
             if (storedFlavor == expectedFlavor)
                 game.executablePath = ss(map.value("native").toString());
             games_.push_back(game);
+            useSelection_[game.id] = true;
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
     }
@@ -914,9 +1139,104 @@ private:
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
         auto* import = new QPushButton("＋  ADD ROMS"); import->setObjectName("secondary");
         libraryHead->addWidget(import); left->addLayout(libraryHead);
+
+        auto* filterPanel = new QFrame;
+        filterPanel->setObjectName("filterPanel");
+        filterPanel->setStyleSheet("QFrame#filterPanel{background:#12151a;border:1px solid #2b3038;border-radius:5px;}");
+        auto* filterLayout = new QVBoxLayout(filterPanel);
+        filterLayout->setContentsMargins(9, 7, 9, 7);
+        filterLayout->setSpacing(5);
+        auto* filterHeading = new QHBoxLayout;
+        auto* filterTitle = new QLabel("FILTER GAMES · VISIBILITY ONLY; USE SELECTS THE RUN POOL");
+        filterTitle->setStyleSheet("color:#c5f36b;font:9px monospace;font-weight:700;letter-spacing:.5px;");
+        filterResultsLabel_ = new QLabel("Showing all games");
+        filterResultsLabel_->setStyleSheet("color:#8f949d;font-size:9px;");
+        filterHeading->addWidget(filterTitle);
+        filterHeading->addStretch();
+        filterHeading->addWidget(filterResultsLabel_);
+        filterLayout->addLayout(filterHeading);
+        auto* filterGrid = new QGridLayout;
+        filterGrid->setContentsMargins(0, 0, 0, 0);
+        filterGrid->setHorizontalSpacing(7);
+        filterGrid->setVerticalSpacing(4);
+        auto addFilter = [this, filterGrid](int row, int column, const QString& label, QComboBox*& combo) {
+            auto* cell = new QWidget;
+            auto* cellLayout = new QVBoxLayout(cell);
+            cellLayout->setContentsMargins(0, 0, 0, 0);
+            cellLayout->setSpacing(2);
+            auto* caption = new QLabel(label);
+            caption->setStyleSheet("color:#8e949e;font:8px monospace;letter-spacing:.5px;");
+            combo = new QComboBox;
+            styleInput(combo);
+            combo->setMinimumContentsLength(7);
+            cellLayout->addWidget(caption);
+            cellLayout->addWidget(combo);
+            filterGrid->addWidget(cell, row, column);
+        };
+        addFilter(0, 0, "GENRE", genreFilter_);
+        genreFilter_->addItem("Any genre", QString());
+        for (const auto& genre : {"Side-scroller", "Platformer", "Beat 'em up", "Metroidvania",
+                                   "Action-adventure", "RPG", "Adventure", "Puzzle", "Puzzle-adventure",
+                                   "Action", "Arcade", "Maze", "Strategy"}) {
+            const QString genreName = QString::fromLatin1(genre);
+            genreFilter_->addItem(genreName, genreName);
+        }
+        addFilter(0, 1, "CONSOLE", consoleFilter_);
+        addFilter(0, 2, "PUBLISHER", publisherFilter_);
+        addFilter(0, 3, "SERIES", seriesFilter_);
+        addFilter(1, 0, "RELEASE FROM", yearFromFilter_);
+        addFilter(1, 1, "RELEASE THROUGH", yearToFilter_);
+        addFilter(1, 2, "MINIMUM STARS", starFilter_);
+        starFilter_->addItem("Any rating", 0);
+        for (int rating = 1; rating <= 5; ++rating) starFilter_->addItem(QString("%1+ stars").arg(rating), rating);
+        addFilter(1, 3, "NATIVE BUILD", buildFilter_);
+        buildFilter_->addItem("Any build", 0);
+        buildFilter_->addItem("Built", 1);
+        buildFilter_->addItem("Needs build", 2);
+        addFilter(2, 0, "RUN POOL", runPoolFilter_);
+        runPoolFilter_->addItem("Any", 0);
+        runPoolFilter_->addItem("Selected", 1);
+        runPoolFilter_->addItem("Not selected", 2);
+        runPoolFilter_->addItem("Weight above 0", 3);
+        runPoolFilter_->addItem("Weight is 0", 4);
+        for (int column = 0; column < 4; ++column) filterGrid->setColumnStretch(column, 1);
+        filterLayout->addLayout(filterGrid);
+        left->addWidget(filterPanel);
+
+        auto* sortPanel = new QFrame;
+        sortPanel->setObjectName("sortPanel");
+        sortPanel->setStyleSheet("QFrame#sortPanel{background:#191c22;border:1px solid #343a43;border-radius:5px;}");
+        auto* sortLayout = new QHBoxLayout(sortPanel);
+        sortLayout->setContentsMargins(9, 5, 9, 5);
+        sortLayout->setSpacing(7);
+        auto* sortTitle = new QLabel("SORT ALL GAMES");
+        sortTitle->setStyleSheet("color:#c5f36b;font:9px monospace;font-weight:700;letter-spacing:.7px;");
+        auto* sortNote = new QLabel("separate from filters");
+        sortNote->setStyleSheet("color:#898e97;font-size:9px;");
+        sortByCombo_ = new QComboBox;
+        sortByCombo_->addItem("Title", "title");
+        sortByCombo_->addItem("Publisher", "publisher");
+        sortByCombo_->addItem("Console", "console");
+        sortByCombo_->addItem("Series", "series");
+        sortByCombo_->addItem("Release year", "year");
+        sortByCombo_->addItem("Star rating", "stars");
+        sortByCombo_->addItem("Run weight", "weight");
+        sortByCombo_->addItem("Native build", "build");
+        styleInput(sortByCombo_);
+        sortOrderCombo_ = new QComboBox;
+        sortOrderCombo_->addItem("Ascending", false);
+        sortOrderCombo_->addItem("Descending", true);
+        styleInput(sortOrderCombo_);
+        sortLayout->addWidget(sortTitle);
+        sortLayout->addWidget(sortNote);
+        sortLayout->addStretch();
+        sortLayout->addWidget(sortByCombo_);
+        sortLayout->addWidget(sortOrderCombo_);
+        left->addWidget(sortPanel);
+
         table_ = new QTableWidget(0, 7);
-        table_->setHorizontalHeaderLabels({"USE", "GAME / LOCAL ROM", "CONSOLE", "STARS · REF", "WEIGHT", "NATIVE BUILD", ""});
-        table_->setSortingEnabled(true);
+        table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "NATIVE BUILD", ""});
+        table_->setSortingEnabled(false);
         table_->verticalHeader()->setVisible(false);
         table_->setSelectionMode(QAbstractItemView::NoSelection);
         table_->setShowGrid(false);
@@ -930,7 +1250,7 @@ private:
         table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setMinimumHeight(31);
-        table_->setMinimumHeight(310);
+        table_->setMinimumHeight(240);
         table_->setStyleSheet("QTableWidget{background:#13161b;border:1px solid #2a2f37;border-radius:5px;color:#e5e3dc;} QHeaderView::section{background:#1d2128;color:#888e98;border:0;border-bottom:1px solid #30353e;padding:7px 6px;font:9px monospace;letter-spacing:1px;} QTableWidget::item{border:0;border-bottom:1px solid #262a31;padding:4px;} QTableWidget::item:selected{background:#22282d;}");
         left->addWidget(table_, 1);
         columns->addWidget(library, 1);
@@ -985,7 +1305,14 @@ private:
         startGlow->setColor(QColor(197, 243, 107, 75));
         startGlow->setOffset(0, 0);
         start->setGraphicsEffect(startGlow);
-        right->addWidget(start); right->addStretch();
+        right->addWidget(start);
+        auto* resume = new QPushButton("RESUME SAVED LEVEL   ↻");
+        resume->setObjectName("secondary");
+        resume->setMinimumHeight(42);
+        resume->setEnabled(QFileInfo::exists(checkpointMetadataPath()));
+        resume->setToolTip("Restore the latest automatically saved level and run settings.");
+        right->addWidget(resume);
+        right->addStretch();
         auto* tip = new QLabel("WEIGHTS SET ODDS  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#9297a0;font:8px monospace;letter-spacing:.5px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
@@ -997,27 +1324,112 @@ private:
         connect(saveSeed, &QPushButton::clicked, this, [this] { saveBlindSeed(); });
         connect(openSeed, &QPushButton::clicked, this, [this] { openBlindSeed(); });
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
+        connect(resume, &QPushButton::clicked, this, [this] { resumeRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
         connect(rampCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { saveLibrary(); });
+        const QList<QComboBox*> filterControls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
+            yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
+        for (auto* control : filterControls)
+            connect(control, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
+        connect(sortByCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
+        connect(sortOrderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
+        connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
+            if (!item || item->column() != 0) return;
+            useSelection_[ss(item->data(Qt::UserRole).toString())] = item->checkState() == Qt::Checked;
+            applyFilters();
+        });
+        refreshFilterOptions();
     }
     void styleInput(QWidget* widget) {
         widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#111419;border:1px solid #353a44;border-radius:4px;color:#c5f36b;padding:7px;font:11px monospace;} QSpinBox::up-button,QSpinBox::down-button{width:18px;border:0;} QComboBox::drop-down{border:0;width:18px;} QComboBox QAbstractItemView{background:#171a20;color:#c5f36b;selection-background-color:#303a26;border:1px solid #353a44;}");
     }
+    void populateTextFilter(QComboBox* combo, const QString& label, QStringList values) {
+        const QString previous = combo->currentData().toString();
+        values.removeDuplicates();
+        values.sort(Qt::CaseInsensitive);
+        combo->blockSignals(true);
+        combo->clear();
+        combo->addItem(label, QString());
+        for (const auto& value : values) combo->addItem(value, value);
+        const int selected = combo->findData(previous);
+        combo->setCurrentIndex(selected >= 0 ? selected : 0);
+        combo->blockSignals(false);
+    }
+    void populateYearFilter(QComboBox* combo) {
+        const int previous = combo->currentData().toInt();
+        std::vector<int> years;
+        for (const auto& game : games_) if (game.releaseYear > 0) years.push_back(game.releaseYear);
+        std::sort(years.begin(), years.end());
+        years.erase(std::unique(years.begin(), years.end()), years.end());
+        combo->blockSignals(true);
+        combo->clear();
+        combo->addItem("Any year", 0);
+        for (int year : years) combo->addItem(QString::number(year), year);
+        const int selected = combo->findData(previous);
+        combo->setCurrentIndex(selected >= 0 ? selected : 0);
+        combo->blockSignals(false);
+    }
+    void refreshFilterOptions() {
+        if (!consoleFilter_) return;
+        QStringList consoles, publishers, series;
+        for (const auto& game : games_) {
+            consoles << qs(game.console);
+            publishers << qs(game.publisher);
+            series << qs(game.series);
+        }
+        populateTextFilter(consoleFilter_, "Any console", consoles);
+        populateTextFilter(publisherFilter_, "Any publisher", publishers);
+        populateTextFilter(seriesFilter_, "Any series", series);
+        populateYearFilter(yearFromFilter_);
+        populateYearFilter(yearToFilter_);
+        applyFilters();
+    }
     void refreshTable() {
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
+        std::vector<std::size_t> order(games_.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        const QString key = sortByCombo_ ? sortByCombo_->currentData().toString() : QStringLiteral("title");
+        const bool descending = sortOrderCombo_ && sortOrderCombo_->currentData().toBool();
+        auto compare = [this, &key, descending](std::size_t li, std::size_t ri) {
+            const auto& a = games_[li];
+            const auto& b = games_[ri];
+            int cmp = 0;
+            if (key == "publisher") cmp = QString::localeAwareCompare(qs(a.publisher), qs(b.publisher));
+            else if (key == "console") cmp = QString::localeAwareCompare(qs(a.console), qs(b.console));
+            else if (key == "series") cmp = QString::localeAwareCompare(qs(a.series), qs(b.series));
+            else if (key == "year") cmp = (a.releaseYear > b.releaseYear) - (a.releaseYear < b.releaseYear);
+            else if (key == "stars") cmp = (a.difficulty > b.difficulty) - (a.difficulty < b.difficulty);
+            else if (key == "weight") cmp = (a.selectionWeight > b.selectionWeight) - (a.selectionWeight < b.selectionWeight);
+            else if (key == "build") {
+                const bool ab = a.buildFlavor == ss(buildFlavorFor(a)) && !a.executablePath.empty() && QFileInfo::exists(qs(a.executablePath));
+                const bool bb = b.buildFlavor == ss(buildFlavorFor(b)) && !b.executablePath.empty() && QFileInfo::exists(qs(b.executablePath));
+                cmp = static_cast<int>(ab) - static_cast<int>(bb);
+            } else cmp = QString::localeAwareCompare(qs(a.title), qs(b.title));
+            if (cmp == 0) cmp = QString::localeAwareCompare(qs(a.title), qs(b.title));
+            return descending ? cmp > 0 : cmp < 0;
+        };
+        std::stable_sort(order.begin(), order.end(), compare);
         table_->setRowCount(static_cast<int>(games_.size()));
-        for (int row = 0; row < static_cast<int>(games_.size()); ++row) {
-            auto& game = games_.at(static_cast<std::size_t>(row));
+        for (int row = 0; row < static_cast<int>(order.size()); ++row) {
+            const auto& game = games_[order[static_cast<std::size_t>(row)]];
             auto* use = new QTableWidgetItem;
             use->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
-            use->setCheckState(Qt::Checked);
+            const auto selected = useSelection_.find(game.id);
+            use->setCheckState(selected == useSelection_.end() || selected->second ? Qt::Checked : Qt::Unchecked);
             use->setTextAlignment(Qt::AlignCenter);
             use->setData(Qt::UserRole, qs(game.id));
             table_->setItem(row, 0, use);
-            auto* name = new QTableWidgetItem(qs(game.title));
-            name->setToolTip("ROM: " + qs(game.romPath));
+            auto* name = new QTableWidgetItem(QString("%1  ·  %2 / %3 / %4")
+                .arg(qs(game.title), qs(game.publisher), qs(game.series),
+                     game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("date n/a")));
+            QStringList tags;
+            for (const auto& genre : game.genres) tags << qs(genre);
+            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst NES/Famicom release: %4\nGenres: %5\nROM: %6")
+                .arg(qs(game.title), qs(game.publisher), qs(game.series),
+                     game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("Unknown"),
+                     tags.join(", "), qs(game.romPath)));
             name->setData(Qt::UserRole, qs(game.id));
             name->setForeground(QColor("#f1efe9"));
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
@@ -1025,18 +1437,19 @@ private:
             const QString rating = QString(game.difficulty, QChar(0x2605)) + QString(5 - game.difficulty, QChar(0x2606));
             auto* difficulty = new QLabel(rating);
             difficulty->setAlignment(Qt::AlignCenter);
-            difficulty->setToolTip("Catalog reference only; stars do not affect how often this game is picked.");
+            difficulty->setToolTip("Catalog reference rating; it does not change roulette odds.");
             difficulty->setStyleSheet("color:#e5c15b;font-size:13px;letter-spacing:1px;");
             auto* weight = new QSpinBox;
             weight->setRange(0, 500);
             weight->setValue(std::clamp(game.selectionWeight, 0, 500));
             weight->setSuffix("%");
             weight->setAlignment(Qt::AlignCenter);
-            weight->setToolTip("Relative selection weight: 100% is baseline, 200% is twice the weight, 0% excludes this game.");
+            weight->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
             styleInput(weight);
             connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
                 if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
                 saveLibrary();
+                applyFilters();
             });
             auto* console = new QTableWidgetItem(qs(game.console));
             console->setData(Qt::UserRole, qs(game.id));
@@ -1044,7 +1457,8 @@ private:
             table_->setItem(row, 2, console);
             table_->setCellWidget(row, 3, difficulty);
             table_->setCellWidget(row, 4, weight);
-            const bool built = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            const bool built = game.buildFlavor == ss(buildFlavorFor(game)) &&
+                !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
             auto* build = new QPushButton(built ? "REBUILD" : "BUILD NATIVE");
             build->setToolTip("Use the bundled NESRecomp source and this ROM to compile a native game build.");
             build->setStyleSheet(built
@@ -1060,9 +1474,47 @@ private:
             table_->setRowHeight(row, 48);
         }
         table_->blockSignals(false);
-        table_->setSortingEnabled(true);
-        table_->sortItems(1, Qt::AscendingOrder);
         emptyState();
+        applyFilters();
+    }
+    void applyFilters() {
+        if (!table_ || !filterResultsLabel_) return;
+        if (games_.empty()) {
+            filterResultsLabel_->setText("0 games");
+            return;
+        }
+        const QString genre = genreFilter_->currentData().toString();
+        const QString console = consoleFilter_->currentData().toString();
+        const QString publisher = publisherFilter_->currentData().toString();
+        const QString series = seriesFilter_->currentData().toString();
+        const int fromYear = yearFromFilter_->currentData().toInt();
+        const int toYear = yearToFilter_->currentData().toInt();
+        const int minimumStars = starFilter_->currentData().toInt();
+        const int buildMode = buildFilter_->currentData().toInt();
+        const int poolMode = runPoolFilter_->currentData().toInt();
+        int visible = 0;
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            auto* item = table_->item(row, 0);
+            if (!item) continue;
+            const auto* game = findGame(ss(item->data(Qt::UserRole).toString()));
+            if (!game) continue;
+            const bool built = game->buildFlavor == ss(buildFlavorFor(*game)) &&
+                !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
+            const auto selectedAt = useSelection_.find(game->id);
+            const bool selected = selectedAt == useSelection_.end() || selectedAt->second;
+            const bool match = (genre.isEmpty() || std::find(game->genres.begin(), game->genres.end(), ss(genre)) != game->genres.end()) &&
+                (console.isEmpty() || qs(game->console) == console) &&
+                (publisher.isEmpty() || qs(game->publisher) == publisher) &&
+                (series.isEmpty() || qs(game->series) == series) &&
+                (!fromYear || game->releaseYear >= fromYear) && (!toYear || game->releaseYear <= toYear) &&
+                game->difficulty >= minimumStars &&
+                (buildMode == 0 || (buildMode == 1 && built) || (buildMode == 2 && !built)) &&
+                (poolMode == 0 || (poolMode == 1 && selected) || (poolMode == 2 && !selected) ||
+                 (poolMode == 3 && game->selectionWeight > 0) || (poolMode == 4 && game->selectionWeight == 0));
+            table_->setRowHidden(row, !match);
+            if (match) ++visible;
+        }
+        filterResultsLabel_->setText(QString("%1 of %2 visible").arg(visible).arg(games_.size()));
     }
     void emptyState() {
         if (!games_.empty()) return;
@@ -1106,10 +1558,16 @@ private:
             game.title = catalog->gameTitle;
             game.console = "NES";
             game.difficulty = catalog->difficulty;
+            game.publisher = catalog->publisher;
+            game.series = catalog->series;
+            game.releaseYear = catalog->releaseYear;
+            game.genres = catalog->genres;
             game.romPath = ss(QFileInfo(destination).absoluteFilePath());
             games_.push_back(game);
+            useSelection_[game.id] = true;
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
+        refreshFilterOptions();
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
@@ -1241,16 +1699,15 @@ private:
         const auto result = QMessageBox::question(this, "Remove game", "Remove this game from the launcher library? The imported ROM file will remain in app data.");
         if (result != QMessageBox::Yes) return;
         games_.erase(std::remove_if(games_.begin(), games_.end(), [&](const rr::Game& game) { return game.id == id; }), games_.end());
+        useSelection_.erase(id);
+        refreshFilterOptions();
         saveLibrary(); refreshTable();
     }
     std::vector<std::size_t> selectedGameIndexes() const {
         std::vector<std::size_t> selected;
-        for (int row = 0; row < table_->rowCount(); ++row) {
-            auto* check = table_->item(row, 0);
-            if (!check || check->checkState() != Qt::Checked) continue;
-            const auto id = ss(check->data(Qt::UserRole).toString());
-            for (std::size_t i = 0; i < games_.size(); ++i)
-                if (games_[i].id == id) selected.push_back(i);
+        for (std::size_t i = 0; i < games_.size(); ++i) {
+            const auto found = useSelection_.find(games_[i].id);
+            if (found == useSelection_.end() || found->second) selected.push_back(i);
         }
         return selected;
     }
@@ -1370,6 +1827,67 @@ private:
         run->begin();
         run->show();
     }
+    void resumeRun() {
+        QFile file(checkpointMetadataPath());
+        if (!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, "No saved level", "There is no readable checkpoint to resume.");
+            return;
+        }
+        const auto document = QJsonDocument::fromJson(file.readAll());
+        const QJsonObject root = document.object();
+        const QString statePath = root.value("statePath").toString();
+        const QFileInfo stateInfo(statePath);
+        if (!document.isObject() || root.value("version").toInt() != 1 ||
+            stateInfo.absolutePath() != QDir(appDataRoot()).absolutePath() ||
+            !stateInfo.fileName().startsWith("run-checkpoint-") || !stateInfo.fileName().endsWith(".state") ||
+            !stateInfo.exists()) {
+            QMessageBox::warning(this, "Checkpoint unavailable", "The saved game state is missing or its metadata is invalid.");
+            return;
+        }
+        const int goal = root.value("goal").toInt(0);
+        const int startingLives = root.value("startingLives").toInt(0);
+        const int lives = root.value("lives").toInt(0);
+        const qint64 stage = root.value("stage").toVariant().toLongLong();
+        const int ramp = root.value("rampStyle").toInt(-1);
+        const QJsonArray entries = root.value("games").toArray();
+        if (goal < 1 || goal > 10000 || stage < 0 || stage >= goal || startingLives < 1 ||
+            lives < 1 || lives > startingLives || ramp < 0 || ramp > 3 || entries.isEmpty()) {
+            QMessageBox::warning(this, "Checkpoint unavailable", "The saved run settings are invalid.");
+            return;
+        }
+        std::vector<rr::Game> runGames;
+        QStringList missing;
+        for (const auto& value : entries) {
+            const auto entry = value.toObject();
+            const QString id = entry.value("id").toString();
+            const int weight = entry.value("weight").toInt(-1);
+            auto found = std::find_if(games_.begin(), games_.end(), [&](const rr::Game& game) { return qs(game.id) == id; });
+            if (found == games_.end() || weight < 0 || weight > 500) {
+                QMessageBox::warning(this, "Checkpoint unavailable", "One or more games from this run are no longer in your library.");
+                return;
+            }
+            const bool currentBuild = found->buildFlavor == ss(buildFlavorFor(*found)) &&
+                !found->executablePath.empty() && QFileInfo::exists(qs(found->executablePath));
+            if (!currentBuild) missing << qs(found->title);
+            rr::Game copy = *found;
+            copy.selectionWeight = weight;
+            runGames.push_back(std::move(copy));
+        }
+        if (!missing.isEmpty()) {
+            QMessageBox::warning(this, "Rebuild games to resume", "Build or refresh these native games first:\n\n" + missing.join("\n"));
+            return;
+        }
+        std::vector<std::size_t> indexes;
+        for (std::size_t i = 0; i < runGames.size(); ++i) indexes.push_back(i);
+        rr::RunSettings settings;
+        settings.rampStyle = static_cast<rr::RampStyle>(ramp);
+        auto* run = new RunWindow(runGames, indexes, goal, startingLives, root.value("seed").toString(), settings,
+            this, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
+            std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()));
+        run->setAttribute(Qt::WA_DeleteOnClose);
+        run->begin();
+        run->show();
+    }
     void startRun() {
         std::vector<std::size_t> selected = selectedGameIndexes();
         if (selected.empty()) {
@@ -1408,6 +1926,19 @@ private:
     int goal_ = 30;
     int lives_ = 3;
     QTableWidget* table_ = nullptr;
+    QComboBox* genreFilter_ = nullptr;
+    QComboBox* consoleFilter_ = nullptr;
+    QComboBox* publisherFilter_ = nullptr;
+    QComboBox* seriesFilter_ = nullptr;
+    QComboBox* yearFromFilter_ = nullptr;
+    QComboBox* yearToFilter_ = nullptr;
+    QComboBox* starFilter_ = nullptr;
+    QComboBox* buildFilter_ = nullptr;
+    QComboBox* runPoolFilter_ = nullptr;
+    QComboBox* sortByCombo_ = nullptr;
+    QComboBox* sortOrderCombo_ = nullptr;
+    QLabel* filterResultsLabel_ = nullptr;
+    std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;
     QComboBox* rampCombo_ = nullptr;

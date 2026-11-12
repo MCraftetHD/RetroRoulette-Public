@@ -75,6 +75,18 @@ int main() {
     check(patchedVisual->find("cyc_tcp_register(\"visual_hold\"") != std::string::npos);
     check(patchedVisual->find("SDL_HideWindow") == std::string::npos);
     check(!rr::patchRunnerVisualHold("different upstream source"));
+    const std::string runnerPauseFixture =
+        "static void tcp_window_size(int id, const char *line)\n{\n}\n"
+        "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);\n"
+        "if (online || (!open && !inactive)) {\n"
+        "if (replay || !dev || open || inactive || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n";
+    const auto patchedPause = rr::patchRunnerFullPause(runnerPauseFixture);
+    check(patchedPause.has_value());
+    check(patchedPause->find("cyc_tcp_register(\"full_pause\"") != std::string::npos);
+    check(patchedPause->find("SDL_PauseAudioDevice(s_audio_dev, paused ? 1 : 0)") != std::string::npos);
+    check(patchedPause->find("if (!s_rr_full_paused && (online || (!open && !inactive)))") != std::string::npos);
+    check(patchedPause->find("!dev || s_rr_full_paused || open") != std::string::npos);
+    check(!rr::patchRunnerFullPause("different upstream source"));
 
     rr::SharedSeedPackage sharedSeed;
     sharedSeed.seed = "blind-seed-42";
@@ -104,6 +116,8 @@ int main() {
 
     const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);
+    check(pacman->publisher == "Namco" && pacman->series == "Pac-Man" && pacman->releaseYear == 1984);
+    check(std::find(pacman->genres.begin(), pacman->genres.end(), "Maze") != pacman->genres.end());
     const auto* cookie = rr::findSupportedRom(196624, "f766507accc0976202c0124d991ddac182cd1aa8");
     check(cookie && cookie->gameTitle == "Yoshi’s Cookie" && cookie->difficulty == 2);
     const auto* woods = rr::findSupportedRom(524304, "f0ba657b91d96062d9dbfbaea81bf6ad4b3e5023");
@@ -115,6 +129,7 @@ int main() {
     std::set<std::string> catalogTitles;
     for (const auto& rom : rr::supportedRoms()) {
         check(rom.sha1.size() == 40 && rom.fileSize > 16 && rom.difficulty >= 1 && rom.difficulty <= 5);
+        check(!rom.publisher.empty() && !rom.series.empty() && rom.releaseYear >= 1980 && !rom.genres.empty());
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
