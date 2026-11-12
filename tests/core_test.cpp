@@ -41,15 +41,19 @@ int main() {
     check(patchedAudio->find("if (replay || !dev || open || inactive") != std::string::npos);
     check(patchedAudio->find("if (fast || s_uncapped)") != std::string::npos);
     check(!rr::patchFastForwardAudio("different upstream source"));
-    const std::string runnerWindowFixture =
+    const std::string runnerVisualFixture =
         "static void tcp_window_size(int id, const char *line)\n{\n    SDL_SetWindowSize(s_win, 320, 240);\n}\n"
-        "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);";
-    const auto patchedWindow = rr::patchRunnerWindowVisibility(runnerWindowFixture);
-    check(patchedWindow.has_value());
-    check(patchedWindow->find("SDL_HideWindow(s_win)") != std::string::npos);
-    check(patchedWindow->find("SDL_ShowWindow(s_win)") != std::string::npos);
-    check(patchedWindow->find("cyc_tcp_register(\"window_visible\"") != std::string::npos);
-    check(!rr::patchRunnerWindowVisibility("different upstream source"));
+        "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);\n"
+        "    if(!gpu_texture)pic=picture(&w,&h);\n#ifdef CYC_WITH_RECOMP_UI\n"
+        "            cyc_run_frame();\n            cyc_session_frame_end();";
+    const auto patchedVisual = rr::patchRunnerVisualHold(runnerVisualFixture);
+    check(patchedVisual.has_value());
+    check(patchedVisual->find("s_visual_hold_pixels = copy") != std::string::npos);
+    check(patchedVisual->find("frames > 120") != std::string::npos);
+    check(patchedVisual->find("--s_visual_hold_frames == 0") != std::string::npos);
+    check(patchedVisual->find("cyc_tcp_register(\"visual_hold\"") != std::string::npos);
+    check(patchedVisual->find("SDL_HideWindow") == std::string::npos);
+    check(!rr::patchRunnerVisualHold("different upstream source"));
 
     const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);

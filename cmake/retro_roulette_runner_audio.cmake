@@ -23,7 +23,7 @@ function(rr_replace_cycle_audio_source)
     if(_rr_found_sdl)
         set_property(TARGET nes_game PROPERTY SOURCES "${_rr_kept_sources}")
         target_sources(nes_game PRIVATE "${RR_PATCHED_CYC_SDL}")
-        message(STATUS "Retro Roulette: enabling bounded fast-forward audio and TCP window visibility")
+        message(STATUS "Retro Roulette: enabling bounded fast-forward audio and TCP visual hold")
     endif()
 endfunction()
 

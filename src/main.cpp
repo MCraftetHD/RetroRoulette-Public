@@ -97,7 +97,7 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1-window-v1") : QStringLiteral("runner-audio-v1-window-v1");
+    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1") : QStringLiteral("runner-audio-v1-visual-hold-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -142,7 +142,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     runtimePath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
-bool prepareRunnerAudioSource(const QString& buildDir, QString& patchedPath, QString& error) {
+bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& error) {
     const QString sourcePath = nesrecompRoot() + "/runner/cyc/cyc_sdl.c";
     QFile source(sourcePath);
     if (!source.open(QIODevice::ReadOnly)) {
@@ -159,21 +159,21 @@ bool prepareRunnerAudioSource(const QString& buildDir, QString& patchedPath, QSt
         error = "The pinned NESRecomp SDL audio policy did not match the expected source; no upstream file was modified.";
         return false;
     }
-    const auto patched = rr::patchRunnerWindowVisibility(*audioPatched);
+    const auto patched = rr::patchRunnerVisualHold(*audioPatched);
     if (!patched) {
-        error = "The pinned NESRecomp SDL window hooks did not match the expected source; no upstream file was modified.";
+        error = "The pinned NESRecomp SDL presentation hooks did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-        error = "Could not create the per-build SDL audio patch directory.";
+        error = "Could not create the per-build SDL runner patch directory.";
         return false;
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
         output.write(patched->data(), static_cast<qint64>(patched->size())) != static_cast<qint64>(patched->size()) ||
         !output.commit()) {
-        error = "Could not write the per-build SDL audio source copy.";
+        error = "Could not write the per-build SDL runner source copy.";
         return false;
     }
     patchedPath = QFileInfo(destination).absoluteFilePath();
@@ -278,15 +278,6 @@ public:
             }
             if (++startupConnectAttempts_ > 40) {
                 startupConnectTimer_.stop();
-                if (yoshiWindowHidden_ && process_.state() != QProcess::NotRunning) {
-                    startupSocket_.abort();
-                    yoshiVisibleFallbackPending_ = true;
-                    forceVisibleYoshiLaunch_ = true;
-                    expectedExit_ = true;
-                    statusLabel_->setText("Yoshi’s Cookie · helper unavailable; reopening visibly");
-                    process_.terminate();
-                    return;
-                }
                 startupSocket_.abort();
                 debugConnectionEnabled_ = false;
                 const auto& stage = stages_.at(stage_);
@@ -321,12 +312,12 @@ public:
             yoshiStartupReady_ = true;
             pollYoshiMode();
         });
-        yoshiRevealTimer_.setSingleShot(true);
-        connect(&yoshiRevealTimer_, &QTimer::timeout, this, [this] {
-            if (!yoshiWindowHidden_ || process_.state() == QProcess::NotRunning ||
+        yoshiVisualReleaseTimer_.setSingleShot(true);
+        connect(&yoshiVisualReleaseTimer_, &QTimer::timeout, this, [this] {
+            if (!yoshiVisualHoldActive_ || process_.state() == QProcess::NotRunning ||
                 startupSocket_.state() != QAbstractSocket::ConnectedState) return;
-            sendDebugRequest(QJsonObject{{"cmd", "window_visible"}, {"visible", true}});
-            yoshiWindowHidden_ = false;
+            sendDebugRequest(QJsonObject{{"cmd", "visual_hold"}, {"hold", false}});
+            yoshiVisualHoldActive_ = false;
             const auto& stage = stages_.at(stage_);
             statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 ready")
                 .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1));
@@ -397,20 +388,18 @@ public:
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
-                    const bool relaunchVisibleYoshi = yoshiVisibleFallbackPending_;
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
                     levelPollTimer_.setInterval(200);
                     warioStartDelayTimer_.stop();
                     yoshiStartupDelayTimer_.stop();
-                    yoshiRevealTimer_.stop();
+                    yoshiVisualReleaseTimer_.stop();
                     yoshiReadPending_ = false;
                     yoshiHoldsActive_ = false;
                     yoshiStartupReady_ = false;
                     yoshiTitleStableReads_ = 0;
                     yoshiStartPhase_ = 0;
-                    yoshiWindowHidden_ = false;
-                    yoshiVisibleFallbackPending_ = false;
+                    yoshiVisualHoldActive_ = false;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
                     warioStartPhase_ = 0;
@@ -419,10 +408,6 @@ public:
                         statusLabel_->setText("Game closed · reopen this level or clear it to continue.");
                         reopenButton_->setEnabled(true);
                         reopenButton_->show();
-                    }
-                    if (relaunchVisibleYoshi) {
-                        forceVisibleYoshiLaunch_ = true;
-                        QTimer::singleShot(0, this, [this] { launchCurrent(); });
                     }
                 });
         updateDisplay();
@@ -530,8 +515,12 @@ private:
                 yoshiTitleStableReads_ >= 2 && mode == "01") {
                 // Wait for the ROM's natural boot/title initialization before
                 // advancing its native menu state; never synthesize pad input.
-                // Write the adjacent mode/transition bytes in one frame so
-                // the game never renders a mixed pair during the transition.
+                // Keep the already-presented title frame on screen while the
+                // game runs its menu-state transitions and prepares the board.
+                // The native window stays visible; only presenting new frames pauses.
+                sendDebugRequest(QJsonObject{{"cmd", "visual_hold"}, {"hold", true}, {"frames", 30}});
+                yoshiVisualHoldActive_ = true;
+                // Write the adjacent mode/transition bytes together.
                 sendCheat("POKE 03D9-03DA 12");
                 yoshiStartPhase_ = 1;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 selected; opening game menu from RAM")
@@ -548,8 +537,8 @@ private:
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
                     .arg(round).arg(gameStage));
             } else if (yoshiStartPhase_ == 4 && mode == "02") {
-                // Keep the window hidden while the title/menu states flash by;
-                // reveal only after the active board state has been confirmed.
+                // Release the selected round/stage after the game's selected
+                // start screen is reached, then let it settle before presenting it.
                 sendCheat("UNHOLD 040B-040C");
                 yoshiHoldsActive_ = false;
                 yoshiStartupReady_ = false;
@@ -557,10 +546,10 @@ private:
                 yoshiStartupDelayTimer_.stop();
                 levelPollTimer_.stop();
                 levelPollTimer_.setInterval(200);
-                if (yoshiWindowHidden_) {
-                    statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loading cleanly")
+                if (yoshiVisualHoldActive_) {
+                    statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 settling start screen")
                         .arg(round).arg(gameStage));
-                    yoshiRevealTimer_.start(350);
+                    yoshiVisualReleaseTimer_.start(120);
                 } else {
                     statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
                         .arg(round).arg(gameStage));
@@ -619,9 +608,8 @@ private:
         levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
-        yoshiRevealTimer_.stop();
-        yoshiWindowHidden_ = false;
-        yoshiVisibleFallbackPending_ = false;
+        yoshiVisualReleaseTimer_.stop();
+        yoshiVisualHoldActive_ = false;
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
@@ -642,12 +630,6 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
-        const bool hideYoshiForStartup = debugConnectionEnabled_ &&
-            game.title == "Yoshi’s Cookie" && stages_.at(stage_).gameLevel >= 0 &&
-            !forceVisibleYoshiLaunch_;
-        if (hideYoshiForStartup) arguments << "--hidden";
-        yoshiWindowHidden_ = hideYoshiForStartup;
-        forceVisibleYoshiLaunch_ = false;
         reopenButton_->hide();
         reopenButton_->setEnabled(false);
         process_.setProgram(binary.absoluteFilePath());
@@ -662,9 +644,8 @@ private:
         levelPollTimer_.setInterval(200);
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
-        yoshiRevealTimer_.stop();
-        yoshiWindowHidden_ = false;
-        yoshiVisibleFallbackPending_ = false;
+        yoshiVisualReleaseTimer_.stop();
+        yoshiVisualHoldActive_ = false;
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
         yoshiStartupReady_ = false;
@@ -744,9 +725,7 @@ private:
     bool yoshiStartupReady_ = false;
     int yoshiTitleStableReads_ = 0;
     int yoshiStartPhase_ = 0;
-    bool yoshiWindowHidden_ = false;
-    bool yoshiVisibleFallbackPending_ = false;
-    bool forceVisibleYoshiLaunch_ = false;
+    bool yoshiVisualHoldActive_ = false;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
@@ -756,7 +735,7 @@ private:
     QTimer levelPollTimer_;
     QTimer warioStartDelayTimer_;
     QTimer yoshiStartupDelayTimer_;
-    QTimer yoshiRevealTimer_;
+    QTimer yoshiVisualReleaseTimer_;
     QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
@@ -1095,17 +1074,17 @@ private:
         const QString buildFlavor = buildFlavorFor(*game);
         const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
-        QString patchedAudioSource;
-        QString audioPatchError;
-        if (!prepareRunnerAudioSource(buildDir, patchedAudioSource, audioPatchError)) {
-            QMessageBox::critical(this, "Could not enable fast-forward audio", audioPatchError);
+        QString patchedRunnerSource;
+        QString runnerPatchError;
+        if (!prepareRunnerSource(buildDir, patchedRunnerSource, runnerPatchError)) {
+            QMessageBox::critical(this, "Could not patch NESRecomp runner", runnerPatchError);
             return;
         }
         const QString appSupport = supportRoot();
         const QString audioHook = appSupport + "/cmake/retro_roulette_runner_audio.cmake";
         if (appSupport.isEmpty() || !QFileInfo::exists(audioHook)) {
             QMessageBox::critical(this, "Build support file missing",
-                "Retro Roulette's NESRecomp audio hook could not be found. Reinstall or rebuild the application.");
+                "Retro Roulette's NESRecomp runner hook could not be found. Reinstall or rebuild the application.");
             return;
         }
         auto* dialog = new QDialog(this);
@@ -1187,7 +1166,7 @@ private:
         process->start(cmake, {"-S", project, "-B", buildDir,
                                "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
                                "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
-                               "-DRR_PATCHED_CYC_SDL=" + patchedAudioSource});
+                               "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource});
         dialog->exec();
     }
     void removeGame(const std::string& id) {
@@ -1215,12 +1194,14 @@ private:
         }
         QStringList missing;
         for (auto index : selected) {
-            if (games_[index].executablePath.empty() || !QFileInfo::exists(qs(games_[index].executablePath)))
-                missing << qs(games_[index].title);
+            const auto& game = games_[index];
+            const bool staleBuild = game.buildFlavor != ss(buildFlavorFor(game));
+            if (staleBuild || game.executablePath.empty() || !QFileInfo::exists(qs(game.executablePath)))
+                missing << qs(game.title);
         }
         if (!missing.isEmpty()) {
-            QMessageBox::warning(this, "Build selected games first",
-                "Use BUILD NATIVE beside each selected ROM before starting the roulette:\n\n" + missing.join("\n")); return;
+            QMessageBox::warning(this, "Build or refresh selected games",
+                "Use BUILD NATIVE beside each listed ROM to build or refresh its native runner before starting the roulette:\n\n" + missing.join("\n")); return;
         }
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
