@@ -59,28 +59,28 @@ def package_sets(target: str) -> tuple[str, list[str]] | None:
     if "arch" in family or distro in {"cachyos", "manjaro", "endeavouros"}:
         packages = ["base-devel", "cmake", "ninja", "python", "qt6-base", "qt6-multimedia", "sdl2"] if native else []
         if cross:
-            packages += ["git", "curl", "zip", "unzip", "pkgconf", "mingw-w64-gcc",
+            packages += ["git", "curl", "zip", "unzip", "pkgconf", "mingw-w64-gcc", "nasm",
                          "autoconf", "autoconf-archive", "automake", "libtool"]
         return "pacman", packages
     if family & {"debian", "ubuntu", "linuxmint", "pop"}:
         packages = ["build-essential", "cmake", "ninja-build", "python3", "qt6-base-dev",
                     "qtmultimedia6-dev", "libsdl2-dev"] if native else []
         if cross:
-            packages += ["git", "curl", "zip", "unzip", "pkg-config", "mingw-w64",
+            packages += ["git", "curl", "zip", "unzip", "pkg-config", "mingw-w64", "nasm",
                          "autoconf", "autoconf-archive", "automake", "libtool"]
         return "apt-get", packages
     if family & {"fedora", "rhel", "centos"}:
         packages = ["gcc-c++", "cmake", "ninja-build", "python3", "qt6-qtbase-devel",
                     "qt6-qtmultimedia-devel", "SDL2-devel"] if native else []
         if cross:
-            packages += ["git", "curl", "zip", "unzip", "pkgconf-pkg-config", "mingw64-gcc-c++",
+            packages += ["git", "curl", "zip", "unzip", "pkgconf-pkg-config", "mingw64-gcc-c++", "nasm",
                          "autoconf", "autoconf-archive", "automake", "libtool"]
         return "dnf", packages
     if family & {"opensuse", "suse", "sles"}:
         packages = ["gcc-c++", "cmake", "ninja", "python311", "qt6-base-devel",
                     "qt6-multimedia-devel", "libSDL2-devel"] if native else []
         if cross:
-            packages += ["git", "curl", "zip", "unzip", "pkg-config", "mingw64-cross-gcc-c++",
+            packages += ["git", "curl", "zip", "unzip", "pkg-config", "mingw64-cross-gcc-c++", "nasm",
                          "autoconf", "autoconf-archive", "automake", "libtool"]
         return "zypper", packages
     return None

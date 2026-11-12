@@ -22,6 +22,14 @@ need_command ninja
 need_command python3
 need_command pkg-config
 need_command "$mingw_cxx"
+if ! command -v nasm >/dev/null 2>&1; then
+    echo "Missing nasm: Qt Multimedia's FFmpeg dependency requires it for the MinGW build." >&2
+    echo "Arch/CachyOS: sudo pacman -S --needed nasm" >&2
+    echo "Debian/Ubuntu: sudo apt install nasm" >&2
+    echo "Fedora: sudo dnf install nasm" >&2
+    echo "openSUSE: sudo zypper install nasm" >&2
+    exit 1
+fi
 
 # vcpkg builds host-side Qt tools (including gperf) for x64-linux as well as
 # the Windows target. These autotools are host prerequisites, not MinGW ports.
