@@ -17,7 +17,7 @@ There is currently no published Windows installer or ready-to-run release in thi
 Use **64-bit Windows 10 or 11** and install:
 
 1. **Visual Studio 2022** or **Build Tools for Visual Studio 2022**. In Visual Studio Installer, select **Desktop development with C++** and include the Windows 10/11 SDK and MSVC x64/x86 build tools.
-2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, and `Network` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
+2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, `Network`, and `Multimedia` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
 3. **Git**, **CMake 3.21 or newer**, and **Python 3.11 or newer**.
 
 The Qt Online Installer may offer several kits. Choose the `msvc2022_64` kit, not a MinGW kit. You do not need to install a separate SDL2 SDK for this repository: its initialized NESRecomp checkout supplies the Windows SDL2 files used by the game build.
@@ -83,7 +83,7 @@ The initial configure/build is a one-time launcher setup. Keep the source checko
 3. Choose **BUILD NATIVE** beside each game you want to play. The first build configures NESRecomp, builds its host recompiler, translates the ROM, and compiles a native runner. Allow several minutes per game and keep CMake, Python, and the MSVC toolchain installed.
 4. When every game you want is built, select the checkboxes, adjust weights/settings if desired, and choose **SPIN UP A RUN**.
 
-ROM images, settings, and generated native builds are stored in per-user application data, not beside the source or launcher. The launcher does not put ROMs into the deployable package.
+ROM images, custom sound files, settings, and generated native builds are stored in per-user application data, not beside the source or launcher. The launcher does not put ROMs or bundled sounds into the deployable package. Use **CUSTOM SOUNDBOARD** in the launcher to import your own level-clear and lost-life audio; supported formats depend on the Qt Multimedia codecs and Windows audio backend available.
 
 ## 5. Make a portable launcher folder (optional)
 

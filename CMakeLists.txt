@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.12.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.13.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia)
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt")
@@ -26,7 +26,7 @@ add_executable(retro-roulette
   src/shared_seed.cpp
   src/shared_seed.hpp
 )
-target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
+target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia)
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"

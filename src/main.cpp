@@ -5,6 +5,7 @@
 #include "shared_seed.hpp"
 
 #include <QApplication>
+#include <QAudioOutput>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QColor>
@@ -26,6 +27,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QMediaPlayer>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
@@ -41,6 +43,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QUrl>
 #include <QCloseEvent>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -276,6 +279,13 @@ public:
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
         setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
+        QSettings soundSettings;
+        levelClearedSoundPath_ = soundSettings.value("soundboard/level-cleared").toString();
+        lifeLostSoundPath_ = soundSettings.value("soundboard/life-lost").toString();
+        clearSoundOutput_.setVolume(1.0);
+        lostLifeSoundOutput_.setVolume(1.0);
+        clearSoundPlayer_.setAudioOutput(&clearSoundOutput_);
+        lostLifeSoundPlayer_.setAudioOutput(&lostLifeSoundOutput_);
         setMinimumWidth(590);
         setStyleSheet(QStringLiteral("QDialog{background:#111318;color:#f4f1e9;} QLabel{color:#f4f1e9;}"));
         auto* root = new QVBoxLayout(this);
@@ -352,6 +362,10 @@ public:
         connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
+        connect(&clearSoundPlayer_, &QMediaPlayer::errorOccurred, this,
+            [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom level-clear sound failed: " + text); });
+        connect(&lostLifeSoundPlayer_, &QMediaPlayer::errorOccurred, this,
+            [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom lost-life sound failed: " + text); });
         runDisplayTimer_.setInterval(250);
         connect(&runDisplayTimer_, &QTimer::timeout, this, [this] { updateRunTimerDisplay(); });
         updateRunTimerDisplay();
@@ -734,6 +748,16 @@ private:
         for (std::size_t i = 0; i < games_.size(); ++i) result.push_back(i);
         return result;
     }
+    void playCustomSound(QMediaPlayer& player, const QString& path) {
+        if (path.isEmpty()) return;
+        if (!QFileInfo::exists(path)) {
+            statusLabel_->setText("A selected custom sound file is missing; manage it in the launcher soundboard.");
+            return;
+        }
+        player.stop();
+        player.setSource(QUrl::fromLocalFile(path));
+        player.play();
+    }
     qint64 currentElapsedMs() const {
         return elapsedMs_ + (runClockActive_ ? runClock_.elapsed() : 0);
     }
@@ -892,6 +916,7 @@ private:
     }
     void clearStage() {
         if (saveCheckpointRequestId_ > 0) return;
+        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
         if (runnerConnected_ && startupSocket_.state() == QAbstractSocket::ConnectedState && process_.state() == QProcess::Running) {
             pendingCheckpointStatePath_ = appDataRoot() + "/run-checkpoint-" +
                 QString::number(QRandomGenerator::global()->generate64(), 16) + ".state";
@@ -943,6 +968,7 @@ private:
         launchCurrent();
     }
     void loseHeart() {
+        playCustomSound(lostLifeSoundPlayer_, lifeLostSoundPath_);
         stopGame();
         --lives_;
         if (lives_ <= 0) {
@@ -978,6 +1004,12 @@ private:
     QString seed_;
     bool blindMode_ = false;
     rr::RunSettings runSettings_;
+    QString levelClearedSoundPath_;
+    QString lifeLostSoundPath_;
+    QAudioOutput clearSoundOutput_;
+    QAudioOutput lostLifeSoundOutput_;
+    QMediaPlayer clearSoundPlayer_;
+    QMediaPlayer lostLifeSoundPlayer_;
     QString resumeStatePath_;
     QString pendingCheckpointStatePath_;
     qint64 elapsedMs_ = 0;
@@ -1026,6 +1058,128 @@ private:
     QPushButton* pauseButton_ = nullptr;
     QPushButton* loseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
+};
+
+class SoundboardDialog final : public QDialog {
+public:
+    explicit SoundboardDialog(QWidget* parent = nullptr) : QDialog(parent) {
+        setWindowTitle("Retro Roulette · Custom Soundboard");
+        setMinimumWidth(610);
+        setStyleSheet("QDialog{background:#111318;color:#f4f1e9;} QLabel{color:#f4f1e9;}");
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(20, 18, 20, 18);
+        layout->setSpacing(12);
+        auto* intro = new QLabel("Choose your own audio for level clears and lost lives. Nothing is bundled by default.");
+        intro->setWordWrap(true);
+        intro->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        layout->addWidget(intro);
+        addCueRow(layout, "LEVEL COMPLETED", QStringLiteral("soundboard/level-cleared"), clearPathLabel_);
+        addCueRow(layout, "LIFE LOST", QStringLiteral("soundboard/life-lost"), lostPathLabel_);
+        auto* formatHint = new QLabel("Choose audio files such as WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, or WMA. Actual playback support depends on the platform's Qt Multimedia codecs.");
+        formatHint->setWordWrap(true);
+        formatHint->setStyleSheet("color:#898e97;font-size:9px;");
+        layout->addWidget(formatHint);
+        statusLabel_ = new QLabel;
+        statusLabel_->setStyleSheet("color:#c5f36b;font-size:10px;");
+        layout->addWidget(statusLabel_);
+        auto* close = new QPushButton("DONE");
+        close->setObjectName("secondary");
+        layout->addWidget(close, 0, Qt::AlignRight);
+        connect(close, &QPushButton::clicked, this, &QDialog::accept);
+        previewPlayer_.setAudioOutput(&previewOutput_);
+        previewOutput_.setVolume(1.0);
+        connect(&previewPlayer_, &QMediaPlayer::errorOccurred, this,
+            [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Preview failed: " + text); });
+        refreshLabels();
+    }
+private:
+    static QString audioFilter() {
+        return QStringLiteral("Audio files (*.wav *.mp3 *.ogg *.flac *.m4a *.aac *.aiff *.wma);;All files (*)");
+    }
+    void addCueRow(QVBoxLayout* parent, const QString& title, const QString& settingKey, QLabel*& pathLabel) {
+        auto* card = new QFrame;
+        card->setStyleSheet("QFrame{background:#171a20;border:1px solid #343a43;border-radius:6px;}");
+        auto* row = new QHBoxLayout(card);
+        row->setContentsMargins(11, 9, 11, 9);
+        auto* text = new QVBoxLayout;
+        auto* heading = new QLabel(title);
+        heading->setStyleSheet("color:#c5f36b;font:9px monospace;font-weight:700;letter-spacing:1px;");
+        pathLabel = new QLabel;
+        pathLabel->setStyleSheet("color:#c9cbd0;font-size:10px;");
+        pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        text->addWidget(heading);
+        text->addWidget(pathLabel);
+        row->addLayout(text, 1);
+        auto* choose = new QPushButton("ADD / CHANGE");
+        auto* preview = new QPushButton("PREVIEW");
+        auto* clear = new QPushButton("CLEAR");
+        choose->setObjectName("secondary");
+        preview->setObjectName("secondary");
+        clear->setObjectName("secondary");
+        row->addWidget(choose);
+        row->addWidget(preview);
+        row->addWidget(clear);
+        connect(choose, &QPushButton::clicked, this, [this, settingKey] { chooseCue(settingKey); });
+        connect(preview, &QPushButton::clicked, this, [this, settingKey] { previewCue(settingKey); });
+        connect(clear, &QPushButton::clicked, this, [this, settingKey] { clearCue(settingKey); });
+        parent->addWidget(card);
+    }
+    void refreshLabels() {
+        QSettings settings;
+        const auto pathFor = [&settings](const QString& key) {
+            const QString path = settings.value(key).toString();
+            if (path.isEmpty()) return QStringLiteral("No sound selected");
+            return QFileInfo::exists(path) ? QFileInfo(path).fileName() : QStringLiteral("Missing file — choose another");
+        };
+        clearPathLabel_->setText(pathFor(QStringLiteral("soundboard/level-cleared")));
+        lostPathLabel_->setText(pathFor(QStringLiteral("soundboard/life-lost")));
+    }
+    void chooseCue(const QString& settingKey) {
+        const QString path = QFileDialog::getOpenFileName(this, "Choose a custom sound", QDir::homePath(), audioFilter());
+        if (path.isEmpty()) return;
+        const QString directory = appDataRoot() + "/custom-sounds";
+        if (!QDir().mkpath(directory)) {
+            statusLabel_->setText("Could not create the custom sound folder.");
+            return;
+        }
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        const QString destination = directory + "/sound-" +
+            QString::number(QRandomGenerator::global()->generate64(), 16) + (suffix.isEmpty() ? QString() : "." + suffix);
+        if (!QFile::copy(path, destination)) {
+            statusLabel_->setText("Could not copy that audio file into the launcher soundboard.");
+            return;
+        }
+        QSettings settings;
+        settings.setValue(settingKey, QFileInfo(destination).absoluteFilePath());
+        settings.sync();
+        statusLabel_->setText("Custom sound assigned to this cue.");
+        refreshLabels();
+    }
+    void previewCue(const QString& settingKey) {
+        QSettings settings;
+        const QString path = settings.value(settingKey).toString();
+        if (path.isEmpty() || !QFileInfo::exists(path)) {
+            statusLabel_->setText("Choose a sound before previewing this cue.");
+            return;
+        }
+        previewPlayer_.stop();
+        previewPlayer_.setSource(QUrl::fromLocalFile(path));
+        previewPlayer_.play();
+        statusLabel_->setText("Previewing " + QFileInfo(path).fileName());
+    }
+    void clearCue(const QString& settingKey) {
+        if (previewPlayer_.source().toLocalFile() == QSettings().value(settingKey).toString()) previewPlayer_.stop();
+        QSettings settings;
+        settings.remove(settingKey);
+        settings.sync();
+        statusLabel_->setText("Cue cleared; the imported file remains in app data, and this event will be silent.");
+        refreshLabels();
+    }
+    QAudioOutput previewOutput_;
+    QMediaPlayer previewPlayer_;
+    QLabel* clearPathLabel_ = nullptr;
+    QLabel* lostPathLabel_ = nullptr;
+    QLabel* statusLabel_ = nullptr;
 };
 
 class MainWindow final : public QMainWindow {
@@ -1296,6 +1450,10 @@ private:
         seedActions->addWidget(saveSeed);
         seedActions->addWidget(openSeed);
         right->addLayout(seedActions);
+        auto* soundboard = new QPushButton("CUSTOM SOUNDBOARD");
+        soundboard->setObjectName("secondary");
+        soundboard->setToolTip("Add, preview, or remove your own level-clear and lost-life sounds.");
+        right->addWidget(soundboard);
         auto* note = new QLabel("Select a cartridge and build its native version here. Your ROM and game build stay on this device.");
         note->setWordWrap(true); note->setStyleSheet("background:#20231c;border:1px solid #3c4530;border-radius:4px;color:#b9bea9;padding:9px;font-size:10px;line-height:1.35;");
         right->addWidget(note);
@@ -1323,6 +1481,7 @@ private:
         connect(reroll, &QPushButton::clicked, this, [this] { seedInput_->setText(generatedSeed()); });
         connect(saveSeed, &QPushButton::clicked, this, [this] { saveBlindSeed(); });
         connect(openSeed, &QPushButton::clicked, this, [this] { openBlindSeed(); });
+        connect(soundboard, &QPushButton::clicked, this, [this] { SoundboardDialog dialog(this); dialog.exec(); });
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
         connect(resume, &QPushButton::clicked, this, [this] { resumeRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
