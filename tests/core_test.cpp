@@ -2,6 +2,7 @@
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
+#include "shared_seed.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -74,6 +75,32 @@ int main() {
     check(patchedVisual->find("cyc_tcp_register(\"visual_hold\"") != std::string::npos);
     check(patchedVisual->find("SDL_HideWindow") == std::string::npos);
     check(!rr::patchRunnerVisualHold("different upstream source"));
+
+    rr::SharedSeedPackage sharedSeed;
+    sharedSeed.seed = "blind-seed-42";
+    sharedSeed.goal = 24;
+    sharedSeed.startingLives = 4;
+    sharedSeed.rampStyle = rr::RampStyle::Fast;
+    sharedSeed.games = {
+        {24592, "e7d818e128593109b5c480497a050facc0744f1b", 175},
+        {65552, "5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2", 0},
+    };
+    std::string seedError;
+    const auto sharedSeedText = rr::serializeSharedSeed(sharedSeed, seedError);
+    check(sharedSeedText.has_value() && seedError.empty());
+    const auto parsedSharedSeed = rr::parseSharedSeed(*sharedSeedText, seedError);
+    check(parsedSharedSeed.has_value() && seedError.empty());
+    check(parsedSharedSeed->seed == sharedSeed.seed && parsedSharedSeed->goal == sharedSeed.goal);
+    check(parsedSharedSeed->startingLives == sharedSeed.startingLives && parsedSharedSeed->rampStyle == sharedSeed.rampStyle);
+    check(parsedSharedSeed->games.size() == 2);
+    check(parsedSharedSeed->games[0].sha1 == sharedSeed.games[0].sha1);
+    check(parsedSharedSeed->games[0].selectionWeight == 175 && parsedSharedSeed->games[1].selectionWeight == 0);
+    check(rr::parseSharedSeed("RETRO-ROULETTE-SEED\t2\n", seedError) == std::nullopt);
+    auto allDisabledSeed = sharedSeed;
+    allDisabledSeed.games[0].selectionWeight = 0;
+    check(!rr::serializeSharedSeed(allDisabledSeed, seedError));
+    const auto badFingerprintText = std::string("RETRO-ROULETTE-SEED\t1\nseed\t41\ngoal\t1\nhearts\t3\nramp\t0\ngame\t24592\tbad\t100\nend\n");
+    check(!rr::parseSharedSeed(badFingerprintText, seedError));
 
     const auto* pacman = rr::findSupportedRom(24592, "e7d818e128593109b5c480497a050facc0744f1b");
     check(pacman && pacman->gameTitle == "Pac-Man" && pacman->difficulty == 1);
