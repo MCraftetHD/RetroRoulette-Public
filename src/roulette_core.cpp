@@ -94,6 +94,16 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                 levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 16.0));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
+        } else if (games[gameIndex].title == "Dr. Mario") {
+            // The exact European ROM accepts levels 0..20. Bias a randomized
+            // selection toward later virus levels as the roulette run advances.
+            std::vector<double> levelWeights;
+            levelWeights.reserve(21);
+            const double targetLevel = rampProgress * 20.0;
+            for (int level = 0; level <= 20; ++level)
+                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 4.0));
+            std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
+            gameLevel = chooseLevel(rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});

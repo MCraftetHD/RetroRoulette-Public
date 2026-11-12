@@ -2,6 +2,7 @@
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
+#include "shared_seed.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -97,7 +98,9 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1") : QStringLiteral("runner-audio-v1-visual-hold-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -118,16 +121,22 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         error = "The local ROM no longer matches the exact supported catalog entry.";
         return false;
     }
-    if (game.title != "Pac-Man") {
+    if (game.title != "Pac-Man" && game.title != "Dr. Mario") {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
     std::vector<std::uint8_t> patched(image.begin(), image.end());
-    if (!rr::applyPacmanStartupPatch(patched)) {
-        error = "The catalogued Pac-Man startup instruction did not match; no ROM was changed.";
+    const bool patchApplied = game.title == "Pac-Man"
+        ? rr::applyPacmanStartupPatch(patched)
+        : rr::applyDrMarioStartupPatch(patched);
+    if (!patchApplied) {
+        error = game.title == "Pac-Man"
+            ? "The catalogued Pac-Man startup instruction did not match; no ROM was changed."
+            : "The catalogued Dr. Mario startup instructions did not match; no ROM was changed.";
         return false;
     }
-    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-pacman-start.nes";
+    const QString patchName = game.title == "Pac-Man" ? QStringLiteral("pacman-start") : QStringLiteral("dr-mario-start");
+    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the private runtime-ROM directory.";
         return false;
@@ -140,6 +149,28 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         return false;
     }
     runtimePath = QFileInfo(destination).absoluteFilePath();
+    return true;
+}
+bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& inputPath, QString& error) {
+    if (game.title != "Dr. Mario") return true;
+    if (stage.gameLevel < 0 || stage.gameLevel > 20) {
+        error = "The selected Dr. Mario level is outside the supported 0–20 range.";
+        return false;
+    }
+    const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+        QStringLiteral("-level-%1.input").arg(stage.gameLevel);
+    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+        error = "Could not create the private Dr. Mario startup schedule.";
+        return false;
+    }
+    QSaveFile output(destination);
+    const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n100 UNHOLD 0316\n")
+        .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+    if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+        error = "Could not write the private Dr. Mario RAM startup schedule.";
+        return false;
+    }
+    inputPath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
 bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& error) {
@@ -196,8 +227,8 @@ class RunWindow final : public QDialog {
 public:
     RunWindow(const std::vector<rr::Game>& games, const std::vector<std::size_t>& selected,
               int goal, int startingLives, const QString& seed, const rr::RunSettings& runSettings,
-              QWidget* parent = nullptr)
-        : QDialog(parent), goal_(goal), startingLives_(startingLives), lives_(startingLives), seed_(seed) {
+              QWidget* parent = nullptr, bool blindMode = false)
+        : QDialog(parent), goal_(goal), startingLives_(startingLives), lives_(startingLives), seed_(seed), blindMode_(blindMode) {
         for (auto index : selected) games_.push_back(games.at(index));
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
@@ -285,6 +316,8 @@ public:
                     statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
                 else if (games_.at(stage.gameIndex).title == "Wario’s Woods" && stage.gameLevel >= 0)
                     statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
+                else if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Dr. Mario · level %1 started through RAM state; controller remains manual").arg(stage.gameLevel));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
@@ -360,6 +393,9 @@ public:
                 levelPollTimer_.setInterval(17);
                 levelPollTimer_.start();
                 pollWarioMode();
+            } else if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Dr. Mario · level %1 started from an input-free RAM selection")
+                    .arg(stage.gameLevel));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -376,7 +412,11 @@ public:
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
                 startupConnectTimer_.start();
             } else {
-                statusLabel_->setText("Native game running");
+                const auto& stage = stages_.at(stage_);
+                if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Dr. Mario · level %1 selected; controls remain manual").arg(stage.gameLevel));
+                else
+                    statusLabel_->setText("Native game running");
             }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -582,11 +622,15 @@ private:
             subtitleLabel_->setText(QString("%1 · round %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (stage.gameLevel >= 0 && game.title == "Dr. Mario") {
+            subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
         } else {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
         }
-        seedLabel_->setText("SEED  " + seed_);
+        seedLabel_->setText(blindMode_ ? QStringLiteral("BLIND SEED") : "SEED  " + seed_);
         progress_->setRange(0, goal_);
         progress_->setValue(static_cast<int>(stage_));
         QString hearts;
@@ -595,7 +639,8 @@ private:
     }
     void launchCurrent() {
         if (stage_ >= stages_.size()) return;
-        const auto& game = games_.at(stages_.at(stage_).gameIndex);
+        const auto& stage = stages_.at(stage_);
+        const auto& game = games_.at(stage.gameIndex);
         const QFileInfo binary(qs(game.executablePath));
         if (!binary.exists()) {
             statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
@@ -629,6 +674,15 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
+        if (game.title == "Dr. Mario") {
+            QString inputPath;
+            QString inputError;
+            if (!prepareRuntimeInput(game, stage, inputPath, inputError)) {
+                statusLabel_->setText(inputError);
+                return;
+            }
+            arguments << "--input" << inputPath;
+        }
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         reopenButton_->hide();
         reopenButton_->setEnabled(false);
@@ -669,7 +723,9 @@ private:
         if (stage_ >= stages_.size()) {
             reopenButton_->hide();
             titleLabel_->setText("RUN COMPLETE ✳");
-            subtitleLabel_->setText(QString("All %1 levels cleared. Seed %2") .arg(goal_).arg(seed_));
+            subtitleLabel_->setText(blindMode_
+                ? QString("All %1 levels cleared. Blind run complete.").arg(goal_)
+                : QString("All %1 levels cleared. Seed %2").arg(goal_).arg(seed_));
             statusLabel_->setText("A perfect run.");
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
@@ -687,8 +743,9 @@ private:
         if (lives_ <= 0) {
             reopenButton_->hide();
             titleLabel_->setText("OUT OF HEARTS");
-            subtitleLabel_->setText(QString("You reached level %1 of %2. Seed %3")
-                .arg(stage_ + 1).arg(goal_).arg(seed_));
+            subtitleLabel_->setText(blindMode_
+                ? QString("You reached level %1 of %2. Blind run over.").arg(stage_ + 1).arg(goal_)
+                : QString("You reached level %1 of %2. Seed %3").arg(stage_ + 1).arg(goal_).arg(seed_));
             statusLabel_->setText("Run over · restart from the launcher.");
             clearButton_->setEnabled(false);
             loseButton_->setEnabled(false);
@@ -714,6 +771,7 @@ private:
     int startingLives_ = 3;
     int lives_ = 3;
     QString seed_;
+    bool blindMode_ = false;
     bool expectedExit_ = false;
     bool debugConnectionEnabled_ = false;
     int startupPort_ = 0;
@@ -897,11 +955,11 @@ private:
         rampCombo_->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
         rampCombo_->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
         rampCombo_->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
-        rampCombo_->setToolTip("Controls how Yoshi’s Cookie and Wario’s Woods stage selections bias toward harder levels");
+        rampCombo_->setToolTip("Controls how Yoshi’s Cookie, Wario’s Woods, and Dr. Mario level selections bias toward harder levels");
         rampCombo_->setCurrentIndex(std::max(0, rampCombo_->findData(std::clamp(rampStyle_, 0, 3))));
         styleInput(rampCombo_);
         right->addWidget(rampCombo_);
-        auto* rampHint = new QLabel("Paces the harder stage selections in Yoshi’s Cookie and Wario’s Woods.");
+        auto* rampHint = new QLabel("Paces harder level selections in Yoshi’s Cookie, Wario’s Woods, and Dr. Mario.");
         rampHint->setWordWrap(true);
         rampHint->setStyleSheet("color:#898e97;font-size:9px;");
         right->addWidget(rampHint);
@@ -910,6 +968,14 @@ private:
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
         auto* reroll = new QPushButton("↻"); reroll->setToolTip("Generate a new seed"); reroll->setStyleSheet("QPushButton{background:#23272e;border:1px solid #373d47;border-radius:4px;color:#c5f36b;padding:8px 10px;font-size:16px;}");
         seedRow->addWidget(seedInput_, 1); seedRow->addWidget(reroll); right->addWidget(seedLabel); right->addLayout(seedRow);
+        auto* seedActions = new QHBoxLayout;
+        auto* saveSeed = new QPushButton("SAVE BLIND SEED");
+        auto* openSeed = new QPushButton("OPEN BLIND SEED");
+        saveSeed->setObjectName("secondary");
+        openSeed->setObjectName("secondary");
+        seedActions->addWidget(saveSeed);
+        seedActions->addWidget(openSeed);
+        right->addLayout(seedActions);
         auto* note = new QLabel("Select a cartridge and build its native version here. Your ROM and game build stay on this device.");
         note->setWordWrap(true); note->setStyleSheet("background:#20231c;border:1px solid #3c4530;border-radius:4px;color:#b9bea9;padding:9px;font-size:10px;line-height:1.35;");
         right->addWidget(note);
@@ -928,6 +994,8 @@ private:
         setStyleSheet("QMainWindow,#page{background:#101216;color:#f4f1e9;} QPushButton{font-size:10px;font-weight:700;letter-spacing:.8px;}");
         connect(import, &QPushButton::clicked, this, [this] { importRoms(); });
         connect(reroll, &QPushButton::clicked, this, [this] { seedInput_->setText(generatedSeed()); });
+        connect(saveSeed, &QPushButton::clicked, this, [this] { saveBlindSeed(); });
+        connect(openSeed, &QPushButton::clicked, this, [this] { openBlindSeed(); });
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
@@ -1175,14 +1243,135 @@ private:
         games_.erase(std::remove_if(games_.begin(), games_.end(), [&](const rr::Game& game) { return game.id == id; }), games_.end());
         saveLibrary(); refreshTable();
     }
-    void startRun() {
+    std::vector<std::size_t> selectedGameIndexes() const {
         std::vector<std::size_t> selected;
         for (int row = 0; row < table_->rowCount(); ++row) {
             auto* check = table_->item(row, 0);
             if (!check || check->checkState() != Qt::Checked) continue;
             const auto id = ss(check->data(Qt::UserRole).toString());
-            for (std::size_t i = 0; i < games_.size(); ++i) if (games_[i].id == id) selected.push_back(i);
+            for (std::size_t i = 0; i < games_.size(); ++i)
+                if (games_[i].id == id) selected.push_back(i);
         }
+        return selected;
+    }
+    void saveBlindSeed() {
+        const auto selected = selectedGameIndexes();
+        if (selected.empty()) {
+            QMessageBox::information(this, "Choose games", "Select at least one game to include in the shared blind seed.");
+            return;
+        }
+        rr::SharedSeedPackage package;
+        package.seed = ss(seedInput_->text().trimmed());
+        package.goal = goalSpin_->value();
+        package.startingLives = livesSpin_->value();
+        package.rampStyle = static_cast<rr::RampStyle>(rampCombo_->currentData().toInt());
+        bool hasPositiveWeight = false;
+        for (const auto index : selected) {
+            const auto& game = games_.at(index);
+            if (game.selectionWeight <= 0) continue;
+            hasPositiveWeight = true;
+            const auto hashes = hashRomFile(qs(game.romPath));
+            const auto* catalog = hashes ? rr::findSupportedRom(hashes->bytes, ss(hashes->sha1)) : nullptr;
+            if (!catalog) {
+                QMessageBox::warning(this, "ROM verification failed",
+                    "The selected " + qs(game.title) + " ROM is missing or no longer matches the supported catalog.");
+                return;
+            }
+            package.games.push_back({catalog->fileSize, catalog->sha1, game.selectionWeight});
+        }
+        if (!hasPositiveWeight) {
+            QMessageBox::information(this, "Set a game weight", "At least one selected game needs a positive weight to appear in the blind run.");
+            return;
+        }
+        std::string error;
+        const auto encoded = rr::serializeSharedSeed(package, error);
+        if (!encoded) {
+            QMessageBox::warning(this, "Cannot save blind seed", qs(error));
+            return;
+        }
+        QString path = QFileDialog::getSaveFileName(this, "Save blind seed", QDir::homePath() + "/blind-seed.rrseed",
+            "Retro Roulette seed files (*.rrseed)");
+        if (path.isEmpty()) return;
+        if (!path.endsWith(".rrseed", Qt::CaseInsensitive)) path += ".rrseed";
+        QSaveFile output(path);
+        const QByteArray bytes(encoded->data(), static_cast<qsizetype>(encoded->size()));
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            QMessageBox::warning(this, "Cannot save blind seed", "The seed file could not be written.");
+            return;
+        }
+        QMessageBox::information(this, "Blind seed saved",
+            "Share this .rrseed file with the other player. It includes the seed, run settings, and exact game fingerprints—not ROM files.");
+    }
+    void openBlindSeed() {
+        const QString path = QFileDialog::getOpenFileName(this, "Open blind seed", QDir::homePath(),
+            "Retro Roulette seed files (*.rrseed);;All files (*)");
+        if (path.isEmpty()) return;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024) {
+            QMessageBox::warning(this, "Cannot open blind seed", "The file could not be read or is not a valid seed package.");
+            return;
+        }
+        const QByteArray bytes = file.readAll();
+        std::string parseError;
+        const auto package = rr::parseSharedSeed(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())), parseError);
+        if (!package) {
+            QMessageBox::warning(this, "Invalid blind seed", qs(parseError));
+            return;
+        }
+        std::vector<rr::Game> runGames;
+        QStringList missingRoms;
+        QStringList missingBuilds;
+        for (const auto& requirement : package->games) {
+            const auto* catalog = rr::findSupportedRom(requirement.fileSize, requirement.sha1);
+            if (!catalog) {
+                QMessageBox::warning(this, "Unsupported blind seed", "This seed requires a ROM fingerprint that this version of Retro Roulette does not support.");
+                return;
+            }
+            const rr::Game* match = nullptr;
+            for (const auto& candidate : games_) {
+                const auto hashes = hashRomFile(qs(candidate.romPath));
+                if (hashes && hashes->bytes == requirement.fileSize && hashes->sha1 == QString::fromStdString(catalog->sha1)) {
+                    match = &candidate;
+                    break;
+                }
+            }
+            if (!match) {
+                missingRoms << qs(catalog->gameTitle);
+                continue;
+            }
+            const bool currentBuild = match->buildFlavor == ss(buildFlavorFor(*match)) &&
+                !match->executablePath.empty() && QFileInfo::exists(qs(match->executablePath));
+            if (!currentBuild) {
+                missingBuilds << qs(catalog->gameTitle);
+                continue;
+            }
+            rr::Game copy = *match;
+            copy.selectionWeight = requirement.selectionWeight;
+            runGames.push_back(std::move(copy));
+        }
+        if (!missingRoms.isEmpty() || !missingBuilds.isEmpty()) {
+            QString message;
+            if (!missingRoms.isEmpty())
+                message += "Import these exact ROMs first:\n" + missingRoms.join("\n") + "\n\n";
+            if (!missingBuilds.isEmpty())
+                message += "Build or refresh these native games first:\n" + missingBuilds.join("\n");
+            QMessageBox::warning(this, "Games required by this blind seed", message.trimmed());
+            return;
+        }
+        std::vector<std::size_t> indexes;
+        indexes.reserve(runGames.size());
+        for (std::size_t i = 0; i < runGames.size(); ++i) indexes.push_back(i);
+        rr::RunSettings settings;
+        settings.rampStyle = package->rampStyle;
+        const QString seed = QString::fromUtf8(package->seed.data(), static_cast<qsizetype>(package->seed.size()));
+        auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
+                                  seed, settings, this, true);
+        run->setAttribute(Qt::WA_DeleteOnClose);
+        run->begin();
+        run->show();
+    }
+    void startRun() {
+        std::vector<std::size_t> selected = selectedGameIndexes();
         if (selected.empty()) {
             QMessageBox::information(this, "Choose games", "Select at least one imported ROM to include in your run."); return;
         }
