@@ -1,141 +1,103 @@
 # Retro Roulette
 
-Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. The current app version is **0.13.0**. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the four ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
+Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains four test ROMs; public builds and packages must not distribute ROM images.
 
-Import a legally obtained NES ROM, then use its build menu to generate game-specific C source with **Decompile Only** or, after enabling native builds in General Settings, compile a native SDL game executable for the current OS. **Only exact ROMs in the built-in hash catalog are admitted**—filenames and mapper headers alone never qualify a game. Build products and imported ROMs stay in the user's application-data directory; no prebuilt game executable needs to be supplied.
+The app imports only legally obtained, exact ROM revisions in its built-in hash catalog. Build products and imported ROMs stay in per-user application data. NESRecomp is beta static-recompilation software: a catalog match does not guarantee a complete playthrough.
 
-NESRecomp is beta static-recompilation software. Catalog membership means the dump is recognized and offered to the build pipeline; it does not promise a complete, bug-free playthrough.
+## Fast path: build on your current OS
 
-The launcher uses the operating system's general UI sans-serif font with its native fallback, so it remains readable across Linux and Windows without requiring a separately installed font. Its flat, solid-color interface opens at 1280 × 720 by default; use the gear button's General Settings to choose 900p or maximized, adjust custom-cue volume, keep the run panel above the game, and optionally enable native builds or per-game weights. Both of those library features are off by default: roulette uses equal game odds until weights are enabled, and the per-game menu offers decompilation-only output without compiling an executable.
-
-**Classic Hearts** remains the default run mode: complete the configured course and manage shared hearts. Enable **Softcore Medals** in the launcher’s gear-menu **General Settings** to switch to timed survival; the mode, target-time controls, and per-game medal column stay hidden while it is disabled. Softcore keeps one randomly selected game active and awards persistent per-game Bronze, Silver, and Gold medals for surviving one-third, two-thirds, and all of the chosen 1–180 minute target. Its timer advances only while the native game is running and unpaused; hearts remain as retries. General Settings also contains stage ramp pace, custom-cue volume, launcher window sizing, and live-panel always-on-top preferences.
-
-## Clone and build the launcher
-
-The NESRecomp source is a submodule. Clone recursively:
+Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`), and Python 3.11+ for building native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
 
 ```sh
 git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
 cd retro-roulette
+python3 scripts/build.py --target native
 ```
 
-For an existing checkout:
+For an existing checkout, run `git submodule update --init --recursive` first. The launcher and core tests are built; tests run automatically. On Windows, use **Developer PowerShell for Visual Studio 2022** with the MSVC x64 workload and a matching Qt 6 MSVC kit on `CMAKE_PREFIX_PATH` (or pass `--qt-root`). See [Windows source-build steps](docs/WINDOWS_GUIDE.md) for the Qt installer setup.
+
+### Linux prerequisites by distribution
+
+Install the native desktop dependencies before building. These package commands cover common supported distributions; package names can vary by release and repository configuration.
+
+| Distribution | Packages |
+| --- | --- |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git python3 qt6-base-dev qtmultimedia6-dev libsdl2-dev` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git python3 qt6-qtbase-devel qt6-qtmultimedia-devel SDL2-devel` |
+| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git python qt6-base qt6-multimedia sdl2` |
+| openSUSE | `sudo zypper install gcc-c++ cmake ninja git python311 qt6-base-devel qt6-multimedia-devel libSDL2-devel` |
+
+The builder also supports `--install-deps` on Debian/Ubuntu, Fedora/RHEL-family, Arch-family, and openSUSE hosts. It uses the detected package manager and asks for `sudo`; inspect the package list first if you prefer installing dependencies yourself:
 
 ```sh
-git submodule update --init --recursive
+python3 scripts/build.py --target native --install-deps
 ```
 
-### Cachy OS / Arch Linux
+For a manual CMake build or CTest run, see [Development tests](#development-tests).
 
-Install the C++ toolchain, CMake, Ninja, Python 3.11+, Qt 6 Widgets and Multimedia modules, and SDL2 development files:
+## One builder for Linux and Windows
+
+`scripts/build.py` is the common entry point. It builds for the host by default, or can build both native Linux and Windows x64 from a Linux host:
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja python qt6-base qt6-multimedia sdl2
+# Linux native build (default target)
+python3 scripts/build.py
+
+# Linux native build plus Windows x64 cross-build
+python3 scripts/build.py --target all
+
+# Windows x64 only: native MSVC build when run on Windows;
+# MinGW cross-build when run on Linux
+python3 scripts/build.py --target windows
 ```
 
-Build the launcher and its tests:
-
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-./build/retro-roulette
-```
-
-**Decompile Only** configures the upstream NESRecomp project, generates the game's C source, and opens that output folder without compiling an executable. Enable native builds in General Settings to expose **Build Native** / **Rebuild Native** in each game's menu; the first native build also builds NESRecomp's host compiler and can take a few minutes. Generated files and binaries live under Retro Roulette's per-user application data, not in the source checkout.
-
-To install the app and the NESRecomp source needed by its build action:
-
-```sh
-cmake --install build --prefix "$HOME/.local"
-```
-
-The Linux app is a native ELF executable. Keep SDL2 and Qt 6 runtime libraries, including Qt Multimedia and a platform audio backend/codecs, available when launching it.
-
-### Cross-build a Windows x64 release from Linux
-
-The Windows launcher can be cross-compiled on a 64-bit Linux host with MinGW-w64 and Qt 6 from vcpkg. The scripts below build a MinGW/Qt Windows executable and assemble a portable ZIP containing its Qt DLLs/plugins and the installed NESRecomp support source. The first vcpkg Qt build is large and may take a while.
-
-Install the Linux build prerequisites and bootstrap vcpkg. The first command is for Debian/Ubuntu; on Arch/CachyOS install the equivalent packages with `pacman` (including `mingw-w64-gcc` and `pkgconf`):
-
-```sh
-sudo apt-get install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64
-
-git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
-"$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
-export VCPKG_ROOT="$HOME/vcpkg"
-```
-
-Clone Retro Roulette with its pinned NESRecomp source, or initialize the submodules if you already have a checkout:
-
-```sh
-git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
-cd retro-roulette
-```
-
-```sh
-git submodule update --init --recursive
-```
-
-From the repository root, build and package the portable Windows release ZIP:
-
-```sh
-scripts/build-windows-mingw.sh
-scripts/package-windows-mingw.sh build-win64 "$VCPKG_ROOT" \
-  release/RetroRoulette-windows-x64.zip
-```
-
-Upload `release/RetroRoulette-windows-x64.zip` as the Windows x64 release asset. It contains `RetroRoulette/bin/retro-roulette.exe`, its Qt runtime and plugins, and `RetroRoulette/share/retro-roulette/nesrecomp`; it contains no ROM images. This is a MinGW-built Windows app, not an MSVC build. The packaged launcher runs on Windows 10/11 x64; building a player's native game runners still requires the Windows-side CMake, Python, and MSVC tools described below. The ZIP is not code-signed.
-
-### Windows 10/11 (x64)
-
-For the complete least-setup path, portable-folder option, troubleshooting, and the blind-seed workflow, see the [Windows Guide](docs/WINDOWS_GUIDE.md). The steps below are the concise source-build reference.
-
-1. Install **Visual Studio 2022** (or Build Tools) with the **Desktop development with C++** workload and the Windows 10/11 SDK. Install Git, CMake 3.21+, and Python 3.11+ as well.
-2. Install a matching **Qt 6 MSVC 2022 64-bit** kit with the Qt Online Installer. The required Qt modules are **Core, Gui, Widgets, Network, and Multimedia**. Do not use a MinGW Qt kit with the MSVC compiler.
-3. Clone this repository with its nested NESRecomp dependencies:
-
-   ```powershell
-   git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
-   cd retro-roulette
-   ```
-
-   For an existing checkout, open its directory and run `git submodule update --init --recursive`.
-
-4. Open **Developer PowerShell for VS 2022** (x64) so `cl.exe` and the Windows SDK are on `PATH`. Set `$qtRoot` to the installed MSVC kit directory. The example assumes Qt 6.8.3; substitute your installed 6.x version if different:
-
-   ```powershell
-   $qtRoot = "C:/Qt/6.8.3/msvc2022_64"
-   $env:CMAKE_PREFIX_PATH = $qtRoot
-   cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-     -DCMAKE_PREFIX_PATH="$qtRoot"
-   cmake --build build --config Release --parallel
-   ctest --test-dir build -C Release --output-on-failure
-   .\build\Release\retro-roulette.exe
-   ```
-
-   If CMake does not find Qt automatically, use this configure command instead:
-
-   ```powershell
-   cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-     -DQt6_DIR="$qtRoot/lib/cmake/Qt6"
-   ```
-
-The launcher is `build/Release/retro-roulette.exe`. For a deployable folder containing the launcher, the installed NESRecomp source, Qt runtime DLLs, and Qt plugins, run:
+On Windows, `--target all` means the native Windows build; cross-compiling Linux binaries requires a Linux host. Build output goes under `build-all/` by default; override it with `--build-root PATH`. The native Windows build expects a configured MSVC Developer PowerShell and Qt 6 MSVC kit. For example:
 
 ```powershell
-cmake --install build --config Release --prefix dist
-& "$qtRoot/bin/windeployqt.exe" --release --compiler-runtime `
-  "dist/bin/retro-roulette.exe"
+$env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_64'
+py -3.11 scripts/build.py --target native
 ```
 
-Run the packaged app from `dist/bin`. The recursive NESRecomp checkout includes its x64 Windows SDL2 development files for building the native game runners; keep the submodules initialized. The first **Build Native** action still needs CMake, Python 3.11+, and the MSVC toolchain available in the launching environment. The package intentionally contains no ROMs or prebuilt game binaries. NESRecomp is under its upstream PolyForm Noncommercial license; review the license and permissions before commercial use.
+### Linux-to-Windows cross-build prerequisites
+
+The MinGW cross-build uses vcpkg's community `x64-mingw-dynamic` triplet. The common builder can install the Linux host tools and MinGW compiler for supported distributions, then clone and bootstrap vcpkg when requested. Review the package table below if you prefer to install prerequisites manually.
+
+| Distribution | Cross-build packages |
+| --- | --- |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64 autoconf autoconf-archive automake libtool` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git curl zip unzip pkgconf-pkg-config mingw64-gcc-c++ autoconf autoconf-archive automake libtool` |
+| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git curl zip unzip pkgconf mingw-w64-gcc autoconf autoconf-archive automake libtool` |
+| openSUSE | `sudo zypper install gcc-c++ cmake ninja git curl zip unzip pkg-config mingw64-cross-gcc-c++ autoconf autoconf-archive automake libtool` |
+
+The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Without them, vcpkg stops during its x64-linux host-package build. The Windows-only `windeployqt` feature warning on the Linux host is expected; the cross-build script passes vcpkg's `--allow-unsupported` flag and still builds the Windows target packages.
+
+```sh
+# One command installs supported Linux prerequisites, bootstraps ~/vcpkg,
+# builds Linux and Windows x64, then creates a portable Windows ZIP:
+python3 scripts/build.py --target all --install-deps --bootstrap-vcpkg \
+  --package-windows release/RetroRoulette-windows-x64.zip
+```
+
+The vcpkg checkout defaults to `~/vcpkg`; set `VCPKG_ROOT` or pass `--vcpkg-root PATH` to reuse a different checkout. `scripts/build-windows-mingw.sh [build-dir]` remains available for the Windows cross-build alone; it checks the MinGW compiler, community triplet, and host-side autotools before invoking vcpkg. `scripts/package-windows-mingw.sh <build-dir> <vcpkg-root> <output-zip>` can package an existing cross-build. The ZIP contains the launcher, Qt runtime/plugins, and NESRecomp support source, but no ROMs. MinGW builds are not MSVC builds; native game runners on Windows require the MSVC tools described in the [Windows Guide](docs/WINDOWS_GUIDE.md).
+
+## Windows 10/11 (x64)
+
+For native builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, and `Multimedia` modules. Open **Developer PowerShell for VS 2022**, clone recursively, set the Qt root, and use the common builder:
+
+```powershell
+git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
+cd retro-roulette
+$env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_64'
+py -3.11 scripts/build.py --target native
+```
+
+The launcher executable is under `build-all/windows-native/` (with a `Release/` subfolder for Visual Studio generators). The [Windows Guide](docs/WINDOWS_GUIDE.md) covers portable deployment with `windeployqt`, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
 
 ## Add a game and build it
 
 1. Obtain a ROM you are legally allowed to use and choose **Add ROMs**. The launcher checks file size plus the full SHA-1 against the built-in catalog. Unknown, modified, and unlisted revisions are rejected before being copied.
 2. A verified match is assigned its catalog title and fixed 1–5-star normal-difficulty indicator. The player cannot edit this rating or the matched title.
-3. Select **Build Native**. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for Pac-Man’s startup bypass), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
+3. Use **Decompile Only** to generate and open the game-specific C output, or enable native builds in General Settings and choose **Build Native** from the game's menu. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for Pac-Man’s startup bypass), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
 4. After a successful build, select the game and spin up a roulette run. The game runs as a native process; the always-on-top Retro Roulette panel tracks the round and global hearts.
 
 The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 development files. If SDL2 is missing, NESRecomp can fall back to a headless build; Retro Roulette detects that and asks you to install SDL2 rather than treating it as a playable game. Unsupported mapper/board, malformed images, and other code-generation/build errors are shown in the build log.
