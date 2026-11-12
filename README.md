@@ -1,6 +1,6 @@
 # Retro Roulette
 
-Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. The current app version is **0.12.0**. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the four ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
+Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. The current app version is **0.13.0**. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the four ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
 
 Import a legally obtained NES ROM, choose **Build Native**, and Retro Roulette invokes NESRecomp's cycle-game CMake project to generate code and compile a native SDL game executable for the current OS. **Only exact ROMs in the built-in hash catalog are admitted**—filenames and mapper headers alone never qualify a game. Build products and imported ROMs stay in the user's application-data directory; no prebuilt game executable needs to be supplied.
 
@@ -23,10 +23,10 @@ git submodule update --init --recursive
 
 ### Cachy OS / Arch Linux
 
-Install the C++ toolchain, CMake, Ninja, Python 3.11+, Qt 6 Widgets, and SDL2 development files:
+Install the C++ toolchain, CMake, Ninja, Python 3.11+, Qt 6 Widgets and Multimedia modules, and SDL2 development files:
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja python qt6-base sdl2
+sudo pacman -S --needed base-devel cmake ninja python qt6-base qt6-multimedia sdl2
 ```
 
 Build the launcher and its tests:
@@ -46,14 +46,14 @@ To install the app and the NESRecomp source needed by its build action:
 cmake --install build --prefix "$HOME/.local"
 ```
 
-The Linux app is a native ELF executable. Keep SDL2 and Qt 6 runtime libraries available on the system when launching it.
+The Linux app is a native ELF executable. Keep SDL2 and Qt 6 runtime libraries, including Qt Multimedia and a platform audio backend/codecs, available when launching it.
 
 ### Windows 10/11 (x64)
 
 For the complete least-setup path, portable-folder option, troubleshooting, and the blind-seed workflow, see the [Windows Guide](docs/WINDOWS_GUIDE.md). The steps below are the concise source-build reference.
 
 1. Install **Visual Studio 2022** (or Build Tools) with the **Desktop development with C++** workload and the Windows 10/11 SDK. Install Git, CMake 3.21+, and Python 3.11+ as well.
-2. Install a matching **Qt 6 MSVC 2022 64-bit** kit with the Qt Online Installer. The required Qt modules are **Core, Gui, Widgets, and Network**. Do not use a MinGW Qt kit with the MSVC compiler.
+2. Install a matching **Qt 6 MSVC 2022 64-bit** kit with the Qt Online Installer. The required Qt modules are **Core, Gui, Widgets, Network, and Multimedia**. Do not use a MinGW Qt kit with the MSVC compiler.
 3. Clone this repository with its nested NESRecomp dependencies:
 
    ```powershell
@@ -133,6 +133,7 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 - **Save Blind Seed** writes a shareable `.rrseed` file with the seed, run settings, ordered eligible game fingerprints, and their selection weights—never ROM data. **Open Blind Seed** checks that every exact supported ROM and current native build is present before starting. The shared run uses the sender’s game order, weights, ramp, length, and hearts; the run panel labels it “BLIND SEED” instead of showing the seed or previewing the upcoming game order. The current game is revealed when its level starts. The file is a portable run recipe, not an encrypted secret; the blind behavior keeps the itinerary out of the app’s run panel. Recipients must separately import and build the same ROMs; see the [Blind Seed Sharing Guide](docs/BLIND_SEED_GUIDE.md) for both sides of the workflow.
 - **Next Game · Level Cleared** advances to the next native game. **Lose a Heart** spends one global heart and retries the current level; zero hearts ends the run. If a game window is closed unexpectedly, **Reopen Game** appears beside the heart counter to restart the current level.
 - **Full Pause** freezes guest emulation and pauses audio; the run timer stops until resumed. Each manually cleared level saves a runner state plus run metadata in app data. **Resume Saved Level** in the launcher restores the latest checkpoint; clear the restored level again to continue. Current native runners are required.
+- **Custom Soundboard** lets players add, preview, replace, or clear their own sounds for level clears and lost lives. No sounds are bundled or assigned by default. The launcher imports and stores user-selected files in app data; common WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, and WMA formats are offered, with decoding dependent on the Qt Multimedia codecs available on the system.
 - No controller input is synthesized; the launcher leaves the player's pad available throughout startup and play. Pac-Man’s exact catalogued ROM gets a private three-byte startup-path patch: after natural reset/initialization, its existing Start-transition code runs and clears demo mode. The original ROM is never modified; its level is set through the runner’s local RAM interface. Yoshi’s Cookie’s selected round/stage bytes are held while the launcher waits for the ROM’s title initialization, then advances its paired mode/transition bytes `$03D9/$03DA` through the menu states and releases the holds after the selected-stage start screen is reached. During that transition, the visible window keeps presenting the last complete title frame while emulation continues; it switches to the stable selected-stage screen after the transition frames have completed, rather than hiding the window or showing partial wipes. Wario’s Woods’ selected round byte is held while the launcher advances its game-state byte `$6292` through the original RAM-driven title, round-select, and start states; the hold is released after the game enters the active round. Dr. Mario’s exact European ROM uses a private verified startup patch to leave its title loop through the game's own mode state into level initialization; its selected 0–20 level is held at `$0316` for the first 100 emulated frames, then released. The startup schedule contains RAM writes only—no controller buttons are replayed or synthesized—and the original ROM on disk is never modified.
 - Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior, full-pause controls, and runner startup/presentation fixes.
 - The launcher does not yet detect level completion/death automatically. After clearing a level, use **Next Game · Level Cleared** in the overlay; the next roulette game then launches.
