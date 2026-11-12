@@ -1,6 +1,6 @@
 # Retro Roulette
 
-Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. The current app version is **0.7.0**. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the three ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
+Retro Roulette is a **native Qt/C++ desktop launcher**, not a browser game. The current app version is **0.8.0**. It builds for Linux and Windows and includes the source for [NESRecomp](https://github.com/mstan/nesrecomp) as a pinned Git submodule. This private development checkout contains the three ROMs listed below as test inputs; the install/package rules do not include ROMs, and public releases must omit them.
 
 Import a legally obtained NES ROM, choose **Build Native**, and Retro Roulette invokes NESRecomp's cycle-game CMake project to generate code and compile a native SDL game executable for the current OS. **Only exact ROMs in the built-in hash catalog are admitted**—filenames and mapper headers alone never qualify a game. Build products and imported ROMs stay in the user's application-data directory; no prebuilt game executable needs to be supplied.
 
@@ -50,24 +50,45 @@ The Linux app is a native ELF executable. Keep SDL2 and Qt 6 runtime libraries a
 
 ### Windows 10/11 (x64)
 
-Install Visual Studio 2022 with **Desktop development with C++**, CMake, Ninja, Python 3.11+, Qt 6 for MSVC 2022 x64, and SDL2 development files (for example, install `sdl2:x64-windows` with vcpkg). Set `CMAKE_PREFIX_PATH` so both Qt and SDL2 CMake packages are discoverable by the launcher and its child native-game build:
+1. Install **Visual Studio 2022** (or Build Tools) with the **Desktop development with C++** workload and the Windows 10/11 SDK. Install Git, CMake 3.21+, and Python 3.11+ as well.
+2. Install a matching **Qt 6 MSVC 2022 64-bit** kit with the Qt Online Installer. The required Qt modules are **Core, Gui, Widgets, and Network**. Do not use a MinGW Qt kit with the MSVC compiler.
+3. Clone this repository with its nested NESRecomp dependencies:
+
+   ```powershell
+   git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
+   cd retro-roulette
+   ```
+
+   For an existing checkout, open its directory and run `git submodule update --init --recursive`.
+
+4. Open **Developer PowerShell for VS 2022** (x64) so `cl.exe` and the Windows SDK are on `PATH`. Set `$qtRoot` to the installed MSVC kit directory. The example assumes Qt 6.8.3; substitute your installed 6.x version if different:
+
+   ```powershell
+   $qtRoot = "C:/Qt/6.8.3/msvc2022_64"
+   $env:CMAKE_PREFIX_PATH = $qtRoot
+   cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+     -DCMAKE_PREFIX_PATH="$qtRoot"
+   cmake --build build --config Release --parallel
+   ctest --test-dir build -C Release --output-on-failure
+   .\build\Release\retro-roulette.exe
+   ```
+
+   If CMake does not find Qt automatically, use this configure command instead:
+
+   ```powershell
+   cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+     -DQt6_DIR="$qtRoot/lib/cmake/Qt6"
+   ```
+
+The launcher is `build/Release/retro-roulette.exe`. For a deployable folder containing the launcher, the installed NESRecomp source, Qt runtime DLLs, and Qt plugins, run:
 
 ```powershell
-$env:CMAKE_PREFIX_PATH = "C:/Qt/6.8.3/msvc2022_64;C:/vcpkg/installed/x64-windows"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-.\build\retro-roulette.exe
+cmake --install build --config Release --prefix dist
+& "$qtRoot/bin/windeployqt.exe" --release --compiler-runtime `
+  "dist/bin/retro-roulette.exe"
 ```
 
-Keep launching the app from a shell/environment that can see the SDL2 CMake package, so the per-game CMake build can find SDL2 too. The launcher is `build/retro-roulette.exe`. To stage an install folder with Qt runtime DLLs and the pinned NESRecomp source tree:
-
-```powershell
-cmake --install build --prefix dist
-windeployqt dist/bin/retro-roulette.exe
-```
-
-The end user needs a working MSVC C++ build environment, CMake, Python, and SDL2 development package to build ROMs from the launcher. Public app packages contain the launcher and recompilation source, **not ROMs or compiled game binaries**. The NESRecomp source is under its upstream PolyForm Noncommercial license; review the upstream license and permissions before any commercial use.
+Run the packaged app from `dist/bin`. The recursive NESRecomp checkout includes its x64 Windows SDL2 development files for building the native game runners; keep the submodules initialized. The first **Build Native** action still needs CMake, Python 3.11+, and the MSVC toolchain available in the launching environment. The package intentionally contains no ROMs or prebuilt game binaries. NESRecomp is under its upstream PolyForm Noncommercial license; review the license and permissions before commercial use.
 
 ## Add a game and build it
 
@@ -106,8 +127,8 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 - Ramp pace can be **Steady**, **Gentle** (slow start), **Fast** (hard early), or **No ramp**. It shapes pressure and the run’s Yoshi’s Cookie and Wario’s Woods level progression. A player-entered seed reproduces the same game order and level selections.
 - With equal positive weights, the same game is not selected twice in a row when another weighted game is available; unequal weights use the requested relative chances directly and may produce consecutive picks. Pac-Man levels advance with each roulette level. Yoshi’s Cookie gets a seeded random round/stage (all 100 combinations are eligible on every level), and Wario’s Woods gets a seeded round from 1–104; both are probability-biased toward later, harder starts as the run progresses.
 - **Next Game · Level Cleared** advances to the next native game. **Lose a Heart** spends one global heart and retries the current level; zero hearts ends the run. If a game window is closed unexpectedly, **Reopen Game** appears beside the heart counter to restart the current level.
-- No controller input is synthesized; the launcher leaves the player's pad available throughout startup and play. Pac-Man’s exact catalogued ROM gets a private three-byte startup-path patch: after natural reset/initialization, its existing Start-transition code runs and clears demo mode. The original ROM is never modified; its level is set through the runner’s local RAM interface. Yoshi’s Cookie’s selected round/stage bytes are held while the launcher waits for the ROM’s title initialization, then advances its paired mode/transition bytes `$03D9/$03DA` through the menu states and releases the holds after gameplay begins. Wario’s Woods’ selected round byte is held while the launcher advances its game-state byte `$6292` through the original RAM-driven title, round-select, and start states; the hold is released after the game enters the active round.
-- Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior.
+- No controller input is synthesized; the launcher leaves the player's pad available throughout startup and play. Pac-Man’s exact catalogued ROM gets a private three-byte startup-path patch: after natural reset/initialization, its existing Start-transition code runs and clears demo mode. The original ROM is never modified; its level is set through the runner’s local RAM interface. Yoshi’s Cookie’s selected round/stage bytes are held while the launcher waits for the ROM’s title initialization, then advances its paired mode/transition bytes `$03D9/$03DA` through the menu states and releases the holds after the selected-stage start screen is reached. During that transition, the visible window keeps presenting the last complete title frame while emulation continues; it switches to the stable selected-stage screen after the transition frames have completed, rather than hiding the window or showing partial wipes. Wario’s Woods’ selected round byte is held while the launcher advances its game-state byte `$6292` through the original RAM-driven title, round-select, and start states; the hold is released after the game enters the active round.
+- Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior and the updated runner startup/presentation fixes.
 - The launcher does not yet detect level completion/death automatically. After clearing a level, use **Next Game · Level Cleared** in the overlay; the next roulette game then launches.
 - The library is A–Z by default; click the **Game** or **Console** column header to sort by that field. The current build targets NES; other consoles are future work.
 - ROMs, built executables, and settings are kept in per-user app-data directories.
@@ -118,7 +139,7 @@ The app uses the pinned NESRecomp submodule's own `runner/cyc/project` CMake ent
 
 Pac-Man is useful for difficulty progression, but it does **not** provide a different maze layout for every level: its level counter changes difficulty, ghost behavior, and fruit progression while using the same basic maze. The checked-in ROM exposes the level at CPU RAM `$0068`; Retro Roulette holds that byte at the roulette level’s zero-based selection through the local debug interface. To skip the title wait without synthesizing input, the launcher verifies the original ROM hash, makes a user-data copy, and redirects the title-loop jump at file offset `$0501` (`JMP $C250`) to the ROM’s existing `$C4FD` Start-transition path. The ROM’s natural reset and initialization still run first; its original image is left untouched. An input-free headless run showed READY at frame 400 and an active maze/game scene by frame 850, with demo flag `$0048=00`; this verifies the startup bypass but is not a claim of full-playthrough testing. See the [Pac-Man NES RAM map](https://datacrystal.tcrf.net/wiki/Pac-Man_(NES,_Famicom_Disk_System)/RAM_map).
 
-The exact supported Yoshi’s Cookie ROM exposes round `$040B`, stage `$040C`, and paired mode/transition bytes `$03D9/$03DA`. For every roulette level, the seeded planner independently samples a round/stage from all 100 combinations, using a soft probability bias toward later combinations as the run progresses rather than unlocking them linearly. Because the game resets these bytes during its natural boot path, the launcher holds the selected values from connection and confirms them by readback. After the title finishes initializing, paired RAM writes advance the mode/transition bytes (`$03D9/$03DA`) from the title state through the one-player setup and push-Start state (`$14`) into gameplay (`$02`), without touching controller input. It releases the selection holds after confirming play. Exact-ROM headless runs confirmed Round 08 / Stage 07 survives startup and appears in the active game. See the [Yoshi’s Cookie NES RAM map](https://datacrystal.tcrf.net/wiki/Yoshi%27s_Cookie_(NES)/RAM_map).
+The exact supported Yoshi’s Cookie ROM exposes round `$040B`, stage `$040C`, and paired mode/transition bytes `$03D9/$03DA`. For every roulette level, the seeded planner independently samples a round/stage from all 100 combinations, using a soft probability bias toward later combinations as the run progresses rather than unlocking them linearly. Because the game resets these bytes during its natural boot path, the launcher holds the selected values from connection and confirms them by readback. After the title finishes initializing, paired RAM writes advance the mode/transition bytes (`$03D9/$03DA`) from the title state through the one-player setup and push-Start state (`$14`) into gameplay (`$02`), without touching controller input. The SDL runner keeps its window visible but holds the last complete title frame during those transitions, then resumes presentation after the selected-stage start screen is confirmed and has had time to settle. It releases the selection holds after confirming play. Exact-ROM headless runs confirmed Round 08 / Stage 07 survives startup and appears in the active game. See the [Yoshi’s Cookie NES RAM map](https://datacrystal.tcrf.net/wiki/Yoshi%27s_Cookie_(NES)/RAM_map).
 
 Wario’s Woods supports randomized round starts on the exact catalogued US ROM. Holding `$6291` through the normal menu/startup path selects the corresponding zero-based round byte; sample rounds 1, 2, 5, 100, and 104 were confirmed in headless runs, including both boundaries. The launcher instead reads the original title/round-selection state at `$6292` and advances it with RAM writes (`$04`, `$07`, then `$17`) to enter Round Game; the selected value in `$6291` remains held throughout initialization. It releases that hold when the game reaches active state `$00`. No controller buttons or timed input route are used, so normal controller input remains available. The community [practice hack](https://github.com/SBDWolf/Warios-Woods-NES-Practice-Hack) was a research lead, not a dependency.
 
