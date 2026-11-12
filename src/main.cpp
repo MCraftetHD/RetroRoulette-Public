@@ -228,9 +228,15 @@ public:
         auto* meta = new QHBoxLayout;
         heartsLabel_ = new QLabel;
         heartsLabel_->setStyleSheet("color:#ff7886;font-size:17px;letter-spacing:3px;");
+        reopenButton_ = new QPushButton("↻ REOPEN GAME");
+        reopenButton_->setObjectName("reopen");
+        reopenButton_->setToolTip("Reopen the current game if its window was closed.");
+        reopenButton_->setFixedSize(112, 28);
+        reopenButton_->hide();
         statusLabel_ = new QLabel("Game ready");
         statusLabel_->setStyleSheet("color:#92969e;font-size:10px;");
         meta->addWidget(heartsLabel_);
+        meta->addWidget(reopenButton_);
         meta->addStretch();
         meta->addWidget(statusLabel_);
         root->addLayout(meta);
@@ -251,11 +257,14 @@ public:
         setStyleSheet(styleSheet() + QStringLiteral(
             "QPushButton{background:#23262d;border:1px solid #363b45;color:#deddd7;border-radius:5px;padding:11px 13px;font-size:10px;font-weight:700;letter-spacing:1px;}"
             "QPushButton:hover{border-color:#c5f36b;color:#c5f36b;}"
-            "QPushButton#primary{background:#c5f36b;color:#171a14;border:0;} QPushButton#primary:hover{background:#d7ff7c;color:#171a14;}"));
+            "QPushButton#primary{background:#c5f36b;color:#171a14;border:0;} QPushButton#primary:hover{background:#d7ff7c;color:#171a14;}"
+            "QPushButton#reopen{background:#282c34;border:1px solid #c5f36b;color:#c5f36b;border-radius:5px;padding:4px 8px;font-size:9px;font-weight:700;}"
+            "QPushButton#reopen:hover{background:#c5f36b;color:#171a14;}"));
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
+        connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
         startupConnectTimer_.setInterval(100);
         connect(&startupConnectTimer_, &QTimer::timeout, this, [this] {
             if (process_.state() == QProcess::NotRunning) {
@@ -279,6 +288,7 @@ public:
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
         });
         levelPollTimer_.setInterval(200);
+        levelPollTimer_.setTimerType(Qt::PreciseTimer);
         connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
             pollYoshiMode();
             pollWarioMode();
@@ -316,9 +326,9 @@ public:
                 yoshiTitleStableReads_ = 0;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; waiting for title initialization")
                     .arg(round).arg(gameStage));
-                // Poll the short RAM-driven menu transitions at 20 Hz so
-                // intermediate screens are visible for less time.
-                levelPollTimer_.setInterval(50);
+                // Poll at about one NES frame per tick so each paired RAM
+                // transition spends as little time as possible on screen.
+                levelPollTimer_.setInterval(17);
                 yoshiStartupDelayTimer_.start(2000);
                 levelPollTimer_.start();
                 pollYoshiMode();
@@ -330,9 +340,9 @@ public:
                 warioStartPhase_ = 0;
                 statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
                     .arg(level));
-                // Keep the RAM-driven scene transitions responsive without
-                // forcing a sequence of long-lived menu frames.
-                levelPollTimer_.setInterval(50);
+                // Poll RAM-driven scene transitions at roughly the game's
+                // frame rate to avoid lingering on intermediate menus.
+                levelPollTimer_.setInterval(17);
                 levelPollTimer_.start();
                 pollWarioMode();
             } else if (game.title == "Wario’s Woods") {
@@ -343,6 +353,8 @@ public:
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
         connect(&process_, &QProcess::started, this, [this] {
+            reopenButton_->hide();
+            reopenButton_->setEnabled(true);
             if (debugConnectionEnabled_) {
                 startupConnectAttempts_ = 0;
                 statusLabel_->setText("Game running · connecting state helper");
@@ -353,8 +365,11 @@ public:
             }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-            if (process_.error() == QProcess::FailedToStart)
+            if (process_.error() == QProcess::FailedToStart) {
                 statusLabel_->setText("Could not start this native build. Check its path and permissions.");
+                reopenButton_->setEnabled(true);
+                reopenButton_->show();
+            }
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int, QProcess::ExitStatus) {
@@ -372,7 +387,11 @@ public:
                     warioHoldActive_ = false;
                     warioStartPhase_ = 0;
                     startupSocket_.abort();
-                    if (!expectedExit_) statusLabel_->setText("Game closed · clear the level or retry this round.");
+                    if (!expectedExit_) {
+                        statusLabel_->setText("Game closed · reopen this level or clear it to continue.");
+                        reopenButton_->setEnabled(true);
+                        reopenButton_->show();
+                    }
                 });
         updateDisplay();
     }
@@ -479,30 +498,27 @@ private:
                 yoshiTitleStableReads_ >= 2 && mode == "01") {
                 // Wait for the ROM's natural boot/title initialization before
                 // advancing its native menu state; never synthesize pad input.
-                sendCheat("POKE 03D9 12");
-                sendCheat("POKE 03DA 12");
+                // Write the adjacent mode/transition bytes in one frame so
+                // the game never renders a mixed pair during the transition.
+                sendCheat("POKE 03D9-03DA 12");
                 yoshiStartPhase_ = 1;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 selected; opening game menu from RAM")
                     .arg(round).arg(gameStage));
             } else if (yoshiStartPhase_ == 1 && mode == "12") {
-                sendCheat("POKE 03D9 13");
-                sendCheat("POKE 03DA 13");
+                sendCheat("POKE 03D9-03DA 13");
                 yoshiStartPhase_ = 2;
             } else if (yoshiStartPhase_ == 2 && mode == "13") {
-                sendCheat("POKE 03D9 14");
-                sendCheat("POKE 03DA 14");
+                sendCheat("POKE 03D9-03DA 14");
                 yoshiStartPhase_ = 3;
             } else if (yoshiStartPhase_ == 3 && mode == "14") {
-                sendCheat("POKE 03D9 02");
-                sendCheat("POKE 03DA 02");
+                sendCheat("POKE 03D9-03DA 02");
                 yoshiStartPhase_ = 4;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
                     .arg(round).arg(gameStage));
             } else if (yoshiStartPhase_ == 4 && (mode == "05" || mode == "02")) {
                 // The game has entered loading/play; release the holds so
                 // later stage progression remains under its own control.
-                sendCheat("UNHOLD 040B");
-                sendCheat("UNHOLD 040C");
+                sendCheat("UNHOLD 040B-040C");
                 yoshiHoldsActive_ = false;
                 yoshiStartupReady_ = false;
                 yoshiTitleStableReads_ = 0;
@@ -585,6 +601,8 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
+        reopenButton_->hide();
+        reopenButton_->setEnabled(false);
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
@@ -618,6 +636,7 @@ private:
         stopGame();
         ++stage_;
         if (stage_ >= stages_.size()) {
+            reopenButton_->hide();
             titleLabel_->setText("RUN COMPLETE ✳");
             subtitleLabel_->setText(QString("All %1 levels cleared. Seed %2") .arg(goal_).arg(seed_));
             statusLabel_->setText("A perfect run.");
@@ -635,6 +654,7 @@ private:
         stopGame();
         --lives_;
         if (lives_ <= 0) {
+            reopenButton_->hide();
             titleLabel_->setText("OUT OF HEARTS");
             subtitleLabel_->setText(QString("You reached level %1 of %2. Seed %3")
                 .arg(stage_ + 1).arg(goal_).arg(seed_));
@@ -689,6 +709,7 @@ private:
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;
     QLabel* heartsLabel_ = nullptr;
+    QPushButton* reopenButton_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
