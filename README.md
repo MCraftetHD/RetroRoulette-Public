@@ -6,6 +6,10 @@ Import a legally obtained NES ROM, choose **Build Native**, and Retro Roulette i
 
 NESRecomp is beta static-recompilation software. Catalog membership means the dump is recognized and offered to the build pipeline; it does not promise a complete, bug-free playthrough.
 
+The launcher uses the operating system's general UI sans-serif font with its native fallback, so it remains readable across Linux and Windows without requiring a separately installed font. Its interface uses a flat, solid-color palette with no decorative shadows.
+
+**Classic Hearts** remains the default run mode: complete the configured course and manage shared hearts. The optional **Softcore Medals** mode instead keeps one randomly selected game active and awards persistent per-game Bronze, Silver, and Gold medals for surviving one-third, two-thirds, and all of the chosen 1–180 minute target. Its timer advances only while the native game is running and unpaused; the configured hearts remain as retries. Best medals are shown in the library.
+
 ## Clone and build the launcher
 
 The NESRecomp source is a submodule. Clone recursively:
