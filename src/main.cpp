@@ -59,6 +59,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -66,6 +67,9 @@
 #include <vector>
 
 namespace {
+bool verboseLoggingEnabled() {
+    return qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1");
+}
 QString appDataRoot() {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(path);
@@ -532,7 +536,27 @@ public:
             }
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
+        connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
+            const QByteArray output = process_.readAllStandardOutput();
+            if (verboseLoggingEnabled() && !output.isEmpty()) {
+                std::fwrite(output.constData(), 1, static_cast<std::size_t>(output.size()), stdout);
+                std::fflush(stdout);
+            }
+        });
+        connect(&process_, &QProcess::readyReadStandardError, this, [this] {
+            const QByteArray output = process_.readAllStandardError();
+            if (verboseLoggingEnabled() && !output.isEmpty()) {
+                std::fwrite(output.constData(), 1, static_cast<std::size_t>(output.size()), stderr);
+                std::fflush(stderr);
+            }
+        });
         connect(&process_, &QProcess::started, this, [this] {
+            if (verboseLoggingEnabled()) {
+                const QString command = process_.program() + QLatin1Char(' ') + process_.arguments().join(QLatin1Char(' '));
+                const QByteArray message = QStringLiteral("[Retro Roulette] Started native game: %1\n").arg(command).toLocal8Bit();
+                std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
+                std::fflush(stderr);
+            }
             runnerConnected_ = false;
             if (!paused_) setRunClockActive(true);
             reopenButton_->hide();
@@ -551,6 +575,11 @@ public:
             }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+            if (verboseLoggingEnabled()) {
+                const QByteArray message = QStringLiteral("[Retro Roulette] Native game process error: %1\n").arg(process_.errorString()).toLocal8Bit();
+                std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
+                std::fflush(stderr);
+            }
             if (process_.error() == QProcess::FailedToStart) {
                 statusLabel_->setText("Could not start this native build. Check its path and permissions.");
                 reopenButton_->setEnabled(true);
@@ -558,7 +587,15 @@ public:
             }
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-                [this](int, QProcess::ExitStatus) {
+                [this](int exitCode, QProcess::ExitStatus exitStatus) {
+                    if (verboseLoggingEnabled()) {
+                        const QString result = exitStatus == QProcess::NormalExit
+                            ? QStringLiteral("normal exit, code %1").arg(exitCode)
+                            : QStringLiteral("crashed, exit code %1").arg(exitCode);
+                        const QByteArray message = QStringLiteral("[Retro Roulette] Native game finished: %1\n").arg(result).toLocal8Bit();
+                        std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
+                        std::fflush(stderr);
+                    }
                     startupConnectTimer_.stop();
                     runnerConnected_ = false;
                     setRunClockActive(false);
@@ -1433,7 +1470,7 @@ private:
         auto* libraryLayout = new QVBoxLayout(libraryPage);
         auto* nativeBuildCheck = new QCheckBox("Enable native game builds");
         nativeBuildCheck->setChecked(nativeBuildEnabled_);
-        auto* nativeBuildHelp = new QLabel("Off by default. The per-game menu still offers decompilation-only output; enable this to also compile native game executables.");
+        auto* nativeBuildHelp = new QLabel("Off by default. Per-game Build Native buttons stay visible but disabled; decompilation-only output remains available from each game's more-actions menu.");
         nativeBuildHelp->setWordWrap(true);
         nativeBuildHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         auto* weightsCheck = new QCheckBox("Enable per-game roulette weights");
@@ -1613,6 +1650,12 @@ private:
         auto* libraryHint = new QLabel("Add supported NES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
         libraryText->addWidget(libraryTitle); libraryText->addWidget(libraryHint);
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
+        buildAllNativeButton_ = new QPushButton("BUILD ALL NATIVE");
+        buildAllNativeButton_->setObjectName("secondary");
+        buildAllNativeButton_->setMinimumHeight(40);
+        buildAllNativeButton_->setToolTip("Rebuild every game in the library sequentially.");
+        connect(buildAllNativeButton_, &QPushButton::clicked, this, [this] { startBuildAllNative(); });
+        libraryHead->addWidget(buildAllNativeButton_);
         filterButton_ = new QToolButton;
         filterButton_->setObjectName("secondary");
         filterButton_->setText("FILTERS  ▾");
@@ -1890,6 +1933,8 @@ private:
         applyFilters();
     }
     void refreshTable() {
+        if (buildAllNativeButton_)
+            buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty() && !buildAllRunning_);
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
         std::vector<std::size_t> order(games_.size());
@@ -1973,23 +2018,33 @@ private:
             table_->setCellWidget(row, 4, weightControl);
             const bool built = game.buildFlavor == ss(buildFlavorFor(game)) &&
                 !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
-            auto* build = new QToolButton;
-            build->setPopupMode(QToolButton::InstantPopup);
-            build->setText(nativeBuildEnabled_ ? "BUILD OPTIONS  ▾" : "DECOMPILE  ▾");
-            build->setToolButtonStyle(Qt::ToolButtonTextOnly);
-            build->setMinimumHeight(40);
-            build->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;padding:8px;font-size:11px;font-weight:800;} QToolButton:hover{background:#405c73;}");
-            auto* buildMenu = new QMenu(build);
+            auto* buildActions = new QWidget;
+            auto* buildLayout = new QHBoxLayout(buildActions);
+            buildLayout->setContentsMargins(0, 0, 0, 0);
+            buildLayout->setSpacing(4);
+            auto* native = new QPushButton(built ? "REBUILD NATIVE" : "BUILD NATIVE");
+            native->setMinimumHeight(38);
+            native->setMinimumWidth(112);
+            native->setEnabled(nativeBuildEnabled_);
+            native->setToolTip(nativeBuildEnabled_
+                ? "Generate C with NESRecomp and compile a native SDL game executable."
+                : "Enable native game builds in General Settings to compile this game.");
+            native->setStyleSheet("QPushButton{background:#344960;border:0;color:#c5f36b;padding:7px 8px;font-size:10px;font-weight:800;} QPushButton:hover:enabled{background:#405c73;} QPushButton:disabled{color:#7d8997;background:#293747;}");
+            connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
+            auto* more = new QToolButton;
+            more->setText("⋯");
+            more->setToolTip("More build actions");
+            more->setMinimumSize(32, 38);
+            more->setPopupMode(QToolButton::InstantPopup);
+            more->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;font-size:16px;font-weight:800;} QToolButton:hover{background:#405c73;}");
+            auto* buildMenu = new QMenu(more);
             auto* decompile = buildMenu->addAction("DECOMPILE ONLY");
             decompile->setToolTip("Generate the game-specific C source with NESRecomp, without compiling an executable.");
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
-            if (nativeBuildEnabled_) {
-                auto* native = buildMenu->addAction(built ? "REBUILD NATIVE" : "BUILD NATIVE");
-                native->setToolTip("Generate C with NESRecomp and compile a native SDL game executable.");
-                connect(native, &QAction::triggered, this, [this, id = game.id] { buildNative(id, false); });
-            }
-            build->setMenu(buildMenu);
-            table_->setCellWidget(row, 5, build);
+            more->setMenu(buildMenu);
+            buildLayout->addWidget(native);
+            buildLayout->addWidget(more);
+            table_->setCellWidget(row, 5, buildActions);
             const int medalTier = bestSoftcoreMedal(qs(game.id));
             auto* medal = new QTableWidgetItem(medalTierName(medalTier));
             medal->setTextAlignment(Qt::AlignCenter);
@@ -2260,6 +2315,39 @@ private:
                                "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource});
         dialog->exec();
     }
+    void startBuildAllNative() {
+        if (!nativeBuildEnabled_) {
+            QMessageBox::information(this, "Native builds disabled",
+                "Enable native game builds in General Settings before starting a build.");
+            return;
+        }
+        if (buildAllRunning_ || games_.empty()) return;
+        const auto answer = QMessageBox::question(this, "Build all native games",
+            QString("Rebuild all %1 games in the library, one after another? Each build can take several minutes.").arg(games_.size()),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) return;
+        buildAllIds_.clear();
+        buildAllIds_.reserve(games_.size());
+        for (const auto& game : games_) buildAllIds_.push_back(game.id);
+        buildAllIndex_ = 0;
+        buildAllRunning_ = true;
+        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(false);
+        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+    }
+    void buildNextNativeInQueue() {
+        if (!buildAllRunning_) return;
+        if (buildAllIndex_ >= buildAllIds_.size()) {
+            buildAllRunning_ = false;
+            buildAllIds_.clear();
+            if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty());
+            QMessageBox::information(this, "Build all complete",
+                "Finished attempting native builds for every game in the library.");
+            return;
+        }
+        const auto id = buildAllIds_[buildAllIndex_++];
+        if (findGame(id)) buildNative(id, false);
+        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+    }
     void removeGame(const std::string& id) {
         const auto result = QMessageBox::question(this, "Remove game", "Remove this game from the launcher library? The imported ROM file will remain in app data.");
         if (result != QMessageBox::Yes) return;
@@ -2514,6 +2602,10 @@ private:
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;
     QToolButton* filterButton_ = nullptr;
+    QPushButton* buildAllNativeButton_ = nullptr;
+    std::vector<std::string> buildAllIds_;
+    std::size_t buildAllIndex_ = 0;
+    bool buildAllRunning_ = false;
     std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;

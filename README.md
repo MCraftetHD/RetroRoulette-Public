@@ -97,10 +97,20 @@ The launcher executable is under `build-all/windows-native/` (with a `Release/` 
 
 1. Obtain a ROM you are legally allowed to use and choose **Add ROMs**. The launcher checks file size plus the full SHA-1 against the built-in catalog. Unknown, modified, and unlisted revisions are rejected before being copied.
 2. A verified match is assigned its catalog title and fixed 1–5-star normal-difficulty indicator. The player cannot edit this rating or the matched title.
-3. Use **Decompile Only** to generate and open the game-specific C output, or enable native builds in General Settings and choose **Build Native** from the game's menu. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for Pac-Man’s startup bypass), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
+3. Use **Decompile Only** to generate and open the game-specific C output, or enable native builds in General Settings and choose **Build Native** beside the game. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for Pac-Man’s startup bypass), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
 4. After a successful build, select the game and spin up a roulette run. The game runs as a native process; the always-on-top Retro Roulette panel tracks the round and global hearts.
 
 The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 development files. If SDL2 is missing, NESRecomp can fall back to a headless build; Retro Roulette detects that and asks you to install SDL2 rather than treating it as a playable game. Unsupported mapper/board, malformed images, and other code-generation/build errors are shown in the build log.
+
+### Verbose launch diagnostics (Linux)
+
+To run the launcher from a terminal and capture native-game stdout/stderr as well as launcher output, use:
+
+```bash
+scripts/run-verbose.sh [path/to/retro-roulette]
+```
+
+The path is optional when `retro-roulette` is on `PATH` or the launcher is in the checkout's `build/` directory. The script prints output to the terminal and saves a copy to `~/retro-roulette-verbose.log` (override the destination with `RR_VERBOSE_LOG=/path/to/log`). Reproduce the issue, close the launcher, then share that log. This verbose mode is opt-in and does not change normal launches.
 
 ## Supported ROM catalog and reference ratings
 
