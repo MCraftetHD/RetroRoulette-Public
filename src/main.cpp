@@ -11,6 +11,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -1428,6 +1429,26 @@ private:
         displayLayout->addStretch();
         tabs->addTab(displayPage, "Display");
 
+        auto* libraryPage = new QWidget;
+        auto* libraryLayout = new QVBoxLayout(libraryPage);
+        auto* nativeBuildCheck = new QCheckBox("Enable native game builds");
+        nativeBuildCheck->setChecked(nativeBuildEnabled_);
+        auto* nativeBuildHelp = new QLabel("Off by default. The per-game menu still offers decompilation-only output; enable this to also compile native game executables.");
+        nativeBuildHelp->setWordWrap(true);
+        nativeBuildHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* weightsCheck = new QCheckBox("Enable per-game roulette weights");
+        weightsCheck->setChecked(weightsEnabled_);
+        auto* weightsHelp = new QLabel("Off by default. Games use equal odds until weights are enabled; when on, 100% is baseline and 0% excludes a game.");
+        weightsHelp->setWordWrap(true);
+        weightsHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        libraryLayout->addWidget(nativeBuildCheck);
+        libraryLayout->addWidget(nativeBuildHelp);
+        libraryLayout->addSpacing(12);
+        libraryLayout->addWidget(weightsCheck);
+        libraryLayout->addWidget(weightsHelp);
+        libraryLayout->addStretch();
+        tabs->addTab(libraryPage, "Library tools");
+
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         root->addWidget(buttons);
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -1441,6 +1462,8 @@ private:
         cueVolumePercent_ = volumeSlider->value();
         windowSizePreset_ = windowSize->currentData().toInt();
         runPanelOnTop_ = alwaysOnTop->isChecked();
+        nativeBuildEnabled_ = nativeBuildCheck->isChecked();
+        weightsEnabled_ = weightsCheck->isChecked();
         QSettings settings;
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
@@ -1448,6 +1471,8 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/weightsEnabled", weightsEnabled_);
         settings.sync();
         if (softcoreStatusLabel_) {
             softcoreStatusLabel_->setVisible(softcoreEnabled_);
@@ -1461,6 +1486,7 @@ private:
             resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
         }
         if (table_) {
+            table_->setColumnHidden(4, !weightsEnabled_);
             table_->setColumnHidden(6, !softcoreEnabled_);
             refreshTable();
         }
@@ -1478,6 +1504,8 @@ private:
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
+        nativeBuildEnabled_ = settings.value("library/nativeBuildEnabled", false).toBool();
+        weightsEnabled_ = settings.value("library/weightsEnabled", false).toBool();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
             const auto map = entry.toMap();
@@ -1529,6 +1557,8 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/weightsEnabled", weightsEnabled_);
         settings.sync();
     }
     void buildUi() {
@@ -1539,13 +1569,29 @@ private:
         outer->setSpacing(11);
 
         auto* top = new QHBoxLayout;
+        top->setSpacing(16);
         auto* brand = new QLabel("<span style='color:#171a14;background:#c5f36b;padding:7px 8px;border-radius:0'>RR</span> &nbsp; RETRO<span style='color:#c5f36b'>ROULETTE</span>");
         brand->setTextFormat(Qt::RichText);
         brand->setStyleSheet("font-size:12px;font-weight:800;letter-spacing:2px;");
+        brand->setMinimumWidth(175);
         top->addWidget(brand);
-        top->addStretch();
+
+        auto* copy = new QVBoxLayout;
+        copy->setSpacing(1);
+        auto* eyebrow = new QLabel("A CLASSIC-GAME GAUNTLET  /  PICK YOUR NEXT CHALLENGE");
+        eyebrow->setStyleSheet("color:#c5f36b;font:9px sans-serif;letter-spacing:1.5px;");
+        auto* headline = new QLabel("YOUR GAMES. YOUR GAUNTLET.");
+        headline->setStyleSheet("font-size:24px;font-weight:800;letter-spacing:-.5px;color:#f4f1e9;");
+        auto* intro = new QLabel("Add supported NES cartridges, explore decompilation or native builds, then choose a shared-heart course or timed survival challenge.");
+        intro->setWordWrap(true);
+        intro->setMaximumWidth(720);
+        intro->setStyleSheet("color:#a0a3aa;font-size:10px;");
+        copy->addWidget(eyebrow); copy->addWidget(headline); copy->addWidget(intro);
+        top->addLayout(copy, 1);
+
         auto* versionTag = new QLabel("NATIVE DESKTOP  ·  " + QStringLiteral(RR_VERSION));
         versionTag->setStyleSheet("color:#9b9fa6;font:10px sans-serif;letter-spacing:.4px;");
+        versionTag->setMinimumWidth(138);
         top->addWidget(versionTag);
         auto* settingsButton = new QToolButton;
         settingsButton->setObjectName("settingsGear");
@@ -1553,24 +1599,9 @@ private:
         settingsButton->setToolTip("General settings");
         settingsButton->setAccessibleName("General settings");
         settingsButton->setFixedSize(44, 44);
-        top->addSpacing(12);
         top->addWidget(settingsButton);
         connect(settingsButton, &QToolButton::clicked, this, [this] { openGeneralSettings(); });
         outer->addLayout(top);
-
-        auto* hero = new QHBoxLayout;
-        auto* copy = new QVBoxLayout;
-        auto* eyebrow = new QLabel("A CLASSIC-GAME GAUNTLET  /  PICK YOUR NEXT CHALLENGE");
-        eyebrow->setStyleSheet("color:#c5f36b;font:10px sans-serif;letter-spacing:2px;");
-        auto* headline = new QLabel("YOUR GAMES. YOUR GAUNTLET.");
-        headline->setStyleSheet("font-size:34px;font-weight:800;letter-spacing:-1px;color:#f4f1e9;");
-        auto* intro = new QLabel("Add supported NES cartridges, build native versions, then choose a shared-heart course or timed survival challenge.");
-        intro->setWordWrap(true);
-        intro->setMaximumWidth(740);
-        intro->setStyleSheet("color:#a0a3aa;font-size:12px;line-height:1.4;");
-        copy->addWidget(eyebrow); copy->addWidget(headline); copy->addWidget(intro);
-        hero->addLayout(copy, 1);
-        outer->addLayout(hero);
 
         auto* columns = new QHBoxLayout;
         columns->setSpacing(12);
@@ -1702,7 +1733,8 @@ private:
         left->addWidget(sortPanel);
 
         table_ = new QTableWidget(0, 8);
-        table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "NATIVE BUILD", "SOFTCORE MEDAL", ""});
+        table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", ""});
+        table_->setColumnHidden(4, !weightsEnabled_);
         table_->setColumnHidden(6, !softcoreEnabled_);
         table_->setSortingEnabled(false);
         table_->verticalHeader()->setVisible(false);
@@ -1732,14 +1764,26 @@ private:
         softcoreStatusLabel_->setVisible(softcoreEnabled_);
         right->addWidget(setupTitle);
         right->addWidget(softcoreStatusLabel_);
-        courseGoalLabel_ = new QLabel("LEVELS TO CLEAR"); courseGoalLabel_->setStyleSheet("color:#b9bbc0;font:10px sans-serif;letter-spacing:.5px;");
+        auto* runLimits = new QGridLayout;
+        runLimits->setHorizontalSpacing(10);
+        runLimits->setVerticalSpacing(4);
+        courseGoalLabel_ = new QLabel("LEVELS TO CLEAR"); courseGoalLabel_->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
         goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setSuffix(" levels");
-        styleInput(goalSpin_); right->addWidget(courseGoalLabel_); right->addWidget(goalSpin_);
+        goalSpin_->setToolTip("Number of levels in a Classic Hearts course.");
+        styleInput(goalSpin_);
+        auto* livesLabel = new QLabel("STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
+        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
+        livesSpin_->setToolTip("Shared hearts for the run.");
+        styleInput(livesSpin_);
+        runLimits->addWidget(courseGoalLabel_, 0, 0);
+        runLimits->addWidget(livesLabel, 0, 1);
+        runLimits->addWidget(goalSpin_, 1, 0);
+        runLimits->addWidget(livesSpin_, 1, 1);
+        runLimits->setColumnStretch(0, 1);
+        runLimits->setColumnStretch(1, 1);
+        right->addLayout(runLimits);
         courseGoalLabel_->setVisible(!softcoreEnabled_);
         goalSpin_->setVisible(!softcoreEnabled_);
-        auto* livesLabel = new QLabel("SHARED STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:10px sans-serif;letter-spacing:.5px;");
-        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
-        styleInput(livesSpin_); right->addWidget(livesLabel); right->addWidget(livesSpin_);
         auto* seedLabel = new QLabel("RUN SEED"); seedLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
         auto* seedRow = new QHBoxLayout;
         seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
@@ -1760,7 +1804,7 @@ private:
         soundboard->setObjectName("secondary");
         soundboard->setToolTip("Add, preview, or remove your own level-clear and lost-life sounds.");
         right->addWidget(soundboard);
-        auto* note = new QLabel("Select a cartridge and build its native version here. Your ROM and game build stay on this device.");
+        auto* note = new QLabel("Use a cartridge's menu to generate C source or enable native builds in General Settings. ROMs and build outputs stay on this device.");
         note->setWordWrap(true); note->setStyleSheet("background:#233c3a;border:1px solid #315650;border-radius:0;color:#b9bea9;padding:9px;font-size:10px;line-height:1.35;");
         right->addWidget(note);
         auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(48); start->setCursor(Qt::PointingHandCursor);
@@ -1773,7 +1817,7 @@ private:
         resumeButton_->setToolTip("Restore the latest automatically saved Classic Hearts level and run settings.");
         right->addWidget(resumeButton_);
         right->addStretch();
-        auto* tip = new QLabel("WEIGHTS SET ODDS  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#aeb9c8;font:9px sans-serif;letter-spacing:.3px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
+        auto* tip = new QLabel("EQUAL ODDS DEFAULT  ·  WEIGHTS OPTIONAL  ·  STARS ARE FOR REFERENCE"); tip->setWordWrap(true); tip->setStyleSheet("color:#aeb9c8;font:9px sans-serif;letter-spacing:.3px;"); tip->setAlignment(Qt::AlignCenter); right->addWidget(tip);
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
 
@@ -1899,32 +1943,52 @@ private:
             difficulty->setAlignment(Qt::AlignCenter);
             difficulty->setToolTip("Catalog reference rating; it does not change roulette odds.");
             difficulty->setStyleSheet("color:#e5c15b;font-size:13px;letter-spacing:1px;");
-            auto* weight = new QSpinBox;
-            weight->setRange(0, 500);
-            weight->setValue(std::clamp(game.selectionWeight, 0, 500));
-            weight->setSuffix("%");
-            weight->setAlignment(Qt::AlignCenter);
-            weight->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
-            styleInput(weight);
-            connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
-                if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
-                saveLibrary();
-                applyFilters();
-            });
+            QWidget* weightControl = nullptr;
+            if (weightsEnabled_) {
+                auto* weight = new QSpinBox;
+                weight->setRange(0, 500);
+                weight->setValue(std::clamp(game.selectionWeight, 0, 500));
+                weight->setSuffix("%");
+                weight->setAlignment(Qt::AlignCenter);
+                weight->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
+                styleInput(weight);
+                connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
+                    if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
+                    saveLibrary();
+                    applyFilters();
+                });
+                weightControl = weight;
+            } else {
+                auto* equalOdds = new QLabel("100%");
+                equalOdds->setAlignment(Qt::AlignCenter);
+                equalOdds->setToolTip("Equal odds are in effect. Enable per-game weights in General Settings to customize odds.");
+                equalOdds->setStyleSheet("color:#aeb9c8;font-size:11px;");
+                weightControl = equalOdds;
+            }
             auto* console = new QTableWidgetItem(qs(game.console));
             console->setData(Qt::UserRole, qs(game.id));
             console->setForeground(QColor("#a3a9b1"));
             table_->setItem(row, 2, console);
             table_->setCellWidget(row, 3, difficulty);
-            table_->setCellWidget(row, 4, weight);
+            table_->setCellWidget(row, 4, weightControl);
             const bool built = game.buildFlavor == ss(buildFlavorFor(game)) &&
                 !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
-            auto* build = new QPushButton(built ? "REBUILD" : "BUILD NATIVE");
-            build->setToolTip("Use the bundled NESRecomp source and this ROM to compile a native game build.");
-            build->setStyleSheet(built
-                ? "QPushButton{background:#274b42;border:1px solid #3a6658;border-radius:0;color:#c5f36b;padding:7px;}"
-                : "QPushButton{background:#c5f36b;border:0;border-radius:0;color:#171a14;padding:7px;font-weight:800;}");
-            connect(build, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id); });
+            auto* build = new QToolButton;
+            build->setPopupMode(QToolButton::InstantPopup);
+            build->setText(nativeBuildEnabled_ ? "BUILD OPTIONS  ▾" : "DECOMPILE  ▾");
+            build->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            build->setMinimumHeight(40);
+            build->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;padding:8px;font-size:11px;font-weight:800;} QToolButton:hover{background:#405c73;}");
+            auto* buildMenu = new QMenu(build);
+            auto* decompile = buildMenu->addAction("DECOMPILE ONLY");
+            decompile->setToolTip("Generate the game-specific C source with NESRecomp, without compiling an executable.");
+            connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
+            if (nativeBuildEnabled_) {
+                auto* native = buildMenu->addAction(built ? "REBUILD NATIVE" : "BUILD NATIVE");
+                native->setToolTip("Generate C with NESRecomp and compile a native SDL game executable.");
+                connect(native, &QAction::triggered, this, [this, id = game.id] { buildNative(id, false); });
+            }
+            build->setMenu(buildMenu);
             table_->setCellWidget(row, 5, build);
             const int medalTier = bestSoftcoreMedal(qs(game.id));
             auto* medal = new QTableWidgetItem(medalTierName(medalTier));
@@ -2049,7 +2113,7 @@ private:
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
-    void buildNative(const std::string& id) {
+    void buildNative(const std::string& id, bool decompileOnly = false) {
         auto* game = findGame(id);
         if (!game) return;
         const auto romHashes = hashRomFile(qs(game->romPath));
@@ -2093,12 +2157,14 @@ private:
         }
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle("NESRecomp · Native build");
+        dialog->setWindowTitle(decompileOnly ? "NESRecomp · Decompile" : "NESRecomp · Native build");
         dialog->resize(700, 450);
         auto* layout = new QVBoxLayout(dialog);
-        auto* heading = new QLabel("Compiling " + qs(game->title) + " from your ROM");
+        auto* heading = new QLabel((decompileOnly ? "Generating C source for " : "Compiling ") + qs(game->title) + " from your ROM");
         heading->setStyleSheet("font-weight:700;font-size:14px;");
-        auto* explanation = new QLabel("NESRecomp is generating C, then compiling a native SDL game runner. First builds can take several minutes.");
+        auto* explanation = new QLabel(decompileOnly
+            ? "NESRecomp will translate the verified ROM to game-specific C source without compiling a native executable."
+            : "NESRecomp is generating C, then compiling a native SDL game runner. First builds can take several minutes.");
         explanation->setWordWrap(true);
         explanation->setStyleSheet("color:#a6aab0;font-size:10px;");
         auto* outputView = new QPlainTextEdit;
@@ -2118,13 +2184,34 @@ private:
             }
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, buildPhase, buildDir, buildFlavor, cmake, gameId = id](int code, QProcess::ExitStatus status) {
+            [this, process, outputView, close, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
                 const bool ok = status == QProcess::NormalExit && code == 0;
                 if (!*buildPhase) {
                     if (!ok) {
                         outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
+                        close->setEnabled(true);
+                        return;
+                    }
+                    if (decompileOnly) {
+                        const QString projectOutput = buildDir + "/cycle-nes_game";
+                        QString sourceDir;
+                        const QDir output(projectOutput);
+                        for (const auto& key : output.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                            const QString generated = output.filePath(key + "/generated");
+                            if (!QDir(generated).entryList({"*.c"}, QDir::Files).isEmpty()) {
+                                sourceDir = generated;
+                                break;
+                            }
+                        }
+                        if (sourceDir.isEmpty()) {
+                            outputView->appendPlainText("\nConfiguration succeeded, but no generated C source folder was found under " + projectOutput);
+                        } else {
+                            const QString absoluteSourceDir = QFileInfo(sourceDir).absoluteFilePath();
+                            outputView->appendPlainText("\nDecompilation complete. Generated C source: " + absoluteSourceDir);
+                            QDesktopServices::openUrl(QUrl::fromLocalFile(absoluteSourceDir));
+                        }
                         close->setEnabled(true);
                         return;
                     }
@@ -2203,7 +2290,8 @@ private:
         bool hasPositiveWeight = false;
         for (const auto index : selected) {
             const auto& game = games_.at(index);
-            if (game.selectionWeight <= 0) continue;
+            const int weight = weightsEnabled_ ? game.selectionWeight : 100;
+            if (weight <= 0) continue;
             hasPositiveWeight = true;
             const auto hashes = hashRomFile(qs(game.romPath));
             const auto* catalog = hashes ? rr::findSupportedRom(hashes->bytes, ss(hashes->sha1)) : nullptr;
@@ -2212,7 +2300,7 @@ private:
                     "The selected " + qs(game.title) + " ROM is missing or no longer matches the supported catalog.");
                 return;
             }
-            package.games.push_back({catalog->fileSize, catalog->sha1, game.selectionWeight});
+            package.games.push_back({catalog->fileSize, catalog->sha1, weight});
         }
         if (!hasPositiveWeight) {
             QMessageBox::information(this, "Set a game weight", "At least one selected game needs a positive weight to appear in the blind run.");
@@ -2374,7 +2462,7 @@ private:
         const bool hasPositiveWeight = std::any_of(selected.begin(), selected.end(), [&](std::size_t index) {
             return games_[index].selectionWeight > 0;
         });
-        if (!hasPositiveWeight) {
+        if (weightsEnabled_ && !hasPositiveWeight) {
             QMessageBox::information(this, "Set a game weight", "At least one selected game must have a weight above 0%."); return;
         }
         QStringList missing;
@@ -2390,11 +2478,14 @@ private:
         }
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
+        std::vector<rr::Game> runGames = games_;
+        if (!weightsEnabled_)
+            for (auto& game : runGames) game.selectionWeight = 100;
         rr::RunSettings runSettings;
         runSettings.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
         runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
         const int courseGoal = softcoreEnabled_ ? 1 : goalSpin_->value();
-        auto* run = new RunWindow(games_, selected, courseGoal, livesSpin_->value(),
+        auto* run = new RunWindow(runGames, selected, courseGoal, livesSpin_->value(),
             seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
         run->setAttribute(Qt::WA_DeleteOnClose);
@@ -2436,6 +2527,8 @@ private:
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
+    bool nativeBuildEnabled_ = false;
+    bool weightsEnabled_ = false;
 };
 } // namespace
 
