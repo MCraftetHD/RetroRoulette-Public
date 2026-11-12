@@ -11,6 +11,10 @@ struct SupportedRom {
     std::uint64_t fileSize;
     std::string sha1;
     int difficulty;
+    std::string publisher;
+    std::string series;
+    int releaseYear;
+    std::vector<std::string> genres;
 };
 
 const std::vector<SupportedRom>& supportedRoms();

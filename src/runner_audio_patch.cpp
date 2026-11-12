@@ -94,3 +94,43 @@ std::optional<std::string> patchRunnerVisualHold(std::string_view source) {
     return patched;
 }
 } // namespace rr
+
+std::optional<std::string> rr::patchRunnerFullPause(std::string_view source) {
+    constexpr std::string_view handlerAnchor = "static void tcp_window_size(int id, const char *line)\n{";
+    constexpr std::string_view registrationAnchor =
+        "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);";
+    constexpr std::string_view frameAnchor = "if (online || (!open && !inactive)) {";
+    constexpr std::string_view audioAnchor =
+        "if (replay || !dev || open || inactive || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)";
+    const auto handlerPos = source.find(handlerAnchor);
+    const auto registrationPos = source.find(registrationAnchor);
+    const auto framePos = source.find(frameAnchor);
+    const auto audioPos = source.find(audioAnchor);
+    if (handlerPos == std::string_view::npos || registrationPos == std::string_view::npos ||
+        framePos == std::string_view::npos || audioPos == std::string_view::npos ||
+        source.find(handlerAnchor, handlerPos + handlerAnchor.size()) != std::string_view::npos ||
+        source.find(registrationAnchor, registrationPos + registrationAnchor.size()) != std::string_view::npos ||
+        source.find(frameAnchor, framePos + frameAnchor.size()) != std::string_view::npos ||
+        source.find(audioAnchor, audioPos + audioAnchor.size()) != std::string_view::npos) return std::nullopt;
+    std::string patched(source);
+    const std::string handler =
+        "static bool s_rr_full_paused;\n\n"
+        "static void tcp_full_pause(int id, const char *line)\n"
+        "{\n"
+        "    bool paused = false;\n"
+        "    if (!cyc_tcp_bool(line, \"paused\", &paused)) { cyc_tcp_err(id, \"full_pause: paused true|false\"); return; }\n"
+        "    s_rr_full_paused = paused;\n"
+        "    if (s_audio_dev) { SDL_ClearQueuedAudio(s_audio_dev); SDL_PauseAudioDevice(s_audio_dev, paused ? 1 : 0); }\n"
+        "    cyc_tcp_ok(id, NULL);\n"
+        "}\n\n";
+    patched.insert(handlerPos, handler);
+    const auto reg = patched.find(registrationAnchor);
+    patched.insert(reg + registrationAnchor.size(),
+        "\n    cyc_tcp_register(\"full_pause\", \"fully pause guest execution and audio: paused true|false\", tcp_full_pause);");
+    const auto frame = patched.find(frameAnchor);
+    patched.replace(frame, frameAnchor.size(), "if (!s_rr_full_paused && (online || (!open && !inactive))) {");
+    const auto audio = patched.find(audioAnchor);
+    patched.replace(audio, audioAnchor.size(),
+        "if (replay || !dev || s_rr_full_paused || open || inactive || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)");
+    return patched;
+}

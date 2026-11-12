@@ -10,4 +10,6 @@ namespace rr {
 std::optional<std::string> patchFastForwardAudio(std::string_view source);
 // Add a TCP toggle that holds the last presented frame while emulation continues.
 std::optional<std::string> patchRunnerVisualHold(std::string_view source);
+// Add a TCP full-pause command that freezes guest frames and pauses SDL audio.
+std::optional<std::string> patchRunnerFullPause(std::string_view source);
 } // namespace rr

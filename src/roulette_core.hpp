@@ -15,6 +15,10 @@ struct Game {
     std::string executablePath;
     std::string buildFlavor;
     int selectionWeight = 100; // Relative chance; 0 disables a selected game.
+    std::string publisher = {};
+    std::string series = {};
+    int releaseYear = 0;
+    std::vector<std::string> genres = {};
 };
 
 struct Stage {
