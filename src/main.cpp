@@ -97,7 +97,9 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    return game.title == "Pac-Man" ? QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1") : QStringLiteral("runner-audio-v1-visual-hold-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -118,16 +120,22 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         error = "The local ROM no longer matches the exact supported catalog entry.";
         return false;
     }
-    if (game.title != "Pac-Man") {
+    if (game.title != "Pac-Man" && game.title != "Dr. Mario") {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
     std::vector<std::uint8_t> patched(image.begin(), image.end());
-    if (!rr::applyPacmanStartupPatch(patched)) {
-        error = "The catalogued Pac-Man startup instruction did not match; no ROM was changed.";
+    const bool patchApplied = game.title == "Pac-Man"
+        ? rr::applyPacmanStartupPatch(patched)
+        : rr::applyDrMarioStartupPatch(patched);
+    if (!patchApplied) {
+        error = game.title == "Pac-Man"
+            ? "The catalogued Pac-Man startup instruction did not match; no ROM was changed."
+            : "The catalogued Dr. Mario startup instructions did not match; no ROM was changed.";
         return false;
     }
-    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-pacman-start.nes";
+    const QString patchName = game.title == "Pac-Man" ? QStringLiteral("pacman-start") : QStringLiteral("dr-mario-start");
+    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the private runtime-ROM directory.";
         return false;
@@ -140,6 +148,28 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         return false;
     }
     runtimePath = QFileInfo(destination).absoluteFilePath();
+    return true;
+}
+bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& inputPath, QString& error) {
+    if (game.title != "Dr. Mario") return true;
+    if (stage.gameLevel < 0 || stage.gameLevel > 20) {
+        error = "The selected Dr. Mario level is outside the supported 0–20 range.";
+        return false;
+    }
+    const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+        QStringLiteral("-level-%1.input").arg(stage.gameLevel);
+    if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+        error = "Could not create the private Dr. Mario startup schedule.";
+        return false;
+    }
+    QSaveFile output(destination);
+    const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n100 UNHOLD 0316\n")
+        .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+    if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+        error = "Could not write the private Dr. Mario RAM startup schedule.";
+        return false;
+    }
+    inputPath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
 bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& error) {
@@ -285,6 +315,8 @@ public:
                     statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
                 else if (games_.at(stage.gameIndex).title == "Wario’s Woods" && stage.gameLevel >= 0)
                     statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
+                else if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Dr. Mario · level %1 started through RAM state; controller remains manual").arg(stage.gameLevel));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
@@ -360,6 +392,9 @@ public:
                 levelPollTimer_.setInterval(17);
                 levelPollTimer_.start();
                 pollWarioMode();
+            } else if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Dr. Mario · level %1 started from an input-free RAM selection")
+                    .arg(stage.gameLevel));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -376,7 +411,11 @@ public:
                 startupSocket_.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(startupPort_));
                 startupConnectTimer_.start();
             } else {
-                statusLabel_->setText("Native game running");
+                const auto& stage = stages_.at(stage_);
+                if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Dr. Mario · level %1 selected; controls remain manual").arg(stage.gameLevel));
+                else
+                    statusLabel_->setText("Native game running");
             }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
@@ -582,6 +621,10 @@ private:
             subtitleLabel_->setText(QString("%1 · round %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (stage.gameLevel >= 0 && game.title == "Dr. Mario") {
+            subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
         } else {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -595,7 +638,8 @@ private:
     }
     void launchCurrent() {
         if (stage_ >= stages_.size()) return;
-        const auto& game = games_.at(stages_.at(stage_).gameIndex);
+        const auto& stage = stages_.at(stage_);
+        const auto& game = games_.at(stage.gameIndex);
         const QFileInfo binary(qs(game.executablePath));
         if (!binary.exists()) {
             statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
@@ -629,6 +673,15 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
+        if (game.title == "Dr. Mario") {
+            QString inputPath;
+            QString inputError;
+            if (!prepareRuntimeInput(game, stage, inputPath, inputError)) {
+                statusLabel_->setText(inputError);
+                return;
+            }
+            arguments << "--input" << inputPath;
+        }
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         reopenButton_->hide();
         reopenButton_->setEnabled(false);

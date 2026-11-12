@@ -32,6 +32,26 @@ int main() {
     std::vector<std::uint8_t> shortRom(0x503, 0);
     check(!rr::applyPacmanStartupPatch(shortRom));
 
+    std::vector<std::uint8_t> drMarioFixture(0x1928, 0xA5);
+    const std::size_t drMarioPatchOffset = 0x1923;
+    const std::uint8_t drMarioExpected[] = {0xF0, 0x03, 0x4C, 0x91, 0x98};
+    std::copy(std::begin(drMarioExpected), std::end(drMarioExpected), drMarioFixture.begin() + drMarioPatchOffset);
+    const auto drMarioOriginal = drMarioFixture;
+    check(rr::applyDrMarioStartupPatch(drMarioFixture));
+    const std::uint8_t drMarioReplacement[] = {0xE6, 0x46, 0xE6, 0x46, 0x60};
+    for (std::size_t i = 0; i < drMarioFixture.size(); ++i) {
+        if (i >= drMarioPatchOffset && i < drMarioPatchOffset + sizeof(drMarioReplacement))
+            check(drMarioFixture[i] == drMarioReplacement[i - drMarioPatchOffset]);
+        else check(drMarioFixture[i] == drMarioOriginal[i]);
+    }
+    auto wrongDrMario = drMarioOriginal;
+    wrongDrMario[drMarioPatchOffset] ^= 0x01;
+    const auto wrongDrMarioBefore = wrongDrMario;
+    check(!rr::applyDrMarioStartupPatch(wrongDrMario));
+    check(wrongDrMario == wrongDrMarioBefore);
+    std::vector<std::uint8_t> shortDrMario(drMarioPatchOffset + 4, 0);
+    check(!rr::applyDrMarioStartupPatch(shortDrMario));
+
     const std::string runnerAudioFixture =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
         "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n"
@@ -61,6 +81,8 @@ int main() {
     check(cookie && cookie->gameTitle == "Yoshi’s Cookie" && cookie->difficulty == 2);
     const auto* woods = rr::findSupportedRom(524304, "f0ba657b91d96062d9dbfbaea81bf6ad4b3e5023");
     check(woods && woods->gameTitle == "Wario’s Woods" && woods->difficulty == 3);
+    const auto* drMario = rr::findSupportedRom(65552, "5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2");
+    check(drMario && drMario->gameTitle == "Dr. Mario" && drMario->revision == "Europe" && drMario->difficulty == 4);
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
@@ -69,19 +91,21 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(catalogTitles.size() == 3);
+    check(catalogTitles.size() == 4);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
         {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},
         {"woods", "Wario’s Woods", "NES", 3, "", "", ""},
+        {"drmario", "Dr. Mario", "NES", 4, "", "", ""},
     };
-    const std::vector<std::size_t> all{0, 1, 2};
+    const std::vector<std::size_t> all{0, 1, 2, 3};
     const auto first = rr::makeRun(games, all, 30, "fixed-seed");
     const auto second = rr::makeRun(games, all, 30, "fixed-seed");
     check(first.size() == 30);
     check(first.front().number == 1 && first.back().number == 30);
     std::set<int> pacmanLevels;
     std::set<int> cookieLevels;
+    std::set<int> drMarioLevels;
     for (std::size_t i = 0; i < first.size(); ++i) {
         check(first[i].gameIndex == second[i].gameIndex);
         check(first[i].gameLevel == second[i].gameLevel);
@@ -94,12 +118,16 @@ int main() {
         } else if (first[i].gameIndex == 1) {
             check(first[i].gameLevel >= 0 && first[i].gameLevel <= 99);
             cookieLevels.insert(first[i].gameLevel);
-        } else {
+        } else if (first[i].gameIndex == 2) {
             check(first[i].gameLevel >= 0 && first[i].gameLevel <= 103);
+        } else {
+            check(first[i].gameIndex == 3 && first[i].gameLevel >= 0 && first[i].gameLevel <= 20);
+            drMarioLevels.insert(first[i].gameLevel);
         }
     }
     check(!pacmanLevels.empty());
     check(cookieLevels.size() > 1);
+    check(!drMarioLevels.empty());
     check(pacmanLevels.size() == static_cast<std::size_t>(std::count_if(first.begin(), first.end(),
         [](const rr::Stage& stage) { return stage.gameIndex == 0; })));
     const auto solo = rr::makeRun(games, {1}, 30, "solo");
@@ -117,6 +145,14 @@ int main() {
         lateLevelTotal += cookieProgression[static_cast<std::size_t>(80 + i)].gameLevel;
     }
     check(lateLevelTotal > earlyLevelTotal + 20 * 35);
+    const auto drMarioProgression = rr::makeRun(games, {3}, 100, "dr-mario-progress-bias");
+    earlyLevelTotal = 0;
+    lateLevelTotal = 0;
+    for (int i = 0; i < 20; ++i) {
+        earlyLevelTotal += drMarioProgression[static_cast<std::size_t>(i)].gameLevel;
+        lateLevelTotal += drMarioProgression[static_cast<std::size_t>(80 + i)].gameLevel;
+    }
+    check(lateLevelTotal > earlyLevelTotal + 20 * 5);
 
     rr::RunSettings noRamp;
     noRamp.rampStyle = rr::RampStyle::None;
