@@ -290,6 +290,13 @@ public:
             sendCheat("POKE 6292 17");
             warioStartPhase_ = 3;
         });
+        yoshiStartupDelayTimer_.setSingleShot(true);
+        connect(&yoshiStartupDelayTimer_, &QTimer::timeout, this, [this] {
+            if (!yoshiHoldsActive_ ||
+                startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+            yoshiStartupReady_ = true;
+            pollYoshiMode();
+        });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
             const auto& stage = stages_.at(stage_);
@@ -305,8 +312,11 @@ public:
                 sendCheat(QString("HOLD 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
                 yoshiHoldsActive_ = true;
                 yoshiStartPhase_ = 0;
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; entering by RAM state")
+                yoshiStartupReady_ = false;
+                yoshiTitleStableReads_ = 0;
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 held; waiting for title initialization")
                     .arg(round).arg(gameStage));
+                yoshiStartupDelayTimer_.start(2000);
                 levelPollTimer_.start();
                 pollYoshiMode();
             } else if (game.title == "Wario’s Woods" && stage.gameLevel >= 0) {
@@ -345,8 +355,11 @@ public:
                     startupConnectTimer_.stop();
                     levelPollTimer_.stop();
                     warioStartDelayTimer_.stop();
+                    yoshiStartupDelayTimer_.stop();
                     yoshiReadPending_ = false;
                     yoshiHoldsActive_ = false;
+                    yoshiStartupReady_ = false;
+                    yoshiTitleStableReads_ = 0;
                     yoshiStartPhase_ = 0;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
@@ -451,21 +464,29 @@ private:
                     .arg(round).arg(gameStage).arg(actualRound).arg(actualStage));
                 continue;
             }
-            if (yoshiStartPhase_ == 0 && mode == "01") {
-                // Move through the game's native menu states with its mode
-                // byte; never synthesize pad input.
+            if (yoshiStartPhase_ == 0 && yoshiStartupReady_) {
+                yoshiTitleStableReads_ = mode == "01" ? yoshiTitleStableReads_ + 1 : 0;
+            }
+            if (yoshiStartPhase_ == 0 && yoshiStartupReady_ &&
+                yoshiTitleStableReads_ >= 2 && mode == "01") {
+                // Wait for the ROM's natural boot/title initialization before
+                // advancing its native menu state; never synthesize pad input.
                 sendCheat("POKE 03D9 12");
+                sendCheat("POKE 03DA 12");
                 yoshiStartPhase_ = 1;
-                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 selected; opening game menu")
+                statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 selected; opening game menu from RAM")
                     .arg(round).arg(gameStage));
             } else if (yoshiStartPhase_ == 1 && mode == "12") {
                 sendCheat("POKE 03D9 13");
+                sendCheat("POKE 03DA 13");
                 yoshiStartPhase_ = 2;
             } else if (yoshiStartPhase_ == 2 && mode == "13") {
                 sendCheat("POKE 03D9 14");
+                sendCheat("POKE 03DA 14");
                 yoshiStartPhase_ = 3;
             } else if (yoshiStartPhase_ == 3 && mode == "14") {
                 sendCheat("POKE 03D9 02");
+                sendCheat("POKE 03DA 02");
                 yoshiStartPhase_ = 4;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
                     .arg(round).arg(gameStage));
@@ -475,6 +496,9 @@ private:
                 sendCheat("UNHOLD 040B");
                 sendCheat("UNHOLD 040C");
                 yoshiHoldsActive_ = false;
+                yoshiStartupReady_ = false;
+                yoshiTitleStableReads_ = 0;
+                yoshiStartupDelayTimer_.stop();
                 levelPollTimer_.stop();
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
                     .arg(round).arg(gameStage));
@@ -530,9 +554,12 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         warioStartDelayTimer_.stop();
+        yoshiStartupDelayTimer_.stop();
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiStartupReady_ = false;
+        yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
         warioReadPending_ = false;
         warioHoldActive_ = false;
@@ -558,8 +585,11 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         warioStartDelayTimer_.stop();
+        yoshiStartupDelayTimer_.stop();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiStartupReady_ = false;
+        yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
         warioReadPending_ = false;
         warioHoldActive_ = false;
@@ -630,6 +660,8 @@ private:
     int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
     bool yoshiHoldsActive_ = false;
+    bool yoshiStartupReady_ = false;
+    int yoshiTitleStableReads_ = 0;
     int yoshiStartPhase_ = 0;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
@@ -639,6 +671,7 @@ private:
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
     QTimer warioStartDelayTimer_;
+    QTimer yoshiStartupDelayTimer_;
     QTimer startupConnectTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
