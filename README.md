@@ -6,9 +6,9 @@ Import a legally obtained NES ROM, choose **Build Native**, and Retro Roulette i
 
 NESRecomp is beta static-recompilation software. Catalog membership means the dump is recognized and offered to the build pipeline; it does not promise a complete, bug-free playthrough.
 
-The launcher uses the operating system's general UI sans-serif font with its native fallback, so it remains readable across Linux and Windows without requiring a separately installed font. Its interface uses a flat, solid-color palette with no decorative shadows.
+The launcher uses the operating system's general UI sans-serif font with its native fallback, so it remains readable across Linux and Windows without requiring a separately installed font. Its flat, solid-color interface opens at 1280 × 720 by default; use the gear button's General Settings to choose 900p or maximized, adjust custom-cue volume, and keep the run panel above the game.
 
-**Classic Hearts** remains the default run mode: complete the configured course and manage shared hearts. The optional **Softcore Medals** mode instead keeps one randomly selected game active and awards persistent per-game Bronze, Silver, and Gold medals for surviving one-third, two-thirds, and all of the chosen 1–180 minute target. Its timer advances only while the native game is running and unpaused; the configured hearts remain as retries. Best medals are shown in the library.
+**Classic Hearts** remains the default run mode: complete the configured course and manage shared hearts. Enable **Softcore Medals** in the launcher’s gear-menu **General Settings** to switch to timed survival; the mode, target-time controls, and per-game medal column stay hidden while it is disabled. Softcore keeps one randomly selected game active and awards persistent per-game Bronze, Silver, and Gold medals for surviving one-third, two-thirds, and all of the chosen 1–180 minute target. Its timer advances only while the native game is running and unpaused; hearts remain as retries. General Settings also contains stage ramp pace, custom-cue volume, launcher window sizing, and live-panel always-on-top preferences.
 
 ## Clone and build the launcher
 
@@ -51,6 +51,41 @@ cmake --install build --prefix "$HOME/.local"
 ```
 
 The Linux app is a native ELF executable. Keep SDL2 and Qt 6 runtime libraries, including Qt Multimedia and a platform audio backend/codecs, available when launching it.
+
+### Cross-build a Windows x64 release from Linux
+
+The Windows launcher can be cross-compiled on a 64-bit Linux host with MinGW-w64 and Qt 6 from vcpkg. The scripts below build a MinGW/Qt Windows executable and assemble a portable ZIP containing its Qt DLLs/plugins and the installed NESRecomp support source. The first vcpkg Qt build is large and may take a while.
+
+Install the Linux build prerequisites and bootstrap vcpkg. The first command is for Debian/Ubuntu; on Arch/CachyOS install the equivalent packages with `pacman` (including `mingw-w64-gcc` and `pkgconf`):
+
+```sh
+sudo apt-get install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64
+
+git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
+"$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+export VCPKG_ROOT="$HOME/vcpkg"
+```
+
+Clone Retro Roulette with its pinned NESRecomp source, or initialize the submodules if you already have a checkout:
+
+```sh
+git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
+cd retro-roulette
+```
+
+```sh
+git submodule update --init --recursive
+```
+
+From the repository root, build and package the portable Windows release ZIP:
+
+```sh
+scripts/build-windows-mingw.sh
+scripts/package-windows-mingw.sh build-win64 "$VCPKG_ROOT" \
+  release/RetroRoulette-windows-x64.zip
+```
+
+Upload `release/RetroRoulette-windows-x64.zip` as the Windows x64 release asset. It contains `RetroRoulette/bin/retro-roulette.exe`, its Qt runtime and plugins, and `RetroRoulette/share/retro-roulette/nesrecomp`; it contains no ROM images. This is a MinGW-built Windows app, not an MSVC build. The packaged launcher runs on Windows 10/11 x64; building a player's native game runners still requires the Windows-side CMake, Python, and MSVC tools described below. The ZIP is not code-signed.
 
 ### Windows 10/11 (x64)
 
