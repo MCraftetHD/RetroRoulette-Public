@@ -6,20 +6,43 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VCPKG_ROOT="$(cd "$VCPKG_ROOT" && pwd)"
 build_dir="${1:-$repo_root/build-win64}"
 triplet="x64-mingw-dynamic"
+mingw_cxx="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
 
-if [[ ! -x "$VCPKG_ROOT/vcpkg" ]]; then
-    echo "vcpkg executable not found at $VCPKG_ROOT/vcpkg; bootstrap vcpkg first." >&2
-    exit 1
-fi
-if ! command -v x86_64-w64-mingw32-g++ >/dev/null 2>&1; then
-    echo "Missing x86_64-w64-mingw32-g++; install the Linux mingw-w64 toolchain." >&2
+fail() { echo "error: $*" >&2; exit 1; }
+need_command() {
+    command -v "$1" >/dev/null 2>&1 || fail "Missing '$1'. Install the Linux build prerequisites listed in README.md."
+}
+
+[[ "$(uname -s)" == Linux ]] || fail "This script cross-compiles Windows on a Linux host. On Windows, use scripts/build.py --target native."
+[[ -x "$VCPKG_ROOT/vcpkg" ]] || fail "vcpkg executable not found at $VCPKG_ROOT/vcpkg; bootstrap vcpkg first."
+[[ -f "$VCPKG_ROOT/triplets/community/$triplet.cmake" ]] || fail "vcpkg community triplet $triplet.cmake is missing under $VCPKG_ROOT/triplets/community. Update vcpkg or initialize its community triplets."
+
+need_command cmake
+need_command ninja
+need_command python3
+need_command pkg-config
+need_command "$mingw_cxx"
+
+# vcpkg builds host-side Qt tools (including gperf) for x64-linux as well as
+# the Windows target. These autotools are host prerequisites, not MinGW ports.
+missing_tools=()
+for tool in autoconf automake autoreconf libtoolize; do
+    command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
+done
+if ((${#missing_tools[@]})); then
+    echo "Missing host build tools required by vcpkg/Qt: ${missing_tools[*]}" >&2
+    echo "Arch/CachyOS: sudo pacman -S --needed autoconf autoconf-archive automake libtool" >&2
+    echo "Debian/Ubuntu: sudo apt install autoconf autoconf-archive automake libtool" >&2
+    echo "Fedora: sudo dnf install autoconf autoconf-archive automake libtool" >&2
+    echo "openSUSE: sudo zypper install autoconf autoconf-archive automake libtool" >&2
     exit 1
 fi
 
 "$VCPKG_ROOT/vcpkg" install 'qtbase[widgets,network]' qtmultimedia \
     --triplet "$triplet" \
     --host-triplet x64-linux \
-    --overlay-triplets "$VCPKG_ROOT/triplets/community"
+    --overlay-triplets "$VCPKG_ROOT/triplets/community" \
+    --allow-unsupported
 
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
