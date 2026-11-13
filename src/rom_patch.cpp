@@ -33,31 +33,32 @@ bool applyDrMarioStartupPatch(std::vector<std::uint8_t>& rom) {
     return true;
 }
 
-bool applyMetroidAreaStartupPatch(std::vector<std::uint8_t>& rom, int areaCode) {
+bool applyMetroidAreaStartupPatch(std::vector<std::uint8_t>& rom) {
     // Exact catalogued Metroid (Europe) image. Replace AND #$3F; STA $74
-    // at PRG file offset $D3D with LDA #areaCode; STA $74. This is the
-    // game's existing InArea initialization, so normal area setup still runs.
+    // at PRG file offset $D3D with LDA $FC; STA $74. The launcher holds the
+    // selected area code in zero-page $FC during normal game initialization,
+    // so all five selections share one native build.
     constexpr std::size_t offset = 0xD3D;
     constexpr std::uint8_t expected[] = {0x29, 0x3F, 0x85, 0x74};
-    if (areaCode < 0x10 || areaCode > 0x14 || rom.size() < offset + sizeof(expected)) return false;
+    if (rom.size() < offset + sizeof(expected)) return false;
     for (std::size_t i = 0; i < sizeof(expected); ++i) {
         if (rom[offset + i] != expected[i]) return false;
     }
-    rom[offset] = 0xA9;
-    rom[offset + 1] = static_cast<std::uint8_t>(areaCode);
+    rom[offset] = 0xA5;
+    rom[offset + 1] = 0xFC;
     return true;
 }
 
-bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom, int opponent) {
-    // Exact European PRG-1 image. In the fight initializer, `$01` is the
-    // opponent table index. Replace LDA $01 with LDA #opponent immediately
-    // before the game's normal bank/offset lookup at ROM offset $1AAFD.
+bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom) {
+    // Exact European PRG-1 image. At ROM offset $1AAFD, read the opponent
+    // table index from selector byte $FC rather than the default $01. All
+    // opponents then reuse one native executable and the game's own lookup.
     constexpr std::size_t offset = 0x1AAFD;
     constexpr std::uint8_t expected[] = {0xA5, 0x01};
-    if (opponent < 0 || opponent > 13 || rom.size() < offset + sizeof(expected)) return false;
+    if (rom.size() < offset + sizeof(expected)) return false;
     if (rom[offset] != expected[0] || rom[offset + 1] != expected[1]) return false;
-    rom[offset] = 0xA9;
-    rom[offset + 1] = static_cast<std::uint8_t>(opponent);
+    rom[offset] = 0xA5;
+    rom[offset + 1] = 0xFC;
     return true;
 }
 
@@ -75,6 +76,22 @@ bool applySuperMarioBrosStartupPatch(std::vector<std::uint8_t>& rom) {
     }
     for (std::size_t i = 0; i < sizeof(replacement); ++i)
         rom[offset + i] = replacement[i];
+    return true;
+}
+
+bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
+    // This exact catalogued dump has a DiskDude! header tail. Old iNES readers
+    // mistake those bytes for mapper bits (NESRecomp sees mapper 64). Clear
+    // only the 9-byte legacy tail in the private build/runtime copy; the
+    // original fingerprint and user's ROM remain unchanged.
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x02, 0x04, 0x00};
+    constexpr std::uint8_t legacyTail[] = {'D', 'i', 's', 'k', 'D', 'u', 'd', 'e', '!'};
+    if (rom.size() < 16) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(legacyTail); ++i)
+        if (rom[7 + i] != legacyTail[i]) return false;
+    for (std::size_t i = 7; i < 16; ++i) rom[i] = 0;
     return true;
 }
 } // namespace rr

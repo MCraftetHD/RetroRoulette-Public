@@ -132,8 +132,9 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // match IDs (Glass Joe through Tyson), keyed by RAM $0001.
             gameLevel = chooseBiasedLevel(13, 2.5, rampProgress, rng);
         } else if (games[gameIndex].title == "Ghosts’n Goblins") {
-            // The built-in level-select code covers six numbered areas.
-            gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
+            // The advertised multi-area code does not reliably enter play on
+            // this ROM, so only the verified default first area is selected.
+            gameLevel = 0;
         } else if (games[gameIndex].title == "Teenage Mutant Hero Turtles") {
             // The European original has six stages and a title-screen stage code.
             gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
