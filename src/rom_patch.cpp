@@ -95,10 +95,11 @@ bool applyGhostsNGoblinsStageStartupPatch(std::vector<std::uint8_t>& rom) {
 }
 
 bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
-    // This exact catalogued dump has a DiskDude! header tail. Old iNES readers
-    // mistake those bytes for mapper bits (NESRecomp sees mapper 64). Clear
-    // only the 9-byte legacy tail in the private build/runtime copy; the
-    // original fingerprint and user's ROM remain unchanged.
+    // This exact catalogued dump has a DiskDude! header tail, which old iNES
+    // readers mistake for mapper bits (NESRecomp sees mapper 64). The game has
+    // four 8 KiB CHR banks and switches them through CNROM, so its correct
+    // mapper is 3, not the mapper-0 value in the damaged header. Repair both
+    // fields in a private derived copy; the imported original stays untouched.
     constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x02, 0x04, 0x00};
     constexpr std::uint8_t legacyTail[] = {'D', 'i', 's', 'k', 'D', 'u', 'd', 'e', '!'};
     if (rom.size() < 16) return false;
@@ -107,6 +108,7 @@ bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
     for (std::size_t i = 0; i < sizeof(legacyTail); ++i)
         if (rom[7 + i] != legacyTail[i]) return false;
     for (std::size_t i = 7; i < 16; ++i) rom[i] = 0;
+    rom[6] = 0x30; // mapper 3 (CNROM): required for the game's four CHR banks
     return true;
 }
 } // namespace rr
