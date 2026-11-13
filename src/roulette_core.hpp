@@ -25,9 +25,9 @@ struct Stage {
     std::size_t gameIndex = 0;
     int number = 0;
     int pressure = 1;
-    // Pac-Man's zero-based level, Yoshi's Cookie's zero-based round/stage
-    // index (10 x 10), or Wario's Woods zero-based selector (0..103 maps to
-    // displayed rounds 1..104); -1 where selection is not verified.
+    // Zero-based game-specific selection where implemented: Pac-Man, puzzle
+    // rounds, SMB world/level, Metroid area, Punch-Out opponent, and the
+    // game's built-in level/stage selectors. -1 if a game has no selector.
     int gameLevel = -1;
 };
 

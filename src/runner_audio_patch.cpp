@@ -158,10 +158,10 @@ std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string
         "    if (disk_event_count) disk_tick(frame);\n"
         "    return true;";
     constexpr std::string_view replacement =
-        "    /* Cheat-only and disk-only schedules must not replace live SDL pad input. */\n"
-        "    if (input_count > 0) memcpy(buttons, input_held, count < 4 ? count : 4);\n"
+        "    /* Cheat-only routes and finished finite button schedules preserve live SDL pad input. */\n"
+        "    if (input_count > 0 && input_next < input_count) memcpy(buttons, input_held, count < 4 ? count : 4);\n"
         "    if (disk_event_count) disk_tick(frame);\n"
-        "    return input_count > 0;";
+        "    return input_count > 0 && input_next < input_count;";
     const std::size_t at = source.find(original);
     if (at == std::string_view::npos || source.find(original, at + original.size()) != std::string_view::npos)
         return std::nullopt;

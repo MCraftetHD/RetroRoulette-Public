@@ -46,6 +46,15 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         case RampStyle::Steady: default: return progress;
         }
     };
+    const auto chooseBiasedLevel = [&](int maxLevel, double scale, double rampProgress, auto& rng) {
+        std::vector<double> levelWeights;
+        levelWeights.reserve(static_cast<std::size_t>(maxLevel + 1));
+        const double targetLevel = rampProgress * maxLevel;
+        for (int level = 0; level <= maxLevel; ++level)
+            levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / scale));
+        std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
+        return chooseLevel(rng);
+    };
 
     std::mt19937 rng(seedValue(seed));
     std::vector<Stage> result;
@@ -114,6 +123,23 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                 levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 5.0));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
+        } else if (games[gameIndex].title == "Metroid") {
+            // Brinstar, Norfair, Kraid, Tourian, and Ridley areas on the exact
+            // PAL ROM; its private startup route uses the normal new-game path.
+            gameLevel = chooseBiasedLevel(4, 1.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mike Tyson’s Punch-Out!!") {
+            // The exact PRG-1 ROM's supported opponent table has 14 standard
+            // match IDs (Glass Joe through Tyson), keyed by RAM $0001.
+            gameLevel = chooseBiasedLevel(13, 2.5, rampProgress, rng);
+        } else if (games[gameIndex].title == "Ghosts’n Goblins") {
+            // The built-in level-select code covers six numbered areas.
+            gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
+        } else if (games[gameIndex].title == "Teenage Mutant Hero Turtles") {
+            // The European original has six stages and a title-screen stage code.
+            gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
+        } else if (games[gameIndex].title == "Zelda II: The Adventure of Link") {
+            // The opening area followed by six palaces.
+            gameLevel = chooseBiasedLevel(6, 1.5, rampProgress, rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});
