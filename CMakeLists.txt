@@ -49,7 +49,6 @@ endif()
 
 install(TARGETS retro-roulette RUNTIME DESTINATION bin)
 install(FILES cmake/retro_roulette_runner_audio.cmake DESTINATION share/retro-roulette/cmake)
-install(PROGRAMS scripts/diagnose-game.py DESTINATION share/retro-roulette/scripts)
 # Ship the upstream source/toolchain code, not any cartridge images. The native
 # launcher needs this source tree when a player asks to build a game from their
 # own ROM. Preserve upstream licenses and source notices.
