@@ -116,6 +116,16 @@ int main() {
     check(patchedController->find("SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");") != std::string::npos);
     check(patchedController->find("if (s_hidden)") == std::string::npos);
     check(!rr::patchRunnerBackgroundControllerInput("different upstream source"));
+    const std::string windowInputFixture =
+        "    memcpy(buttons, input_held, count < 4 ? count : 4);\n"
+        "    if (disk_event_count) disk_tick(frame);\n"
+        "    return true;";
+    const auto patchedWindowInput = rr::patchWindowInputControllerPassthrough(windowInputFixture);
+    check(patchedWindowInput.has_value());
+    check(patchedWindowInput->find("if (input_count > 0) memcpy(buttons, input_held") != std::string::npos);
+    check(patchedWindowInput->find("return input_count > 0;") != std::string::npos);
+    check(patchedWindowInput->find("if (disk_event_count) disk_tick(frame);") != std::string::npos);
+    check(!rr::patchWindowInputControllerPassthrough("different upstream source"));
 
     rr::SharedSeedPackage sharedSeed;
     sharedSeed.seed = "blind-seed-42";

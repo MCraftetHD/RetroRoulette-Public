@@ -117,10 +117,10 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -221,7 +221,7 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
     inputPath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
-bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& error) {
+bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& patchedHostPath, QString& error) {
     const QString sourcePath = nesrecompRoot() + "/runner/cyc/cyc_sdl.c";
     QFile source(sourcePath);
     if (!source.open(QIODevice::ReadOnly)) {
@@ -266,6 +266,32 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         return false;
     }
     patchedPath = QFileInfo(destination).absoluteFilePath();
+
+    QFile hostSource(nesrecompRoot() + "/runner/cyc/cyc_host.c");
+    if (!hostSource.open(QIODevice::ReadOnly)) {
+        error = "NESRecomp's windowed cycle host source could not be read.";
+        return false;
+    }
+    const QByteArray hostBytes = hostSource.readAll();
+    if (hostSource.error() != QFileDevice::NoError) {
+        error = "NESRecomp's windowed cycle host source could not be read completely.";
+        return false;
+    }
+    const auto hostPatched = rr::patchWindowInputControllerPassthrough(
+        std::string(hostBytes.constData(), static_cast<std::size_t>(hostBytes.size())));
+    if (!hostPatched) {
+        error = "The pinned NESRecomp window-input controller hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const QString hostDestination = buildDir + "/retro-roulette/cyc_host.c";
+    QSaveFile hostOutput(hostDestination);
+    if (!hostOutput.open(QIODevice::WriteOnly) ||
+        hostOutput.write(hostPatched->data(), static_cast<qint64>(hostPatched->size())) != static_cast<qint64>(hostPatched->size()) ||
+        !hostOutput.commit()) {
+        error = "Could not write the per-build windowed cycle host source copy.";
+        return false;
+    }
+    patchedHostPath = QFileInfo(hostDestination).absoluteFilePath();
     return true;
 }
 QString generatedSeed() { return QString::number(QRandomGenerator::global()->generate64(), 16).toUpper(); }
@@ -1879,11 +1905,11 @@ private:
         runLimits->setHorizontalSpacing(10);
         runLimits->setVerticalSpacing(4);
         courseGoalLabel_ = new QLabel("LEVELS TO CLEAR"); courseGoalLabel_->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
-        goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setSuffix(" levels");
+        goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_); goalSpin_->setAlignment(Qt::AlignCenter); goalSpin_->setFixedWidth(72);
         goalSpin_->setToolTip("Number of levels in a Classic Hearts course.");
         styleInput(goalSpin_);
         auto* livesLabel = new QLabel("STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
-        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setSuffix(" hearts");
+        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_); livesSpin_->setAlignment(Qt::AlignCenter); livesSpin_->setFixedWidth(54);
         livesSpin_->setToolTip("Shared hearts for the run.");
         styleInput(livesSpin_);
         runLimits->addWidget(courseGoalLabel_, 0, 0);
@@ -2130,6 +2156,7 @@ private:
                 weight->setValue(std::clamp(game.selectionWeight, 0, 500));
                 weight->setSuffix("%");
                 weight->setAlignment(Qt::AlignCenter);
+                weight->setFixedWidth(72);
                 weight->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
                 styleInput(weight);
                 connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
@@ -2158,13 +2185,13 @@ private:
             buildLayout->setContentsMargins(0, 0, 0, 0);
             buildLayout->setSpacing(4);
             auto* native = new QPushButton(built ? "REBUILD NATIVE" : "BUILD NATIVE");
+            native->setObjectName(built ? "secondary" : "primary");
             native->setMinimumHeight(38);
             native->setMinimumWidth(112);
             native->setEnabled(nativeBuildEnabled_);
             native->setToolTip(nativeBuildEnabled_
                 ? "Generate C with NESRecomp and compile a native SDL game executable."
                 : "Enable native game builds in General Settings to compile this game.");
-            native->setStyleSheet("QPushButton{background:#344960;border:0;color:#c5f36b;padding:7px 8px;font-size:10px;font-weight:800;} QPushButton:hover:enabled{background:#405c73;} QPushButton:disabled{color:#7d8997;background:#293747;}");
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
             auto* more = new QToolButton;
             more->setText("⋯");
@@ -2318,45 +2345,51 @@ private:
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
-    void buildNative(const std::string& id, bool decompileOnly = false) {
+    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
         auto* game = findGame(id);
         if (!game) return;
+        const QString gameTitle = qs(game->title);
+        auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
+            if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
+            else QMessageBox::critical(this, title, message);
+        };
         const auto romHashes = hashRomFile(qs(game->romPath));
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
         if (!verifiedRom || romHashes->sha256.left(16).toStdString() != game->id) {
-            QMessageBox::critical(this, "ROM hash check failed", "This file no longer matches the catalogued ROM revision. Remove it and import an exact supported ROM dump.");
+            reportBuildError("ROM hash check failed", "This file no longer matches the catalogued ROM revision. Remove it and import an exact supported ROM dump.");
             return;
         }
         const QString project = nesrecompRoot() + "/runner/cyc/project";
         if (nesrecompRoot().isEmpty() || !QFileInfo::exists(project + "/CMakeLists.txt")) {
-            QMessageBox::critical(this, "NESRecomp source missing",
+            reportBuildError("NESRecomp source missing",
                 "The bundled NESRecomp source was not found. Re-clone the project with --recurse-submodules.");
             return;
         }
         const QString cmake = QStandardPaths::findExecutable("cmake");
         if (cmake.isEmpty()) {
-            QMessageBox::critical(this, "CMake is required", "Install CMake to compile a native game from this ROM.");
+            reportBuildError("CMake is required", "Install CMake to compile a native game from this ROM.");
             return;
         }
         QString buildRomPath;
         QString patchError;
         if (!prepareRuntimeRom(*game, buildRomPath, patchError)) {
-            QMessageBox::critical(this, "Could not prepare game ROM", patchError);
+            reportBuildError("Could not prepare game ROM", patchError);
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
         const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
         QString patchedRunnerSource;
+        QString patchedHostSource;
         QString runnerPatchError;
-        if (!prepareRunnerSource(buildDir, patchedRunnerSource, runnerPatchError)) {
-            QMessageBox::critical(this, "Could not patch NESRecomp runner", runnerPatchError);
+        if (!prepareRunnerSource(buildDir, patchedRunnerSource, patchedHostSource, runnerPatchError)) {
+            reportBuildError("Could not patch NESRecomp runner", runnerPatchError);
             return;
         }
         const QString appSupport = supportRoot();
         const QString audioHook = appSupport + "/cmake/retro_roulette_runner_audio.cmake";
         if (appSupport.isEmpty() || !QFileInfo::exists(audioHook)) {
-            QMessageBox::critical(this, "Build support file missing",
+            reportBuildError("Build support file missing",
                 "Retro Roulette's NESRecomp runner hook could not be found. Reinstall or rebuild the application.");
             return;
         }
@@ -2378,25 +2411,33 @@ private:
         auto* close = new QPushButton("CLOSE");
         close->setEnabled(false);
         layout->addWidget(heading); layout->addWidget(explanation); layout->addWidget(outputView, 1); layout->addWidget(close, 0, Qt::AlignRight);
+        auto finishDialog = [dialog, close, closeWhenDone] {
+            close->setEnabled(true);
+            if (closeWhenDone) QTimer::singleShot(350, dialog, &QDialog::accept);
+        };
         auto* process = new QProcess(dialog);
         auto buildPhase = std::make_shared<bool>(false);
         connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput())); });
         connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError())); });
-        connect(process, &QProcess::errorOccurred, dialog, [outputView, close](QProcess::ProcessError error) {
+        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) {
                 outputView->appendPlainText("Could not start CMake. Check the CMake install and PATH.");
-                close->setEnabled(true);
+                if (closeWhenDone && buildAllRunning_)
+                    buildAllFailures_.append(gameTitle + ": Could not start CMake. Check the CMake install and PATH.");
+                finishDialog();
             }
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
+            [this, process, outputView, close, finishDialog, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
                 const bool ok = status == QProcess::NormalExit && code == 0;
                 if (!*buildPhase) {
                     if (!ok) {
                         outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
-                        close->setEnabled(true);
+                        if (closeWhenDone && buildAllRunning_)
+                            buildAllFailures_.append(gameTitle + QString(": configuration failed (exit %1)").arg(code));
+                        finishDialog();
                         return;
                     }
                     if (decompileOnly) {
@@ -2417,12 +2458,14 @@ private:
                             outputView->appendPlainText("\nDecompilation complete. Generated C source: " + absoluteSourceDir);
                             QDesktopServices::openUrl(QUrl::fromLocalFile(absoluteSourceDir));
                         }
-                        close->setEnabled(true);
+                        finishDialog();
                         return;
                     }
                     if (outputView->toPlainText().contains("SDL2 not found, building headless only")) {
                         outputView->appendPlainText("\nSDL2 development files are required for the playable windowed build. Install SDL2 and re-run BUILD NATIVE.");
-                        close->setEnabled(true);
+                        if (closeWhenDone && buildAllRunning_)
+                            buildAllFailures_.append(gameTitle + ": SDL2 development files are required for a playable native build.");
+                        finishDialog();
                         return;
                     }
                     *buildPhase = true;
@@ -2432,7 +2475,9 @@ private:
                 }
                 if (!ok) {
                     outputView->appendPlainText(QString("\nNative compilation failed (exit %1). See the build output above.").arg(code));
-                    close->setEnabled(true);
+                    if (closeWhenDone && buildAllRunning_)
+                        buildAllFailures_.append(gameTitle + QString(": native compilation failed (exit %1)").arg(code));
+                    finishDialog();
                     return;
                 }
                 QStringList candidates;
@@ -2446,14 +2491,16 @@ private:
                 auto* builtGame = findGame(gameId);
                 if (executable.isEmpty() || !builtGame) {
                     outputView->appendPlainText("\nBuild finished, but the native game executable was not found in the expected output directory.");
-                    close->setEnabled(true);
+                    if (closeWhenDone && buildAllRunning_)
+                        buildAllFailures_.append(gameTitle + ": build completed but the executable was not found.");
+                    finishDialog();
                     return;
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavor);
                 saveLibrary(); refreshTable();
                 outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
-                close->setEnabled(true);
+                finishDialog();
             });
         connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
         connect(dialog, &QDialog::rejected, process, [process] {
@@ -2462,7 +2509,8 @@ private:
         process->start(cmake, {"-S", project, "-B", buildDir,
                                "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
                                "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
-                               "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource});
+                               "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource,
+                               "-DRR_PATCHED_CYC_HOST=" + patchedHostSource});
         dialog->exec();
     }
     void startBuildAllNative() {
@@ -2477,6 +2525,7 @@ private:
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
         if (answer != QMessageBox::Yes) return;
         buildAllIds_.clear();
+        buildAllFailures_.clear();
         buildAllIds_.reserve(games_.size());
         for (const auto& game : games_) buildAllIds_.push_back(game.id);
         buildAllIndex_ = 0;
@@ -2490,12 +2539,15 @@ private:
             buildAllRunning_ = false;
             buildAllIds_.clear();
             if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty());
-            QMessageBox::information(this, "Build all complete",
-                "Finished attempting native builds for every game in the library.");
+            const QString summary = buildAllFailures_.isEmpty()
+                ? QStringLiteral("Finished building every game in the library.")
+                : QStringLiteral("Finished attempting every game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
+            buildAllFailures_.clear();
+            QMessageBox::information(this, "Build all complete", summary);
             return;
         }
         const auto id = buildAllIds_[buildAllIndex_++];
-        if (findGame(id)) buildNative(id, false);
+        if (findGame(id)) buildNative(id, false, true);
         QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
     }
     void removeGame(const std::string& id) {
@@ -2754,6 +2806,7 @@ private:
     QToolButton* filterButton_ = nullptr;
     QPushButton* buildAllNativeButton_ = nullptr;
     std::vector<std::string> buildAllIds_;
+    QStringList buildAllFailures_;
     std::size_t buildAllIndex_ = 0;
     bool buildAllRunning_ = false;
     std::unordered_map<std::string, bool> useSelection_;
