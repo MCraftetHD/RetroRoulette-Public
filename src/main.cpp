@@ -33,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
+#include <QPointer>
 #include <QSaveFile>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -60,6 +61,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -914,6 +916,11 @@ public:
     }
 
     void begin() { launchCurrent(); }
+    void setNativeVariantBuilder(bool enabled,
+        std::function<void(const std::string&, int, std::function<void(bool)>)> builder) {
+        nativeBuildEnabled_ = enabled;
+        nativeVariantBuilder_ = std::move(builder);
+    }
 
 protected:
     void closeEvent(QCloseEvent* event) override {
@@ -1273,23 +1280,25 @@ private:
             if (!QFileInfo::exists(executablePath)) executablePath = buildDir + "/Release/nes_game";
 #endif
             if (!QFileInfo::exists(executablePath)) {
-                if (!nativeBuildEnabled_) {
-                    statusLabel_->setText(game.title == "Metroid"
-                        ? "Enable native builds to compile the selected Metroid-area startup variant."
-                        : "Enable native builds to compile the selected Punch-Out opponent variant.");
+                if (!nativeBuildEnabled_ || !nativeVariantBuilder_) {
+                    statusLabel_->setText(nativeBuildEnabled_
+                        ? "Could not start the selected startup-variant build."
+                        : "Enable native builds to compile the selected startup variant.");
                     return;
                 }
+                if (variantBuildPending_) return;
+                variantBuildPending_ = true;
                 statusLabel_->setText(game.title == "Metroid"
-                    ? "Building the selected Metroid area’s exact startup variant…"
-                    : "Building the selected Punch-Out opponent’s exact startup variant…");
-                buildNative(game.id, false, false, stage.gameLevel);
-#ifdef Q_OS_WIN
-                executablePath = buildDir + "/Release/nes_game.exe";
-                if (!QFileInfo::exists(executablePath)) executablePath = buildDir + "/nes_game.exe";
-#else
-                executablePath = buildDir + "/nes_game";
-                if (!QFileInfo::exists(executablePath)) executablePath = buildDir + "/Release/nes_game";
-#endif
+                    ? "Building the selected Metroid area’s startup variant…"
+                    : "Building the selected Punch-Out opponent’s startup variant…");
+                QPointer<RunWindow> guardedThis(this);
+                nativeVariantBuilder_(game.id, stage.gameLevel, [guardedThis](bool success) {
+                    if (!guardedThis) return;
+                    guardedThis->variantBuildPending_ = false;
+                    if (success) guardedThis->launchCurrent();
+                    else guardedThis->statusLabel_->setText("Selected startup variant failed to build. Check the build log and retry.");
+                });
+                return;
             }
         }
         const QFileInfo binary(executablePath);
@@ -1480,6 +1489,9 @@ private:
     int lives_ = 3;
     QString seed_;
     bool blindMode_ = false;
+    bool nativeBuildEnabled_ = false;
+    bool variantBuildPending_ = false;
+    std::function<void(const std::string&, int, std::function<void(bool)>)> nativeVariantBuilder_;
     rr::RunSettings runSettings_;
     RunMode mode_ = RunMode::ClassicHearts;
     int survivalTargetSeconds_ = 300;
@@ -2594,13 +2606,25 @@ private:
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
-    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false, int gameLevel = -1) {
+    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false, int gameLevel = -1,
+                     std::function<void(bool)> onFinished = {}) {
+        auto completed = std::make_shared<bool>(false);
+        auto callback = std::make_shared<std::function<void(bool)>>(std::move(onFinished));
+        auto finishBuild = [completed, callback](bool success) {
+            if (*completed) return;
+            *completed = true;
+            if (*callback) {
+                auto invoke = std::move(*callback);
+                invoke(success);
+            }
+        };
         auto* game = findGame(id);
-        if (!game) return;
+        if (!game) { finishBuild(false); return; }
         const QString gameTitle = qs(game->title);
-        auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
+        auto reportBuildError = [this, closeWhenDone, gameTitle, finishBuild](const QString& title, const QString& message) {
             if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
             else QMessageBox::critical(this, title, message);
+            finishBuild(false);
         };
         const auto romHashes = hashRomFile(qs(game->romPath));
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
@@ -2668,8 +2692,9 @@ private:
         auto buildPhase = std::make_shared<bool>(false);
         connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput())); });
         connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError())); });
-        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
+        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, finishBuild, closeWhenDone, gameTitle](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) {
+                finishBuild(false);
                 outputView->appendPlainText("Could not start CMake. Check the CMake install and PATH.");
                 if (closeWhenDone && buildAllRunning_)
                     buildAllFailures_.append(gameTitle + ": Could not start CMake. Check the CMake install and PATH.");
@@ -2677,7 +2702,7 @@ private:
             }
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, finishDialog, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
+            [this, process, outputView, close, finishDialog, finishBuild, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id, gameLevel](int code, QProcess::ExitStatus status) {
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
                 const bool ok = status == QProcess::NormalExit && code == 0;
@@ -2686,6 +2711,7 @@ private:
                         outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
                         if (closeWhenDone && buildAllRunning_)
                             buildAllFailures_.append(gameTitle + QString(": configuration failed (exit %1)").arg(code));
+                        finishBuild(false);
                         finishDialog();
                         return;
                     }
@@ -2714,6 +2740,7 @@ private:
                         outputView->appendPlainText("\nSDL2 development files are required for the playable windowed build. Install SDL2 and re-run BUILD NATIVE.");
                         if (closeWhenDone && buildAllRunning_)
                             buildAllFailures_.append(gameTitle + ": SDL2 development files are required for a playable native build.");
+                        finishBuild(false);
                         finishDialog();
                         return;
                     }
@@ -2726,6 +2753,7 @@ private:
                     outputView->appendPlainText(QString("\nNative compilation failed (exit %1). See the build output above.").arg(code));
                     if (closeWhenDone && buildAllRunning_)
                         buildAllFailures_.append(gameTitle + QString(": native compilation failed (exit %1)").arg(code));
+                    finishBuild(false);
                     finishDialog();
                     return;
                 }
@@ -2742,14 +2770,20 @@ private:
                     outputView->appendPlainText("\nBuild finished, but the native game executable was not found in the expected output directory.");
                     if (closeWhenDone && buildAllRunning_)
                         buildAllFailures_.append(gameTitle + ": build completed but the executable was not found.");
+                    finishBuild(false);
                     finishDialog();
                     return;
                 }
-                builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
-                builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
-                saveLibrary(); refreshTable();
-                outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
+                if (gameLevel < 0) {
+                    builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                    builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                    saveLibrary(); refreshTable();
+                }
+                outputView->appendPlainText(gameLevel < 0
+                    ? "\nNative game ready. It has been added to the roulette library."
+                    : "\nSelected native startup variant is ready.");
                 finishDialog();
+                finishBuild(true);
             });
         connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
         connect(dialog, &QDialog::rejected, process, [process] {
@@ -2928,6 +2962,9 @@ private:
         const QString seed = QString::fromUtf8(package->seed.data(), static_cast<qsizetype>(package->seed.size()));
         auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
                                   seed, settings, this, true);
+        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
+            buildNative(gameId, false, true, level, std::move(done));
+        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         run->begin();
         run->show();
@@ -2989,6 +3026,9 @@ private:
         auto* run = new RunWindow(runGames, indexes, goal, startingLives, root.value("seed").toString(), settings,
             this, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
             std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()));
+        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
+            buildNative(gameId, false, true, level, std::move(done));
+        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         run->begin();
         run->show();
@@ -3027,6 +3067,9 @@ private:
         auto* run = new RunWindow(runGames, selected, courseGoal, livesSpin_->value(),
             seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
+        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
+            buildNative(gameId, false, true, level, std::move(done));
+        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
         run->begin();

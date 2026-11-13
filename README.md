@@ -1,6 +1,6 @@
 # Retro Roulette
 
-Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains thirteen test ROMs; public builds and packages must not distribute ROM images.
+Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains thirteen test ROMs under `ROMs/`; public builds and packages must not distribute ROM images.
 
 The app imports only legally obtained, exact ROM revisions in its built-in hash catalog. Build products and imported ROMs stay in per-user application data. NESRecomp is beta static-recompilation software: a catalog match does not guarantee a complete playthrough.
 
@@ -47,19 +47,19 @@ The difficulty stars are fixed normal-game reference indicators, not player sett
 
 | Supported game | Catalog star reference | ROM file in this private test checkout |
 | --- | --- | --- |
-| Pac-Man | ★☆☆☆☆ | `Pac-Man (U) (Namco).nes` |
-| Yoshi’s Cookie | ★★☆☆☆ | `Yoshi's Cookie (U).nes` |
-| Wario’s Woods | ★★★☆☆ | `Wario's Woods (U).nes` |
-| Dr. Mario | ★★★★☆ | `Dr Mario (E).nes` |
-| Super Mario Bros. | ★★★☆☆ | `Super Mario Bros (E) [a1].nes` |
-| Excitebike | ★★☆☆☆ | `Excitebike (E).nes` |
-| The Lion King | ★★★★☆ | `Lion King, The (E).nes` |
-| Mario & Yoshi | ★★☆☆☆ | `Mario & Yoshi (E) [!].nes` |
-| Ghosts’n Goblins | ★★★★★ | `Ghosts'n Goblins (E).nes` |
-| Metroid | ★★★★☆ | `Metroid (E) [!].nes` |
-| Mike Tyson’s Punch-Out!! | ★★★★☆ | `Mike Tyson's Punch-Out!! (E) (PRG 1) [!].nes` |
-| Teenage Mutant Hero Turtles | ★★★★☆ | `Teenage Mutant Hero Turtles (E).nes` |
-| Zelda II: The Adventure of Link | ★★★★★ | `Zelda 2 - The Adventure of Link (E) (PRG 2).nes` |
+| Pac-Man | ★☆☆☆☆ | `ROMs/Pac-Man (U) (Namco).nes` |
+| Yoshi’s Cookie | ★★☆☆☆ | `ROMs/Yoshi's Cookie (U).nes` |
+| Wario’s Woods | ★★★☆☆ | `ROMs/Wario's Woods (U).nes` |
+| Dr. Mario | ★★★★☆ | `ROMs/Dr Mario (E).nes` |
+| Super Mario Bros. | ★★★☆☆ | `ROMs/Super Mario Bros (E) [a1].nes` |
+| Excitebike | ★★☆☆☆ | `ROMs/Excitebike (E).nes` |
+| The Lion King | ★★★★☆ | `ROMs/Lion King, The (E).nes` |
+| Mario & Yoshi | ★★☆☆☆ | `ROMs/Mario & Yoshi (E) [!].nes` |
+| Ghosts’n Goblins | ★★★★★ | `ROMs/Ghosts'n Goblins (E).nes` |
+| Metroid | ★★★★☆ | `ROMs/Metroid (E) [!].nes` |
+| Mike Tyson’s Punch-Out!! | ★★★★☆ | `ROMs/Mike Tyson's Punch-Out!! (E) (PRG 1) [!].nes` |
+| Teenage Mutant Hero Turtles | ★★★★☆ | `ROMs/Teenage Mutant Hero Turtles (E).nes` |
+| Zelda II: The Adventure of Link | ★★★★★ | `ROMs/Zelda 2 - The Adventure of Link (E) (PRG 2).nes` |
 
 | Game | Bytes | SHA-1 checked by launcher | NESRecomp mapper |
 | --- | ---: | --- | ---: |
@@ -90,7 +90,7 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 - **Next Game · Level Cleared** advances to the next native game. **Lose a Heart** spends one global heart and retries the current level; zero hearts ends the run. If a game window is closed unexpectedly, **Reopen Game** appears beside the heart counter to restart the current level.
 - **Full Pause** freezes guest emulation and pauses audio; the run timer stops until resumed. Each manually cleared level saves a runner state plus run metadata in app data. **Resume Saved Level** in the launcher restores the latest checkpoint; clear the restored level again to continue. Current native runners are required.
 - **Custom Soundboard** lets players add, preview, replace, or clear their own sounds for level clears and lost lives. No sounds are bundled or assigned by default. The launcher imports and stores user-selected files in app data; common WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, and WMA formats are offered, with decoding dependent on the Qt Multimedia codecs available on the system.
-- Startup button schedules are finite and release back to live SDL controller input; automated ROM edits are intended to be gated by exact size/SHA-1 and written to private copies, leaving imported images unchanged. Metroid has a per-area ROM patch; Norfair was confirmed in a headless run. The new Punch-Out!! opponent patch is fixture-tested but has not been recompiled/runtime-verified. Excitebike, The Lion King, and Mario & Yoshi retain their tested default starts. Ghosts’n Goblins’ title code now holds Right continuously across its B taps, but alternate-area selection is unverified. Teenage Mutant Hero Turtles was manually entered into Area 1 gameplay, but the generated planner-selected stage route is unverified. Zelda II’s manual registration/start sequence entered AAA and reached North Palace; the new launcher schedule and save detection remain unverified. The roulette planner’s Zelda II palace choice is not applied yet.
+- Startup button schedules are finite and release back to live SDL controller input; automated ROM edits are hash-checked and written to private copies, leaving imported images unchanged. Metroid has a per-area ROM patch; Norfair was confirmed in a headless run. When native builds are enabled, Metroid and Punch-Out!! compile/cache the selected area/opponent variant on first use rather than blocking roulette startup on a missing variant. The Punch-Out!! patch itself remains runtime-unverified. Excitebike, The Lion King, and Mario & Yoshi retain their tested default starts. Ghosts’n Goblins’ title code now holds Right continuously across its B taps, but alternate-area selection is unverified. Teenage Mutant Hero Turtles was manually entered into Area 1 gameplay, but the generated planner-selected stage route is unverified. Zelda II’s manual registration/start sequence entered AAA and reached North Palace; the new launcher schedule and save detection remain unverified. The roulette planner’s Zelda II palace choice is not applied yet.
 - Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior, full-pause controls, background gamepad input while the run panel is on top, and cheat-only startup schedules that preserve live controller input; rebuild existing native games to receive these runner fixes.
 - The launcher does not yet detect level completion/death automatically. After clearing a level, use **Next Game · Level Cleared** in the overlay; the next roulette game then launches.
 - Library filters cover genre, console, publisher, series, release-year range, minimum reference stars, native-build status, and run-pool state. Genre tags include sidescroller, platformer, beat ’em up, metroidvania, action-adventure, RPG, adventure, puzzle, and puzzle-adventure, plus arcade/action/maze/strategy. Filters only change row visibility; **USE** checkboxes decide run inclusion. Sorting is a separate control: reorder the complete library by title, publisher, console, series, release year, stars, run weight, or build status, ascending or descending. Sorting never hides games or changes roulette selection order. The thirteen currently supported NES games match the racing/sports/boxing/arcade/action/maze/platformer/side-scroller/puzzle/strategy tags; the other genre filters will be empty until matching games are catalogued. Release years mean first NES/Famicom release year; stars are reference difficulty, not roulette odds. The current build targets NES; other consoles are future work.
