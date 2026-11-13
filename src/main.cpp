@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -24,6 +25,7 @@
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QImage>
+#include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -2702,6 +2704,13 @@ private:
             more->setPopupMode(QToolButton::InstantPopup);
             more->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;font-size:16px;font-weight:800;} QToolButton:hover{background:#405c73;}");
             auto* buildMenu = new QMenu(more);
+            auto* testGame = buildMenu->addAction("TEST GAME · RANDOMIZED");
+            testGame->setEnabled(built);
+            testGame->setToolTip(built
+                ? "Run randomized controller smoke tests in native and interpreter-only modes and package screenshots and logs."
+                : "Build or refresh this game's native runner before testing it.");
+            connect(testGame, &QAction::triggered, this, [this, id = game.id] { testGameDiagnostics(id); });
+            buildMenu->addSeparator();
             auto* decompile = buildMenu->addAction("DECOMPILE ONLY");
             decompile->setToolTip("Generate the game-specific C source with NESRecomp, without compiling an executable.");
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
@@ -2848,6 +2857,140 @@ private:
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
+    void testGameDiagnostics(const std::string& id) {
+        auto* game = findGame(id);
+        if (!game) return;
+        const QString executable = qs(game->executablePath);
+        if (game->buildFlavor != ss(buildFlavorFor(*game)) || !QFileInfo::exists(executable)) {
+            QMessageBox::information(this, "Build the game first",
+                "Build or refresh this game's native runner before running diagnostics.");
+            return;
+        }
+        const QString appSupport = supportRoot();
+        const QString script = appSupport + "/scripts/diagnose-game.py";
+        if (appSupport.isEmpty() || !QFileInfo::exists(script)) {
+            QMessageBox::critical(this, "Diagnostics script missing",
+                "The randomized game-test script was not found. Reinstall or rebuild Retro Roulette.");
+            return;
+        }
+        QString python = QStandardPaths::findExecutable("python3");
+        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
+        if (python.isEmpty()) {
+            QMessageBox::information(this, "Python 3 is required",
+                "Install Python 3 and make `python3` (or `python`) available on PATH to run the game diagnostics.");
+            return;
+        }
+
+        const QString reportDirectory = appDataRoot() + "/diagnostic-reports";
+        if (!QDir().mkpath(reportDirectory)) {
+            QMessageBox::critical(this, "Cannot create report folder", "Retro Roulette could not create its diagnostics folder in app data.");
+            return;
+        }
+        const QString reportPath = reportDirectory + "/" + qs(game->id) + "-" +
+            QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss") + ".zip";
+
+        auto* dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("Retro Roulette · Test " + qs(game->title));
+        dialog->resize(720, 520);
+        auto* layout = new QVBoxLayout(dialog);
+        auto* explanation = new QLabel(
+            "Run seeded randomized controller tests in native and interpreter-only modes. "
+            "The report automatically includes screenshots, frame logs, and failure details, but never bundles your ROM or game executable.");
+        explanation->setWordWrap(true);
+        explanation->setStyleSheet("color:#a6aab0;font-size:11px;");
+        layout->addWidget(explanation);
+
+        auto* form = new QFormLayout;
+        auto* runs = new QSpinBox;
+        runs->setRange(1, 100);
+        runs->setValue(4);
+        styleInput(runs);
+        auto* frames = new QSpinBox;
+        frames->setRange(300, 10000000);
+        frames->setSingleStep(300);
+        frames->setValue(900);
+        styleInput(frames);
+        auto* seed = new QLineEdit;
+        seed->setPlaceholderText("Leave blank for a random seed");
+        seed->setValidator(new QIntValidator(0, 2147483647, seed));
+        styleInput(seed);
+        form->addRow("Random runs", runs);
+        form->addRow("Frames per run and mode", frames);
+        form->addRow("Repeatable seed (optional)", seed);
+        layout->addLayout(form);
+
+        auto* reportLabel = new QLabel("Report: " + reportPath);
+        reportLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        reportLabel->setWordWrap(true);
+        reportLabel->setStyleSheet("color:#9aa7b5;font:10px monospace;");
+        layout->addWidget(reportLabel);
+        auto* output = new QPlainTextEdit;
+        output->setReadOnly(true);
+        output->setStyleSheet("background:#111b29;color:#b5dc83;font:10px monospace;border:1px solid #31465d;");
+        layout->addWidget(output, 1);
+        auto* buttons = new QHBoxLayout;
+        auto* run = new QPushButton("RUN RANDOMIZED TEST");
+        run->setObjectName("primary");
+        auto* openReport = new QPushButton("OPEN ZIP REPORT");
+        openReport->setObjectName("secondary");
+        openReport->setEnabled(false);
+        auto* close = new QPushButton("CLOSE");
+        close->setObjectName("secondary");
+        buttons->addWidget(run);
+        buttons->addWidget(openReport);
+        buttons->addStretch();
+        buttons->addWidget(close);
+        layout->addLayout(buttons);
+
+        auto* process = new QProcess(dialog);
+        process->setProcessChannelMode(QProcess::MergedChannels);
+        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, output] {
+            output->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()).trimmed());
+        });
+        connect(process, &QProcess::errorOccurred, dialog,
+            [process, output, run, close](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) return;
+                output->appendPlainText("Could not start Python: " + process->errorString());
+                run->setEnabled(true);
+                close->setEnabled(true);
+            });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
+            [process, output, run, openReport, close, reportPath](int exitCode, QProcess::ExitStatus status) {
+                output->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()).trimmed());
+                const bool passed = status == QProcess::NormalExit && exitCode == 0;
+                output->appendPlainText(passed
+                    ? QStringLiteral("\nAll smoke checks passed (this does not certify gameplay correctness).")
+                    : QString("\nTests finished with detected issues or an error (exit %1). Review the report.").arg(exitCode));
+                run->setEnabled(true);
+                openReport->setEnabled(QFileInfo::exists(reportPath));
+                close->setEnabled(true);
+            });
+        connect(run, &QPushButton::clicked, dialog, [process, python, script, executable,
+                rom = qs(game->romPath), reportPath, runs, frames, seed, output, run, openReport, close] {
+            QStringList arguments{script, "--runner", executable, "--rom", rom,
+                "--runs", QString::number(runs->value()), "--frames", QString::number(frames->value()),
+                "--output", reportPath};
+            const QString requestedSeed = seed->text().trimmed();
+            if (!requestedSeed.isEmpty()) arguments << "--seed" << requestedSeed;
+            output->clear();
+            output->appendPlainText("Starting randomized native/interpreter test…");
+            output->appendPlainText("Command: " + python + " " + arguments.join(' '));
+            run->setEnabled(false);
+            openReport->setEnabled(false);
+            close->setEnabled(false);
+            process->setProgram(python);
+            process->setArguments(arguments);
+            process->start();
+        });
+        connect(openReport, &QPushButton::clicked, dialog, [reportPath, output] {
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(reportPath)))
+                output->appendPlainText("Could not open the ZIP report. Its path is shown above.");
+        });
+        connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+        dialog->show();
+    }
+
     void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
         auto* game = findGame(id);
         if (!game) return;
