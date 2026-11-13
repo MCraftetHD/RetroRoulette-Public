@@ -23,6 +23,7 @@
 #include <QFontDatabase>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -816,6 +817,8 @@ public:
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
+                if (experimentalAutoAdvance_)
+                    statusLabel_->setText(statusLabel_->text() + " · screenshot detector unavailable; clear manually");
                 return;
             }
             if (startupSocket_.state() == QAbstractSocket::UnconnectedState)
@@ -823,10 +826,11 @@ public:
         });
         levelPollTimer_.setInterval(200);
         levelPollTimer_.setTimerType(Qt::PreciseTimer);
+        sceneAutoAdvanceTimer_.setInterval(2500);
+        connect(&sceneAutoAdvanceTimer_, &QTimer::timeout, this, [this] { requestSceneAutoAdvanceScreenshot(); });
         connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
             pollYoshiMode();
             pollWarioMode();
-            pollContraCompletion();
         });
         warioStartDelayTimer_.setSingleShot(true);
         connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
@@ -872,16 +876,6 @@ public:
             } else if (game.title == "Contra" && stage.gameLevel >= 0) {
                 statusLabel_->setText(QString("Contra · stage %1 / 8 selected")
                     .arg(stage.gameLevel + 1));
-                if (experimentalAutoAdvance_) {
-                    contraBaselineReady_ = false;
-                    contraCompletionTriggered_ = false;
-                    contraCandidateStage_ = -1;
-                    contraCandidateReads_ = 0;
-                    levelPollTimer_.setInterval(1000);
-                    levelPollTimer_.start();
-                    statusLabel_->setText(QString("Experimental auto-advance enabled · waiting for Contra stage %1")
-                        .arg(stage.gameLevel + 1));
-                }
             } else if (game.title == "Tetris" && stage.gameLevel >= 0) {
                 statusLabel_->setText(QString("Tetris · starting speed level %1 selected")
                     .arg(stage.gameLevel));
@@ -936,6 +930,11 @@ public:
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
                 statusLabel_->setText("Game running · all controls remain manual");
+            }
+            if (experimentalAutoAdvance_) {
+                resetSceneAutoAdvance();
+                sceneAutoAdvanceTimer_.start();
+                statusLabel_->setText(statusLabel_->text() + " · Experimental scene auto-advance monitoring");
             }
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
@@ -1076,12 +1075,79 @@ private:
         // machine without taking ownership of the player's controller.
         warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
     }
-    void pollContraCompletion() {
-        if (!experimentalAutoAdvance_ || contraReadPending_ || contraCompletionTriggered_ ||
-            !contraBaselineReady_ || startupSocket_.state() != QAbstractSocket::ConnectedState ||
-            process_.state() != QProcess::Running) return;
-        contraReadPending_ = true;
-        contraReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0030}, {"len", 1}});
+    void resetSceneAutoAdvance() {
+        sceneAutoAdvanceTimer_.stop();
+        sceneScreenshotPending_ = false;
+        sceneAdvanceTriggered_ = false;
+        sceneFirstTransitionIgnored_ = false;
+        sceneCandidateStableSamples_ = 0;
+        sceneLastFrame_ = QImage();
+        sceneCandidateFrame_ = QImage();
+        sceneCapturePath_ = appDataRoot() + "/scene-auto-advance-" +
+            QString::number(QRandomGenerator::global()->generate64(), 16) + ".png";
+    }
+    void requestSceneAutoAdvanceScreenshot() {
+        if (!experimentalAutoAdvance_ || sceneScreenshotPending_ || sceneAdvanceTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running)
+            return;
+        sceneScreenshotPending_ = true;
+        sceneScreenshotRequestId_ = sendDebugRequest(QJsonObject{
+            {"cmd", "screenshot"}, {"layer", "picture"}, {"path", sceneCapturePath_}});
+    }
+    static double sceneDifferenceRatio(const QImage& left, const QImage& right) {
+        if (left.isNull() || right.isNull() || left.size() != right.size()) return 1.0;
+        int changed = 0;
+        const int total = left.width() * left.height();
+        for (int y = 0; y < left.height(); ++y) {
+            const auto* a = reinterpret_cast<const QRgb*>(left.constScanLine(y));
+            const auto* b = reinterpret_cast<const QRgb*>(right.constScanLine(y));
+            for (int x = 0; x < left.width(); ++x) {
+                const int delta = std::max({std::abs(qRed(a[x]) - qRed(b[x])),
+                                            std::abs(qGreen(a[x]) - qGreen(b[x])),
+                                            std::abs(qBlue(a[x]) - qBlue(b[x]))});
+                if (delta > 48) ++changed;
+            }
+        }
+        return total > 0 ? static_cast<double>(changed) / total : 1.0;
+    }
+    void observeSceneAutoAdvanceFrame(QImage image) {
+        if (image.isNull() || sceneAdvanceTriggered_) return;
+        image = image.convertToFormat(QImage::Format_RGB32)
+                     .scaled(64, 60, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        if (sceneLastFrame_.isNull()) {
+            sceneLastFrame_ = image;
+            return;
+        }
+        if (sceneCandidateFrame_.isNull()) {
+            const double change = sceneDifferenceRatio(sceneLastFrame_, image);
+            sceneLastFrame_ = image;
+            if (change >= 0.45) {
+                sceneCandidateFrame_ = image;
+                sceneCandidateStableSamples_ = 1;
+            }
+            return;
+        }
+        const double candidateChange = sceneDifferenceRatio(sceneCandidateFrame_, image);
+        if (candidateChange <= 0.04) ++sceneCandidateStableSamples_;
+        else {
+            sceneCandidateFrame_ = image;
+            sceneCandidateStableSamples_ = 1;
+        }
+        if (sceneCandidateStableSamples_ < 4) return;
+
+        sceneLastFrame_ = sceneCandidateFrame_;
+        sceneCandidateFrame_ = QImage();
+        sceneCandidateStableSamples_ = 0;
+        if (!sceneFirstTransitionIgnored_) {
+            sceneFirstTransitionIgnored_ = true;
+            statusLabel_->setText("Experimental detector baseline set · next stable major screen change advances");
+            return;
+        }
+        sceneAdvanceTriggered_ = true;
+        sceneAutoAdvanceTimer_.stop();
+        statusLabel_->setText("Experimental detector: stable major scene transition confirmed · advancing");
+        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+        completeClearStage();
     }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
@@ -1091,6 +1157,22 @@ private:
             debugResponseBuffer_.remove(0, newline + 1);
             const auto response = QJsonDocument::fromJson(line).object();
             const int responseId = response.value("id").toInt(-1);
+            if (sceneScreenshotPending_ && responseId == sceneScreenshotRequestId_) {
+                sceneScreenshotPending_ = false;
+                if (response.value("ok").toBool()) {
+                    QImage frame(sceneCapturePath_);
+                    QFile::remove(sceneCapturePath_);
+                    if (frame.isNull()) {
+                        sceneAutoAdvanceTimer_.stop();
+                        statusLabel_->setText("Could not decode the runner screenshot · clear manually");
+                    } else observeSceneAutoAdvanceFrame(std::move(frame));
+                } else {
+                    QFile::remove(sceneCapturePath_);
+                    sceneAutoAdvanceTimer_.stop();
+                    statusLabel_->setText("Experimental scene detector unavailable in this runner · clear manually");
+                }
+                continue;
+            }
             if (responseId == pendingPauseRequestId_ && pendingPauseRequestId_ > 0) {
                 pendingPauseRequestId_ = 0;
                 pauseButton_->setEnabled(true);
@@ -1136,34 +1218,6 @@ private:
                         loseButton_->setEnabled(true);
                         quitButton_->setEnabled(true);
                         statusLabel_->setText(error);
-                    }
-                }
-                continue;
-            }
-            if (contraReadPending_ && responseId == contraReadRequestId_) {
-                contraReadPending_ = false;
-                if (!response.value("ok").toBool()) continue;
-                bool ok = false;
-                const int observedStage = response.value("hex").toString().left(2).toInt(&ok, 16);
-                if (!ok || observedStage < 0 || observedStage > 7) continue;
-                const int selectedStage = stages_.at(stage_).gameLevel;
-                if (!contraBaselineReady_) {
-                    if (observedStage == selectedStage) {
-                        contraBaselineReady_ = true;
-                    }
-                    continue;
-                }
-                if (observedStage == selectedStage) {
-                    contraCandidateStage_ = -1;
-                    contraCandidateReads_ = 0;
-                } else {
-                    if (contraCandidateStage_ == observedStage) ++contraCandidateReads_;
-                    else { contraCandidateStage_ = observedStage; contraCandidateReads_ = 1; }
-                    if (contraCandidateReads_ >= 2) {
-                        contraCompletionTriggered_ = true;
-                        statusLabel_->setText("Experimental detector: Contra stage transition confirmed · advancing");
-                        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
-                        completeClearStage();
                     }
                 }
                 continue;
@@ -1456,11 +1510,7 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         levelPollTimer_.setInterval(200);
-        contraReadPending_ = false;
-        contraBaselineReady_ = false;
-        contraCompletionTriggered_ = false;
-        contraCandidateStage_ = -1;
-        contraCandidateReads_ = 0;
+        resetSceneAutoAdvance();
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         yoshiVisualReleaseTimer_.stop();
@@ -1514,11 +1564,7 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         levelPollTimer_.setInterval(200);
-        contraReadPending_ = false;
-        contraBaselineReady_ = false;
-        contraCompletionTriggered_ = false;
-        contraCandidateStage_ = -1;
-        contraCandidateReads_ = 0;
+        resetSceneAutoAdvance();
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         yoshiVisualReleaseTimer_.stop();
@@ -1542,6 +1588,8 @@ private:
     }
     void clearStage() {
         if (saveCheckpointRequestId_ > 0) return;
+        sceneAdvanceTriggered_ = true;
+        sceneAutoAdvanceTimer_.stop();
         playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
         if (runnerConnected_ && startupSocket_.state() == QAbstractSocket::ConnectedState && process_.state() == QProcess::Running) {
             pendingCheckpointStatePath_ = appDataRoot() + "/run-checkpoint-" +
@@ -1679,15 +1727,18 @@ private:
     bool warioHoldActive_ = false;
     int warioStartPhase_ = 0;
     bool experimentalAutoAdvance_ = false;
-    int contraReadRequestId_ = 0;
-    bool contraReadPending_ = false;
-    bool contraBaselineReady_ = false;
-    bool contraCompletionTriggered_ = false;
-    int contraCandidateStage_ = -1;
-    int contraCandidateReads_ = 0;
+    bool sceneScreenshotPending_ = false;
+    bool sceneAdvanceTriggered_ = false;
+    bool sceneFirstTransitionIgnored_ = false;
+    int sceneScreenshotRequestId_ = 0;
+    int sceneCandidateStableSamples_ = 0;
+    QString sceneCapturePath_;
+    QImage sceneLastFrame_;
+    QImage sceneCandidateFrame_;
     QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
+    QTimer sceneAutoAdvanceTimer_;
     QTimer warioStartDelayTimer_;
     QTimer yoshiStartupDelayTimer_;
     QTimer yoshiVisualReleaseTimer_;
@@ -1985,10 +2036,10 @@ private:
         nativeBuildMode->setToolTip("Experimental: concurrent CMake configurations and builds can use substantially more CPU and memory.");
         styleInput(nativeBuildMode);
         auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
-        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected level transitions");
+        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on stable scene changes");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental, opt-in. Currently detects confirmed stage-number changes in Contra only.");
-        auto* autoAdvanceHelp = new QLabel("When enabled, Retro Roulette checks Contra’s in-game stage counter and advances after it changes consistently. Other games remain manual until reliable per-game completion signals are implemented.");
+        autoAdvanceCheck->setToolTip("Experimental, opt-in for every supported game. Major stable screen changes may not always mean a level is complete.");
+        auto* autoAdvanceHelp = new QLabel("Samples the rendered game image and advances after a large screen change stays stable. It ignores the first stable transition as startup calibration. It may mistake a room, menu, death, or other scene change for completion; leave it off if you want manual control.");
         autoAdvanceHelp->setWordWrap(true);
         autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         nativeBuildModeHelp->setWordWrap(true);
