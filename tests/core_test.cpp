@@ -7,12 +7,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace {
 void check(bool condition) { if (!condition) std::abort(); }
+#ifdef RR_SUPPORT_DIR
+std::string readSource(const std::string& relativePath) {
+    std::ifstream input(std::string(RR_SUPPORT_DIR) + "/" + relativePath, std::ios::binary);
+    check(input.good());
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+#endif
 }
 
 int main() {
@@ -73,6 +83,48 @@ int main() {
     std::vector<std::uint8_t> shortSmb(smbPatchOffset + 4, 0);
     check(!rr::applySuperMarioBrosStartupPatch(shortSmb));
 
+    constexpr std::size_t metroidPatchOffset = 0xD3D;
+    std::vector<std::uint8_t> metroidFixture(metroidPatchOffset + 4, 0xA5);
+    const std::uint8_t metroidExpected[] = {0x29, 0x3F, 0x85, 0x74};
+    std::copy(std::begin(metroidExpected), std::end(metroidExpected), metroidFixture.begin() + metroidPatchOffset);
+    const auto metroidOriginal = metroidFixture;
+    check(rr::applyMetroidAreaStartupPatch(metroidFixture, 0x11));
+    check(metroidFixture[metroidPatchOffset] == 0xA9 && metroidFixture[metroidPatchOffset + 1] == 0x11);
+    check(metroidFixture[metroidPatchOffset + 2] == 0x85 && metroidFixture[metroidPatchOffset + 3] == 0x74);
+    for (std::size_t i = 0; i < metroidFixture.size(); ++i)
+        if (i < metroidPatchOffset || i >= metroidPatchOffset + 2) check(metroidFixture[i] == metroidOriginal[i]);
+    auto wrongMetroid = metroidOriginal;
+    wrongMetroid[metroidPatchOffset] ^= 0x01;
+    const auto wrongMetroidBefore = wrongMetroid;
+    check(!rr::applyMetroidAreaStartupPatch(wrongMetroid, 0x11));
+    check(wrongMetroid == wrongMetroidBefore);
+    auto invalidArea = metroidOriginal;
+    check(!rr::applyMetroidAreaStartupPatch(invalidArea, 0x0F));
+    check(invalidArea == metroidOriginal);
+    check(!rr::applyMetroidAreaStartupPatch(invalidArea, 0x15));
+    check(invalidArea == metroidOriginal);
+    std::vector<std::uint8_t> shortMetroid(metroidPatchOffset + 3, 0);
+    check(!rr::applyMetroidAreaStartupPatch(shortMetroid, 0x11));
+
+    constexpr std::size_t punchPatchOffset = 0x1AAFD;
+    std::vector<std::uint8_t> punchFixture(punchPatchOffset + 2, 0xA5);
+    punchFixture[punchPatchOffset] = 0xA5;
+    punchFixture[punchPatchOffset + 1] = 0x01;
+    const auto punchOriginal = punchFixture;
+    check(rr::applyPunchOutOpponentStartupPatch(punchFixture, 2));
+    check(punchFixture[punchPatchOffset] == 0xA9 && punchFixture[punchPatchOffset + 1] == 2);
+    for (std::size_t i = 0; i < punchFixture.size(); ++i)
+        if (i < punchPatchOffset || i >= punchPatchOffset + 2) check(punchFixture[i] == punchOriginal[i]);
+    auto wrongPunch = punchOriginal;
+    wrongPunch[punchPatchOffset + 1] ^= 0x01;
+    const auto wrongPunchBefore = wrongPunch;
+    check(!rr::applyPunchOutOpponentStartupPatch(wrongPunch, 2));
+    check(wrongPunch == wrongPunchBefore);
+    auto invalidOpponent = punchOriginal;
+    check(!rr::applyPunchOutOpponentStartupPatch(invalidOpponent, -1));
+    check(!rr::applyPunchOutOpponentStartupPatch(invalidOpponent, 14));
+    check(invalidOpponent == punchOriginal);
+
     const std::string runnerAudioFixture =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
         "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n"
@@ -122,10 +174,29 @@ int main() {
         "    return true;";
     const auto patchedWindowInput = rr::patchWindowInputControllerPassthrough(windowInputFixture);
     check(patchedWindowInput.has_value());
-    check(patchedWindowInput->find("if (input_count > 0) memcpy(buttons, input_held") != std::string::npos);
-    check(patchedWindowInput->find("return input_count > 0;") != std::string::npos);
+    check(patchedWindowInput->find("if (input_count > 0 && input_next < input_count) memcpy(buttons, input_held") != std::string::npos);
+    check(patchedWindowInput->find("return input_count > 0 && input_next < input_count;") != std::string::npos);
     check(patchedWindowInput->find("if (disk_event_count) disk_tick(frame);") != std::string::npos);
     check(!rr::patchWindowInputControllerPassthrough("different upstream source"));
+#ifdef RR_SUPPORT_DIR
+    // Exercise the actual pinned NESRecomp sources too, not only hand-written
+    // snippets: each native game build must preserve standard SDL controller
+    // mappings while keeping input live behind the launcher panel.
+    const auto upstreamRunner = readSource("third_party/nesrecomp/runner/cyc/cyc_sdl.c");
+    const auto upstreamHost = readSource("third_party/nesrecomp/runner/cyc/cyc_host.c");
+    const auto upstreamInput = readSource("third_party/nesrecomp/runner/cyc/cyc_input.c");
+    const auto actualRunnerPatch = rr::patchRunnerBackgroundControllerInput(upstreamRunner);
+    const auto actualHostPatch = rr::patchWindowInputControllerPassthrough(upstreamHost);
+    check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
+    check(actualRunnerPatch->find("SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");") != std::string::npos);
+    check(actualRunnerPatch->find("if (s_hidden) SDL_SetHint") == std::string::npos);
+    check(actualHostPatch->find("input_next < input_count") != std::string::npos);
+    check(upstreamRunner.find("SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED") != std::string::npos);
+    check(upstreamInput.find("CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_A)") != std::string::npos);
+    check(upstreamInput.find("CYC_PAD_BUTTON(SDL_CONTROLLER_BUTTON_X)") != std::string::npos);
+    check(upstreamInput.find("SDL_CONTROLLER_AXIS_LEFTX") != std::string::npos);
+    check(upstreamInput.find("SDL_CONTROLLER_AXIS_LEFTY") != std::string::npos);
+#endif
 
     rr::SharedSeedPackage sharedSeed;
     sharedSeed.seed = "blind-seed-42";
@@ -167,6 +238,26 @@ int main() {
     check(smb && smb->gameTitle == "Super Mario Bros." && smb->revision == "Europe (alternate 1)" && smb->difficulty == 3);
     check(smb->publisher == "Nintendo" && smb->series == "Super Mario Bros." && smb->releaseYear == 1987);
     check(std::find(smb->genres.begin(), smb->genres.end(), "Platformer") != smb->genres.end());
+    const auto* excitebike = rr::findSupportedRom(24592, "406542b9f2bd1b88ed6f3cfc58b6d55bbbbae2da");
+    check(excitebike && excitebike->gameTitle == "Excitebike" && excitebike->revision == "Europe");
+    check(std::find(excitebike->genres.begin(), excitebike->genres.end(), "Racing") != excitebike->genres.end());
+    const auto* lionKing = rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd");
+    check(lionKing && lionKing->gameTitle == "The Lion King" && lionKing->revision == "Europe");
+    check(std::find(lionKing->genres.begin(), lionKing->genres.end(), "Platformer") != lionKing->genres.end());
+    const auto* marioYoshi = rr::findSupportedRom(163856, "9ca35258a3637b43c45ef7f17a75c7b32ea969a8");
+    check(marioYoshi && marioYoshi->gameTitle == "Mario & Yoshi" && marioYoshi->revision == "Europe");
+    check(std::find(marioYoshi->genres.begin(), marioYoshi->genres.end(), "Puzzle") != marioYoshi->genres.end());
+    const auto* ghosts = rr::findSupportedRom(131088, "f69210c750c8d40258d8b31e46c303ce581ce642");
+    check(ghosts && ghosts->gameTitle == "Ghosts’n Goblins" && ghosts->revision == "Europe");
+    check(std::find(ghosts->genres.begin(), ghosts->genres.end(), "Platformer") != ghosts->genres.end());
+    const auto* metroid = rr::findSupportedRom(131088, "3fee66db182cfcf38249815abacf579b933896cb");
+    check(metroid && metroid->gameTitle == "Metroid" && metroid->revision == "Europe");
+    const auto* punchOut = rr::findSupportedRom(262160, "fad710ce737b489b35834aaf43d6660fc3a6b79f");
+    check(punchOut && punchOut->gameTitle == "Mike Tyson’s Punch-Out!!" && punchOut->revision == "Europe (PRG 1)");
+    const auto* turtles = rr::findSupportedRom(262160, "1975dcab8a9ef18439fe7633b718ae283afcdd10");
+    check(turtles && turtles->gameTitle == "Teenage Mutant Hero Turtles" && turtles->revision == "Europe");
+    const auto* zelda2 = rr::findSupportedRom(262160, "354577d85f6cdaf105b708013b20ac936dc32fa1");
+    check(zelda2 && zelda2->gameTitle == "Zelda II: The Adventure of Link" && zelda2->revision == "Europe (PRG 2)");
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
@@ -176,7 +267,7 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(catalogTitles.size() == 5);
+    check(catalogTitles.size() == 13);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
         {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},
@@ -254,6 +345,25 @@ int main() {
     }
     check(selectedSmbLevels.size() > 8);
     check(lateLevelTotal > earlyLevelTotal + 20 * 10);
+    const std::vector<rr::Game> fiveNewGames{
+        {"gng", "Ghosts’n Goblins", "NES", 5, "", "", ""},
+        {"metroid", "Metroid", "NES", 4, "", "", ""},
+        {"punch", "Mike Tyson’s Punch-Out!!", "NES", 4, "", "", ""},
+        {"turtles", "Teenage Mutant Hero Turtles", "NES", 4, "", "", ""},
+        {"zelda2", "Zelda II: The Adventure of Link", "NES", 5, "", "", ""},
+    };
+    const auto newGameStages = rr::makeRun(fiveNewGames, {0, 1, 2, 3, 4}, 500, "five-new-games");
+    const auto newGameStagesAgain = rr::makeRun(fiveNewGames, {0, 1, 2, 3, 4}, 500, "five-new-games");
+    std::vector<int> newGameCounts(5, 0);
+    for (std::size_t i = 0; i < newGameStages.size(); ++i) {
+        const auto& stage = newGameStages[i];
+        check(stage.gameIndex == newGameStagesAgain[i].gameIndex && stage.gameLevel == newGameStagesAgain[i].gameLevel);
+        const int maximum = stage.gameIndex == 0 ? 5 : stage.gameIndex == 1 ? 4 :
+            stage.gameIndex == 2 ? 13 : stage.gameIndex == 3 ? 5 : 6;
+        check(stage.gameLevel >= 0 && stage.gameLevel <= maximum);
+        ++newGameCounts[stage.gameIndex];
+    }
+    for (const int count : newGameCounts) check(count > 0);
 
     rr::RunSettings noRamp;
     noRamp.rampStyle = rr::RampStyle::None;
