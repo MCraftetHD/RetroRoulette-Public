@@ -33,7 +33,6 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
-#include <QPointer>
 #include <QSaveFile>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -61,7 +60,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -118,21 +116,21 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
-QString buildFlavorFor(const rr::Game& game, int gameLevel = -1) {
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "The Lion King") return QStringLiteral("lion-king-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Ghosts’n Goblins") return QStringLiteral("gng-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Metroid") return QStringLiteral("metroid-area-%1-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v2").arg(gameLevel);
-    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-opponent-%1-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v2").arg(gameLevel);
-    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v2");
+QString buildFlavorFor(const rr::Game& game) {
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-legacy-header-fix-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Ghosts’n Goblins") return QStringLiteral("gng-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
 }
-bool prepareRuntimeRom(const rr::Game& game, int gameLevel, QString& runtimePath, QString& error) {
+bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
     QFile source(sourcePath);
     if (!source.open(QIODevice::ReadOnly)) {
@@ -152,38 +150,33 @@ bool prepareRuntimeRom(const rr::Game& game, int gameLevel, QString& runtimePath
         return false;
     }
     const bool pacman = game.title == "Pac-Man";
+    const bool dkClassics = game.title == "Donkey Kong Classics";
     const bool drMario = game.title == "Dr. Mario";
     const bool smb = game.title == "Super Mario Bros.";
     const bool metroid = game.title == "Metroid";
     const bool punchOut = game.title == "Mike Tyson’s Punch-Out!!";
-    if ((!pacman && !drMario && !smb && !metroid && !punchOut) ||
-        ((metroid || punchOut) && gameLevel < 0)) {
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !punchOut) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
     std::vector<std::uint8_t> patched(image.begin(), image.end());
-    if ((metroid && (gameLevel < 0 || gameLevel > 4)) ||
-        (punchOut && (gameLevel < 0 || gameLevel > 13))) {
-        error = metroid
-            ? "The selected Metroid area is outside the supported five-area range."
-            : "The selected Punch-Out opponent is outside the supported 14-opponent range.";
-        return false;
-    }
-    const bool patchApplied = pacman ? rr::applyPacmanStartupPatch(patched)
+    const bool patchApplied = dkClassics ? rr::applyDonkeyKongClassicsHeaderFix(patched)
+        : pacman ? rr::applyPacmanStartupPatch(patched)
         : drMario ? rr::applyDrMarioStartupPatch(patched)
         : smb ? rr::applySuperMarioBrosStartupPatch(patched)
-        : metroid ? rr::applyMetroidAreaStartupPatch(patched, 0x10 + gameLevel)
-        : rr::applyPunchOutOpponentStartupPatch(patched, gameLevel);
+        : metroid ? rr::applyMetroidAreaStartupPatch(patched)
+        : rr::applyPunchOutOpponentStartupPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
             .arg(qs(game.title));
         return false;
     }
-    const QString patchName = pacman ? QStringLiteral("pacman-start")
+    const QString patchName = dkClassics ? QStringLiteral("dk-classics-header")
+        : pacman ? QStringLiteral("pacman-start")
         : drMario ? QStringLiteral("dr-mario-start")
         : smb ? QStringLiteral("smb-start")
-        : metroid ? QStringLiteral("metroid-area-%1").arg(gameLevel)
-        : QStringLiteral("punchout-opponent-%1").arg(gameLevel);
+        : metroid ? QStringLiteral("metroid-area-select")
+        : QStringLiteral("punchout-opponent-select");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the private runtime-ROM directory.";
@@ -212,7 +205,9 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
             return false;
         }
         QSaveFile output(destination);
-        const QByteArray schedule = "2000 START\n2001 -\n4000 START\n4001 -\n";
+        const QByteArray schedule = QStringLiteral(
+            "0 HOLD 00FC %1\n2000 START\n2001 -\n4000 START\n4001 -\n4100 UNHOLD 00FC\n")
+            .arg(0x10 + stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Metroid area-selection schedule.";
             return false;
@@ -221,6 +216,10 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         return true;
     }
     if (game.title == "Mike Tyson’s Punch-Out!!") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 13) {
+            error = "The selected Punch-Out opponent is outside the supported 14-opponent range.";
+            return false;
+        }
         const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
             QStringLiteral("-opponent-%1.input").arg(stage.gameLevel);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
@@ -228,7 +227,8 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
             return false;
         }
         QSaveFile output(destination);
-        const QByteArray schedule = "1500 A\n1501 -\n";
+        const QByteArray schedule = QStringLiteral("0 HOLD 00FC %1\n1500 A\n1501 -\n6000 UNHOLD 00FC\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Punch-Out start schedule.";
             return false;
@@ -236,71 +236,41 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         inputPath = QFileInfo(destination).absoluteFilePath();
         return true;
     }
-    if (game.title == "Ghosts’n Goblins" || game.title == "Teenage Mutant Hero Turtles") {
-        const bool ghosts = game.title == "Ghosts’n Goblins";
-        constexpr int maximum = 5;
-        if (stage.gameLevel < 0 || stage.gameLevel > maximum) {
-            error = "The selected starting stage is outside the supported game range.";
+    if (game.title == "Ghosts’n Goblins") {
+        // This exact ROM enters its default first stage with a single Start;
+        // the experimental multi-button level code instead leaves the screen
+        // in a non-playable state. Keep the verified route short so live pad
+        // input is available immediately after the title transition.
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-start-stage-1.input");
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Ghosts ’n Goblins start schedule.";
             return false;
         }
-        QStringList lines;
-        int frame = 2100;
-        auto press = [&](const QString& buttons) {
-            lines << QStringLiteral("%1 %2").arg(frame).arg(buttons);
-            lines << QStringLiteral("%1 -").arg(frame + 1);
-            frame += 2;
-        };
-        if (ghosts) {
-            // The exact-ROM title code requires Right to stay held across all
-            // three B taps. Releasing it between taps silently misses the code.
-            lines << QStringLiteral("%1 RIGHT+B").arg(frame++);
-            lines << QStringLiteral("%1 RIGHT").arg(frame++);
-            lines << QStringLiteral("%1 RIGHT+B").arg(frame++);
-            lines << QStringLiteral("%1 RIGHT").arg(frame++);
-            lines << QStringLiteral("%1 RIGHT+B").arg(frame++);
-            lines << QStringLiteral("%1 -").arg(frame++);
-            press(QStringLiteral("UP"));
-            for (int i = 0; i < 3; ++i) press(QStringLiteral("B"));
-            press(QStringLiteral("LEFT"));
-            for (int i = 0; i < 3; ++i) press(QStringLiteral("B"));
-            press(QStringLiteral("DOWN"));
-            for (int i = 0; i < 3; ++i) press(QStringLiteral("B"));
-            press(QStringLiteral("START"));
-            int selectionFrame = 2240;
-            for (int i = 0; i < stage.gameLevel; ++i, selectionFrame += 2) {
-                lines << QStringLiteral("%1 A").arg(selectionFrame);
-                lines << QStringLiteral("%1 -").arg(selectionFrame + 1);
-            }
-            lines << QStringLiteral("%1 START").arg(selectionFrame + 10);
-            lines << QStringLiteral("%1 -").arg(selectionFrame + 11);
-        } else {
-            // European Teenage Mutant Hero Turtles stage-select title code;
-            // A enters the player selection and SELECT advances the stage.
-            for (int i = 0; i < 5; ++i) press(QStringLiteral("DOWN"));
-            for (int i = 0; i < 7; ++i) press(QStringLiteral("RIGHT"));
-            press(QStringLiteral("B"));
-            press(QStringLiteral("A"));
-            press(QStringLiteral("START"));
-            lines << QStringLiteral("2200 A");
-            lines << QStringLiteral("2201 -");
-            int selectionFrame = 2210;
-            for (int i = 0; i < stage.gameLevel; ++i, selectionFrame += 2) {
-                lines << QStringLiteral("%1 SELECT").arg(selectionFrame);
-                lines << QStringLiteral("%1 -").arg(selectionFrame + 1);
-            }
-            lines << QStringLiteral("%1 START").arg(selectionFrame + 10);
-            lines << QStringLiteral("%1 -").arg(selectionFrame + 11);
+        QSaveFile output(destination);
+        const QByteArray schedule = "240 START\n241 -\n";
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Ghosts ’n Goblins start schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title == "Teenage Mutant Hero Turtles") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 5) {
+            error = "The selected Turtles stage is outside the supported six-stage range.";
+            return false;
         }
         const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
             QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            error = "Could not create the private stage-selection schedule.";
+            error = "Could not create the private Turtles stage-selection schedule.";
             return false;
         }
         QSaveFile output(destination);
-        const QByteArray schedule = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+        const QByteArray schedule = "3100 START\n3101 -\n8200 A\n8201 -\n10200 LEFT\n10201 -\n10300 DOWN\n10301 -\n10400 A\n10401 -\n";
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
-            error = "Could not write the private stage-selection schedule.";
+            error = "Could not write the private Turtles stage-selection schedule.";
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -325,18 +295,15 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         inputPath = QFileInfo(destination).absoluteFilePath();
         return true;
     }
-    if (game.title == "The Lion King" || game.title == "Mario & Yoshi") {
-        const bool lionKing = game.title == "The Lion King";
+    if (game.title == "Mario & Yoshi") {
         const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
-            (lionKing ? QStringLiteral("-start-level-1.input") : QStringLiteral("-start-one-player.input"));
+            QStringLiteral("-start-one-player.input");
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
             error = "Could not create the private game startup schedule.";
             return false;
         }
         QSaveFile output(destination);
-        const QByteArray schedule = lionKing
-            ? QByteArray("1120 START\n1121 -\n")
-            : QByteArray("1550 START\n1551 -\n1850 START\n1851 -\n");
+        const QByteArray schedule = "1550 START\n1551 -\n1850 START\n1851 -\n";
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private game startup schedule.";
             return false;
@@ -916,11 +883,6 @@ public:
     }
 
     void begin() { launchCurrent(); }
-    void setNativeVariantBuilder(bool enabled,
-        std::function<void(const std::string&, int, std::function<void(bool)>)> builder) {
-        nativeBuildEnabled_ = enabled;
-        nativeVariantBuilder_ = std::move(builder);
-    }
 
 protected:
     void closeEvent(QCloseEvent* event) override {
@@ -1269,39 +1231,11 @@ private:
         const auto& stage = stages_.at(stage_);
         const auto& game = games_.at(stage.gameIndex);
         QString executablePath = qs(game.executablePath);
-        if (game.title == "Metroid" || game.title == "Mike Tyson’s Punch-Out!!") {
-            const QString flavor = buildFlavorFor(game, stage.gameLevel);
-            const QString buildDir = appDataRoot() + "/native-builds/" + qs(game.id) + "/" + flavor;
-#ifdef Q_OS_WIN
-            executablePath = buildDir + "/Release/nes_game.exe";
-            if (!QFileInfo::exists(executablePath)) executablePath = buildDir + "/nes_game.exe";
-#else
-            executablePath = buildDir + "/nes_game";
-            if (!QFileInfo::exists(executablePath)) executablePath = buildDir + "/Release/nes_game";
-#endif
-            if (!QFileInfo::exists(executablePath)) {
-                if (!nativeBuildEnabled_ || !nativeVariantBuilder_) {
-                    statusLabel_->setText(nativeBuildEnabled_
-                        ? "Could not start the selected startup-variant build."
-                        : "Enable native builds to compile the selected startup variant.");
-                    return;
-                }
-                if (variantBuildPending_) return;
-                variantBuildPending_ = true;
-                statusLabel_->setText(game.title == "Metroid"
-                    ? "Building the selected Metroid area’s startup variant…"
-                    : "Building the selected Punch-Out opponent’s startup variant…");
-                QPointer<RunWindow> guardedThis(this);
-                nativeVariantBuilder_(game.id, stage.gameLevel, [guardedThis](bool success) {
-                    if (!guardedThis) return;
-                    guardedThis->variantBuildPending_ = false;
-                    if (success) guardedThis->launchCurrent();
-                    else guardedThis->statusLabel_->setText("Selected startup variant failed to build. Check the build log and retry.");
-                });
-                return;
-            }
-        }
         const QFileInfo binary(executablePath);
+        if (game.buildFlavor != ss(buildFlavorFor(game))) {
+            statusLabel_->setText("Native build is out of date. Use REBUILD NATIVE beside this ROM in the launcher.");
+            return;
+        }
         if (!binary.exists()) {
             statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
             return;
@@ -1333,13 +1267,13 @@ private:
         debugConnectionEnabled_ = startupPort_ > 0;
         QString runtimeRom;
         QString runtimeRomError;
-        if (!prepareRuntimeRom(game, stage.gameLevel, runtimeRom, runtimeRomError)) {
+        if (!prepareRuntimeRom(game, runtimeRom, runtimeRomError)) {
             statusLabel_->setText(runtimeRomError);
             return;
         }
         QStringList arguments{runtimeRom};
         if ((game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
-             game.title == "The Lion King" || game.title == "Mario & Yoshi" || game.title == "Metroid" ||
+             game.title == "Mario & Yoshi" || game.title == "Metroid" ||
              game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins" ||
              game.title == "Teenage Mutant Hero Turtles" || game.title == "Zelda II: The Adventure of Link") &&
             resumeStatePath_.isEmpty()) {
@@ -1489,9 +1423,6 @@ private:
     int lives_ = 3;
     QString seed_;
     bool blindMode_ = false;
-    bool nativeBuildEnabled_ = false;
-    bool variantBuildPending_ = false;
-    std::function<void(const std::string&, int, std::function<void(bool)>)> nativeVariantBuilder_;
     rr::RunSettings runSettings_;
     RunMode mode_ = RunMode::ClassicHearts;
     int survivalTargetSeconds_ = 300;
@@ -2113,10 +2044,12 @@ private:
         sortByCombo_->addItem("Star rating", "stars");
         sortByCombo_->addItem("Run weight", "weight");
         sortByCombo_->addItem("Native build", "build");
+        sortByCombo_->setCurrentIndex(0); // default: title, A to Z
         styleInput(sortByCombo_);
         sortOrderCombo_ = new QComboBox;
         sortOrderCombo_->addItem("Ascending", false);
         sortOrderCombo_->addItem("Descending", true);
+        sortOrderCombo_->setCurrentIndex(0);
         styleInput(sortOrderCombo_);
         sortLayout->addWidget(filterButton_);
         sortLayout->addWidget(sortTitle);
@@ -2141,9 +2074,11 @@ private:
         table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
-        table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+        table_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
+        table_->setColumnWidth(5, 194);
         table_->horizontalHeader()->setSectionResizeMode(6, QHeaderView::ResizeToContents);
-        table_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::ResizeToContents);
+        table_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
+        table_->setColumnWidth(7, 44);
         table_->horizontalHeader()->setMinimumHeight(36);
         table_->setMinimumHeight(240);
         table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;font-size:12px;} QHeaderView::section{background:#32465e;color:#c3ccd8;border:0;border-bottom:1px solid #405670;padding:8px 7px;font:10px sans-serif;font-weight:700;letter-spacing:.4px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:6px;} QTableWidget::item:selected{background:#33594e;}");
@@ -2316,6 +2251,9 @@ private:
         const QString key = sortByCombo_ ? sortByCombo_->currentData().toString() : QStringLiteral("title");
         const bool descending = sortOrderCombo_ && sortOrderCombo_->currentData().toBool();
         auto compare = [&key, descending](const LibraryRow& left, const LibraryRow& right) {
+            // Installed cartridges are always grouped before catalog-only
+            // entries, regardless of which secondary sort the user chooses.
+            if ((left.game != nullptr) != (right.game != nullptr)) return left.game != nullptr;
             auto text = [](const LibraryRow& row, const QString& field) {
                 if (row.game) {
                     if (field == "publisher") return qs(row.game->publisher);
@@ -2374,8 +2312,7 @@ private:
                 table_->setItem(row, 0, disabledItem(QStringLiteral("—")));
                 table_->setItem(row, 1, disabledItem(title));
                 table_->setItem(row, 2, disabledItem(QStringLiteral("NES")));
-                table_->setItem(row, 3, disabledItem(QString(catalog.difficulty, QChar(0x2605)) +
-                    QString(5 - catalog.difficulty, QChar(0x2606))));
+                table_->setItem(row, 3, disabledItem(QString(catalog.difficulty, QChar(0x2605))));
                 table_->setItem(row, 4, disabledItem(QStringLiteral("—")));
                 auto* unavailable = new QLabel("IMPORT ROM TO PLAY");
                 unavailable->setAlignment(Qt::AlignCenter);
@@ -2407,10 +2344,10 @@ private:
             name->setForeground(QColor("#f1efe9"));
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
             table_->setItem(row, 1, name);
-            const QString rating = QString(game.difficulty, QChar(0x2605)) + QString(5 - game.difficulty, QChar(0x2606));
+            const QString rating(game.difficulty, QChar(0x2605));
             auto* difficulty = new QLabel(rating);
             difficulty->setAlignment(Qt::AlignCenter);
-            difficulty->setToolTip("Catalog reference rating; it does not change roulette odds.");
+            difficulty->setToolTip(QString("Catalog reference rating: %1 of 5; it does not change roulette odds.").arg(game.difficulty));
             difficulty->setStyleSheet("color:#e5c15b;font-size:13px;letter-spacing:1px;");
             QWidget* weightControl = nullptr;
             if (weightsEnabled_) {
@@ -2439,16 +2376,17 @@ private:
             table_->setItem(row, 2, console);
             table_->setCellWidget(row, 3, difficulty);
             table_->setCellWidget(row, 4, weightControl);
-            const bool built = game.buildFlavor == ss(buildFlavorFor(game)) &&
-                !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            const bool built = game.buildFlavor == ss(buildFlavorFor(game)) && hasExecutable;
             auto* buildActions = new QWidget;
             auto* buildLayout = new QHBoxLayout(buildActions);
             buildLayout->setContentsMargins(0, 0, 0, 0);
             buildLayout->setSpacing(4);
-            auto* native = new QPushButton(built ? "REBUILD NATIVE" : "BUILD NATIVE");
+            auto* native = new QPushButton((built || hasExecutable) ? "REBUILD NATIVE" : "BUILD NATIVE");
             native->setObjectName(built ? "secondary" : "primary");
-            native->setMinimumHeight(38);
-            native->setMinimumWidth(112);
+            native->setFixedHeight(38);
+            native->setMinimumWidth(142);
+            native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             native->setEnabled(nativeBuildEnabled_);
             native->setToolTip(nativeBuildEnabled_
                 ? "Generate C with NESRecomp and compile a native SDL game executable."
@@ -2457,7 +2395,7 @@ private:
             auto* more = new QToolButton;
             more->setText("⋯");
             more->setToolTip("More build actions");
-            more->setMinimumSize(32, 38);
+            more->setFixedSize(34, 38);
             more->setPopupMode(QToolButton::InstantPopup);
             more->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;font-size:16px;font-weight:800;} QToolButton:hover{background:#405c73;}");
             auto* buildMenu = new QMenu(more);
@@ -2478,8 +2416,9 @@ private:
             medal->setFlags(medal->flags() & ~Qt::ItemIsEditable);
             table_->setItem(row, 6, medal);
             auto* remove = new QPushButton("×");
+            remove->setFixedSize(34, 32);
             remove->setToolTip("Remove this game from the library");
-            remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#888d95;font-size:17px;padding:2px 7px;} QPushButton:hover{color:#ff7886;}");
+            remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#e5c15b;font-size:21px;font-weight:700;padding:0;} QPushButton:hover{color:#ff7886;}");
             connect(remove, &QPushButton::clicked, this, [this, id = game.id] { removeGame(id); });
             table_->setCellWidget(row, 7, remove);
             table_->setRowHeight(row, 48);
@@ -2606,25 +2545,13 @@ private:
         saveLibrary(); refreshTable();
         if (!failures.isEmpty()) QMessageBox::warning(this, "Some ROMs were not imported", failures.join('\n'));
     }
-    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false, int gameLevel = -1,
-                     std::function<void(bool)> onFinished = {}) {
-        auto completed = std::make_shared<bool>(false);
-        auto callback = std::make_shared<std::function<void(bool)>>(std::move(onFinished));
-        auto finishBuild = [completed, callback](bool success) {
-            if (*completed) return;
-            *completed = true;
-            if (*callback) {
-                auto invoke = std::move(*callback);
-                invoke(success);
-            }
-        };
+    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
         auto* game = findGame(id);
-        if (!game) { finishBuild(false); return; }
+        if (!game) return;
         const QString gameTitle = qs(game->title);
-        auto reportBuildError = [this, closeWhenDone, gameTitle, finishBuild](const QString& title, const QString& message) {
+        auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
             if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
             else QMessageBox::critical(this, title, message);
-            finishBuild(false);
         };
         const auto romHashes = hashRomFile(qs(game->romPath));
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
@@ -2645,11 +2572,11 @@ private:
         }
         QString buildRomPath;
         QString patchError;
-        if (!prepareRuntimeRom(*game, gameLevel, buildRomPath, patchError)) {
+        if (!prepareRuntimeRom(*game, buildRomPath, patchError)) {
             reportBuildError("Could not prepare game ROM", patchError);
             return;
         }
-        const QString buildFlavor = buildFlavorFor(*game, gameLevel);
+        const QString buildFlavor = buildFlavorFor(*game);
         const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
         QString patchedRunnerSource;
@@ -2692,9 +2619,8 @@ private:
         auto buildPhase = std::make_shared<bool>(false);
         connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput())); });
         connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError())); });
-        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, finishBuild, closeWhenDone, gameTitle](QProcess::ProcessError error) {
+        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) {
-                finishBuild(false);
                 outputView->appendPlainText("Could not start CMake. Check the CMake install and PATH.");
                 if (closeWhenDone && buildAllRunning_)
                     buildAllFailures_.append(gameTitle + ": Could not start CMake. Check the CMake install and PATH.");
@@ -2702,7 +2628,7 @@ private:
             }
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, finishDialog, finishBuild, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id, gameLevel](int code, QProcess::ExitStatus status) {
+            [this, process, outputView, close, finishDialog, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
                 outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
                 const bool ok = status == QProcess::NormalExit && code == 0;
@@ -2711,7 +2637,6 @@ private:
                         outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
                         if (closeWhenDone && buildAllRunning_)
                             buildAllFailures_.append(gameTitle + QString(": configuration failed (exit %1)").arg(code));
-                        finishBuild(false);
                         finishDialog();
                         return;
                     }
@@ -2740,7 +2665,6 @@ private:
                         outputView->appendPlainText("\nSDL2 development files are required for the playable windowed build. Install SDL2 and re-run BUILD NATIVE.");
                         if (closeWhenDone && buildAllRunning_)
                             buildAllFailures_.append(gameTitle + ": SDL2 development files are required for a playable native build.");
-                        finishBuild(false);
                         finishDialog();
                         return;
                     }
@@ -2753,7 +2677,6 @@ private:
                     outputView->appendPlainText(QString("\nNative compilation failed (exit %1). See the build output above.").arg(code));
                     if (closeWhenDone && buildAllRunning_)
                         buildAllFailures_.append(gameTitle + QString(": native compilation failed (exit %1)").arg(code));
-                    finishBuild(false);
                     finishDialog();
                     return;
                 }
@@ -2770,20 +2693,14 @@ private:
                     outputView->appendPlainText("\nBuild finished, but the native game executable was not found in the expected output directory.");
                     if (closeWhenDone && buildAllRunning_)
                         buildAllFailures_.append(gameTitle + ": build completed but the executable was not found.");
-                    finishBuild(false);
                     finishDialog();
                     return;
                 }
-                if (gameLevel < 0) {
-                    builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
-                    builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
-                    saveLibrary(); refreshTable();
-                }
-                outputView->appendPlainText(gameLevel < 0
-                    ? "\nNative game ready. It has been added to the roulette library."
-                    : "\nSelected native startup variant is ready.");
+                builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                saveLibrary(); refreshTable();
+                outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
                 finishDialog();
-                finishBuild(true);
             });
         connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
         connect(dialog, &QDialog::rejected, process, [process] {
@@ -2962,9 +2879,6 @@ private:
         const QString seed = QString::fromUtf8(package->seed.data(), static_cast<qsizetype>(package->seed.size()));
         auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
                                   seed, settings, this, true);
-        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
-            buildNative(gameId, false, true, level, std::move(done));
-        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         run->begin();
         run->show();
@@ -3026,9 +2940,6 @@ private:
         auto* run = new RunWindow(runGames, indexes, goal, startingLives, root.value("seed").toString(), settings,
             this, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
             std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()));
-        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
-            buildNative(gameId, false, true, level, std::move(done));
-        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         run->begin();
         run->show();
@@ -3067,9 +2978,6 @@ private:
         auto* run = new RunWindow(runGames, selected, courseGoal, livesSpin_->value(),
             seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
-        run->setNativeVariantBuilder(nativeBuildEnabled_, [this](const std::string& gameId, int level, std::function<void(bool)> done) {
-            buildNative(gameId, false, true, level, std::move(done));
-        });
         run->setAttribute(Qt::WA_DeleteOnClose);
         connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
         run->begin();

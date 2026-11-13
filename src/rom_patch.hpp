@@ -13,10 +13,11 @@ bool applyDrMarioStartupPatch(std::vector<std::uint8_t>& rom);
 // On the exact catalogued Super Mario Bros. dump, call the game's own new-game
 // start path when its title menu is ready, without simulating controller input.
 bool applySuperMarioBrosStartupPatch(std::vector<std::uint8_t>& rom);
-// Select a start area in the exact supported European Metroid image by
-// changing the verified InArea initialization immediate in a private copy.
-bool applyMetroidAreaStartupPatch(std::vector<std::uint8_t>& rom, int areaCode);
-// Force the selected opponent index in the exact European PRG-1 Punch-Out
-// fight initializer; the game's own opponent table loads the matching data.
-bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom, int opponent);
+bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom);
+// Read the selected Metroid start area from the startup selector byte at
+// $00FC in the exact European image's normal InArea initializer.
+bool applyMetroidAreaStartupPatch(std::vector<std::uint8_t>& rom);
+// Read the selected opponent from startup selector byte $00FC in the exact
+// European PRG-1 Punch-Out fight initializer.
+bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

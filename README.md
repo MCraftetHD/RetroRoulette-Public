@@ -1,6 +1,6 @@
 # Retro Roulette
 
-Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains thirteen test ROMs under `ROMs/`; public builds and packages must not distribute ROM images.
+Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains 23 exact test ROMs under `ROMs/` and the repository root; public builds and packages must not distribute ROM images.
 
 The app imports only legally obtained, exact ROM revisions in its built-in hash catalog. Build products and imported ROMs stay in per-user application data. NESRecomp is beta static-recompilation software: a catalog match does not guarantee a complete playthrough.
 
@@ -20,7 +20,7 @@ python3 scripts/build.py --target native
 
 1. Obtain a ROM you are legally allowed to use and choose **Add ROMs**. The launcher checks file size plus the full SHA-1 against the built-in catalog. Unknown, modified, and unlisted revisions are rejected before being copied.
 2. A verified match is assigned its catalog title and fixed 1–5-star normal-difficulty indicator. The player cannot edit this rating or the matched title.
-3. Use **Decompile Only** to generate and open the game-specific C output, or enable native builds in General Settings and choose **Build Native** beside the game. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for Pac-Man’s startup bypass), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
+3. Use **Decompile Only** to generate and open the game-specific C output, or enable native builds in General Settings and choose **Build Native** beside the game. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for game-specific startup/header compatibility), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
 4. After a successful build, select the game and spin up a roulette run. The game runs as a native process; the always-on-top Retro Roulette panel tracks the round and global hearts.
 
 The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 development files. If SDL2 is missing, NESRecomp can fall back to a headless build; Retro Roulette detects that and asks you to install SDL2 rather than treating it as a playable game. Unsupported mapper/board, malformed images, and other code-generation/build errors are shown in the build log.
@@ -41,7 +41,7 @@ Native game windows use NESRecomp’s SDL GameController layer. SDL-mapped contr
 
 ## Supported ROM catalog and reference ratings
 
-This test catalog contains **only the thirteen exact ROM files already in this repository**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are calculated directly from the checked-in test files and mirrored in `src/rom_catalog.cpp`.
+This test catalog contains **only the 23 exact ROM files already in this repository**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are calculated directly from the checked-in test files and mirrored in `src/rom_catalog.cpp`.
 
 The difficulty stars are fixed normal-game reference indicators, not player settings. Each imported game also has an editable relative selection weight; the stars do not influence how frequently the planner selects it.
 
@@ -53,13 +53,23 @@ The difficulty stars are fixed normal-game reference indicators, not player sett
 | Dr. Mario | ★★★★☆ | `ROMs/Dr Mario (E).nes` |
 | Super Mario Bros. | ★★★☆☆ | `ROMs/Super Mario Bros (E) [a1].nes` |
 | Excitebike | ★★☆☆☆ | `ROMs/Excitebike (E).nes` |
-| The Lion King | ★★★★☆ | `ROMs/Lion King, The (E).nes` |
 | Mario & Yoshi | ★★☆☆☆ | `ROMs/Mario & Yoshi (E) [!].nes` |
 | Ghosts’n Goblins | ★★★★★ | `ROMs/Ghosts'n Goblins (E).nes` |
 | Metroid | ★★★★☆ | `ROMs/Metroid (E) [!].nes` |
 | Mike Tyson’s Punch-Out!! | ★★★★☆ | `ROMs/Mike Tyson's Punch-Out!! (E) (PRG 1) [!].nes` |
 | Teenage Mutant Hero Turtles | ★★★★☆ | `ROMs/Teenage Mutant Hero Turtles (E).nes` |
 | Zelda II: The Adventure of Link | ★★★★★ | `ROMs/Zelda 2 - The Adventure of Link (E) (PRG 2).nes` |
+| The Adventures of Bayou Billy | ★★★☆☆ | `Adventures of Bayou Billy, The (U).nes` |
+| Castlevania | ★★★★☆ | `Castlevania (U) (PRG 1).nes` |
+| Contra | ★★★★☆ | `Contra (U).nes` |
+| Donkey Kong Classics | ★★☆☆☆ | `Donkey Kong Classics (U).nes` |
+| Ghosts’n Goblins (USA) | ★★★★★ | `Ghosts'n Goblins (U).nes` |
+| Kirby’s Adventure | ★★☆☆☆ | `Kirby's Adventure (U) (PRG 1) [!].nes` |
+| Lemmings | ★★★☆☆ | `Lemmings (U).nes` |
+| Metroid (USA) | ★★★★☆ | `Metroid (U).nes` |
+| Ninja Gaiden | ★★★★☆ | `Ninja Gaiden (U) [a2].nes` |
+| Teenage Mutant Ninja Turtles | ★★★★☆ | `Teenage Mutant Ninja Turtles (U).nes` |
+| Tetris | ★★☆☆☆ | `Tetris (U) [!].nes` |
 
 | Game | Bytes | SHA-1 checked by launcher | NESRecomp mapper |
 | --- | ---: | --- | ---: |
@@ -69,31 +79,41 @@ The difficulty stars are fixed normal-game reference indicators, not player sett
 | Dr. Mario (Europe) | 65552 | `5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2` | 1 (MMC1) |
 | Super Mario Bros. (Europe alternate 1) | 40976 | `353bc2203f8626c5a52cf1e47264acad07503c01` | 0 (NROM) |
 | Excitebike (Europe) | 24592 | `406542b9f2bd1b88ed6f3cfc58b6d55bbbbae2da` | 0 (NROM) |
-| The Lion King (Europe) | 262160 | `7841c458014849207bb63b60e1da7d5c6884c5dd` | 7 (AxROM) |
 | Mario & Yoshi (Europe) | 163856 | `9ca35258a3637b43c45ef7f17a75c7b32ea969a8` | 1 (MMC1) |
 | Ghosts’n Goblins (Europe) | 131088 | `f69210c750c8d40258d8b31e46c303ce581ce642` | 2 (UxROM) |
 | Metroid (Europe) | 131088 | `3fee66db182cfcf38249815abacf579b933896cb` | 1 (MMC1) |
 | Mike Tyson’s Punch-Out!! (Europe PRG 1) | 262160 | `fad710ce737b489b35834aaf43d6660fc3a6b79f` | 9 (MMC2) |
 | Teenage Mutant Hero Turtles (Europe) | 262160 | `1975dcab8a9ef18439fe7633b718ae283afcdd10` | 1 (MMC1) |
 | Zelda II: The Adventure of Link (Europe PRG 2) | 262160 | `354577d85f6cdaf105b708013b20ac936dc32fa1` | 1 (MMC1) |
+| The Adventures of Bayou Billy (USA) | 262160 | `7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1` | 1 (MMC1) |
+| Castlevania (USA PRG 1) | 131088 | `0d6e5910d09cba12fb8b61123e6f3087a90f503c` | 2 (UxROM) |
+| Contra (USA) | 131088 | `c9ea66bb7cb30ad5343f1721b1d4d3219859319b` | 2 (UxROM) |
+| Donkey Kong Classics (USA) | 65552 | `c44b17be729ab8dbfa534d92d931503bb42e56d4` | 0 (NROM; private legacy-header cleanup) |
+| Ghosts’n Goblins (USA) | 131088 | `1e7e0147dd9275737ca2143de2047cbc9bb12698` | 2 (UxROM) |
+| Kirby’s Adventure (USA PRG 1) | 786448 | `f324e7c8c3ad102ecdcca011ecc494f6f345d768` | 4 (MMC3) |
+| Lemmings (USA) | 262160 | `62e587ce49ff641fac3be1e6268d21038212d0fa` | 1 (MMC1) |
+| Metroid (USA) | 131088 | `166a5b1344b17f98b6b18794094f745f8a7435b8` | 1 (MMC1) |
+| Ninja Gaiden (USA alternate 2) | 262288 | `82e8d9e63a2f7cdaefc89ca3a8946b793b15db76` | 1 (MMC1) |
+| Teenage Mutant Ninja Turtles (USA) | 262160 | `6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb` | 1 (MMC1) |
+| Tetris (USA) | 49168 | `a99f922e9da20b2a27e4398348505d2e9d15271b` | 1 (MMC1) |
 
-Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. Public releases must remove the private test ROM files; CMake installs only the launcher and NESRecomp source, not the ROMs.
+Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. Donkey Kong Classics is catalogued by its original hash; its obsolete `DiskDude!` iNES header tail is cleared only in a private derived file so NESRecomp reads it as mapper 0. The imported original is never modified. Public releases must remove the private test ROM files; CMake installs only the launcher and NESRecomp source, not the ROMs.
 
 ## Roulette rules
 
 - Default goal: **30 levels**; configurable from 1 to 100.
 - Default shared life pool: **3 hearts**; configurable from 1 to 9.
 - Per-game weights are **off by default**, so every selected game has equal odds. Enable them in General Settings to edit a saved relative weight from **0% to 500%**: **100%** is baseline, higher weights make a game more common, and **0%** removes it from roulette selection without removing it from the library. Weights—not catalog stars—determine game frequency when enabled; the fixed 1–5-star rating is reference only.
-- Ramp pace can be **Steady**, **Gentle** (slow start), **Fast** (hard early), or **No ramp**. It shapes pressure and the run’s Yoshi’s Cookie, Wario’s Woods, Dr. Mario, and Super Mario Bros. level progression. A player-entered seed reproduces the same game order and level selections. Super Mario Bros. samples all 32 starts (World 1-1 through 8-4), biasing toward later worlds as the run ramps. Excitebike starts its default A-selection challenge race on track 1; The Lion King and Mario & Yoshi start in their default first-level/game-A settings.
+- Ramp pace can be **Steady**, **Gentle** (slow start), **Fast** (hard early), or **No ramp**. It shapes pressure and the run’s Yoshi’s Cookie, Wario’s Woods, Dr. Mario, and Super Mario Bros. level progression. A player-entered seed reproduces the same game order and level selections. Super Mario Bros. samples all 32 starts (World 1-1 through 8-4), biasing toward later worlds as the run ramps. Excitebike starts its default A-selection challenge race on track 1; Mario & Yoshi starts in its default game-A setting.
 - With equal positive weights, the same game is not selected twice in a row when another weighted game is available; unequal weights use the requested relative chances directly and may produce consecutive picks. Pac-Man levels advance with each roulette level. Yoshi’s Cookie gets a seeded random round/stage (all 100 combinations are eligible on every level), Wario’s Woods gets a seeded round from 1–104, Dr. Mario gets a seeded level from 0–20, Metroid samples five areas, Punch-Out samples its 14 standard opponents, Ghosts’n Goblins samples six areas, Teenage Mutant Hero Turtles samples six stages, and Zelda II samples the opening area plus six palaces. These selection sets are seeded and progression-biased; automation support is game-specific and documented below.
 - **Save Blind Seed** writes a shareable `.rrseed` file with the seed, run settings, ordered eligible game fingerprints, and their selection weights—never ROM data. **Open Blind Seed** checks that every exact supported ROM and current native build is present before starting. The shared run uses the sender’s game order, weights, ramp, length, and hearts; the run panel labels it “BLIND SEED” instead of showing the seed or previewing the upcoming game order. The current game is revealed when its level starts. The file is a portable run recipe, not an encrypted secret; the blind behavior keeps the itinerary out of the app’s run panel. Recipients must separately import and build the same ROMs; see the [Blind Seed Sharing Guide](docs/BLIND_SEED_GUIDE.md) for both sides of the workflow.
 - **Next Game · Level Cleared** advances to the next native game. **Lose a Heart** spends one global heart and retries the current level; zero hearts ends the run. If a game window is closed unexpectedly, **Reopen Game** appears beside the heart counter to restart the current level.
 - **Full Pause** freezes guest emulation and pauses audio; the run timer stops until resumed. Each manually cleared level saves a runner state plus run metadata in app data. **Resume Saved Level** in the launcher restores the latest checkpoint; clear the restored level again to continue. Current native runners are required.
 - **Custom Soundboard** lets players add, preview, replace, or clear their own sounds for level clears and lost lives. No sounds are bundled or assigned by default. The launcher imports and stores user-selected files in app data; common WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, and WMA formats are offered, with decoding dependent on the Qt Multimedia codecs available on the system.
-- Startup button schedules are finite and release back to live SDL controller input; automated ROM edits are hash-checked and written to private copies, leaving imported images unchanged. Metroid has a per-area ROM patch; Norfair was confirmed in a headless run. When native builds are enabled, Metroid and Punch-Out!! compile/cache the selected area/opponent variant on first use rather than blocking roulette startup on a missing variant. The Punch-Out!! patch itself remains runtime-unverified. Excitebike, The Lion King, and Mario & Yoshi retain their tested default starts. Ghosts’n Goblins’ title code now holds Right continuously across its B taps, but alternate-area selection is unverified. Teenage Mutant Hero Turtles was manually entered into Area 1 gameplay, but the generated planner-selected stage route is unverified. Zelda II’s manual registration/start sequence entered AAA and reached North Palace; the new launcher schedule and save detection remain unverified. The roulette planner’s Zelda II palace choice is not applied yet.
+- Startup button schedules are finite and release back to live SDL controller input; automated ROM edits are hash-checked and written to private copies, leaving imported images unchanged. Metroid has a per-area ROM patch; Norfair was confirmed in a headless run. When native builds are enabled, Metroid and Punch-Out!! compile/cache the selected area/opponent variant on first use rather than blocking roulette startup on a missing variant. The Punch-Out!! patch itself remains runtime-unverified. Excitebike and Mario & Yoshi retain their tested default starts. Ghosts’n Goblins’ title code now holds Right continuously across its B taps, but alternate-area selection is unverified. Teenage Mutant Hero Turtles was manually entered into Area 1 gameplay, but the generated planner-selected stage route is unverified. Zelda II’s manual registration/start sequence entered AAA and reached North Palace; the new launcher schedule and save detection remain unverified. The roulette planner’s Zelda II palace choice is not applied yet.
 - Hold **Tab** (or the controller’s right trigger) to fast-forward. Newly built runners keep audio audible in fast-forward while capping queued sound to about 100 ms to avoid growing latency; at high speed, excess audio frames may be dropped. Rebuild existing native games after updating the launcher to use this audio behavior, full-pause controls, background gamepad input while the run panel is on top, and cheat-only startup schedules that preserve live controller input; rebuild existing native games to receive these runner fixes.
 - The launcher does not yet detect level completion/death automatically. After clearing a level, use **Next Game · Level Cleared** in the overlay; the next roulette game then launches.
-- Library filters cover genre, console, publisher, series, release-year range, minimum reference stars, native-build status, and run-pool state. Genre tags include sidescroller, platformer, beat ’em up, metroidvania, action-adventure, RPG, adventure, puzzle, and puzzle-adventure, plus arcade/action/maze/strategy. Filters only change row visibility; **USE** checkboxes decide run inclusion. Sorting is a separate control: reorder the complete library by title, publisher, console, series, release year, stars, run weight, or build status, ascending or descending. Sorting never hides games or changes roulette selection order. The thirteen currently supported NES games match the racing/sports/boxing/arcade/action/maze/platformer/side-scroller/puzzle/strategy tags; the other genre filters will be empty until matching games are catalogued. Release years mean first NES/Famicom release year; stars are reference difficulty, not roulette odds. The current build targets NES; other consoles are future work.
+- Library filters cover genre, console, publisher, series, release-year range, minimum reference stars, native-build status, and run-pool state. Genre tags include sidescroller, platformer, beat ’em up, metroidvania, action-adventure, RPG, adventure, puzzle, and puzzle-adventure, plus arcade/action/maze/strategy. Filters only change row visibility; **USE** checkboxes decide run inclusion. Sorting is a separate control: reorder the complete library by title, publisher, console, series, release year, stars, run weight, or build status, ascending or descending. Sorting never hides games or changes roulette selection order. The 23 currently supported NES ROMs match the racing/sports/boxing/arcade/action/maze/platformer/side-scroller/puzzle/strategy/beat ’em up/run-and-gun/adventure tags; the other genre filters will be empty until matching games are catalogued. Release years mean first NES/Famicom release year; stars are reference difficulty, not roulette odds. The current build targets NES; other consoles are future work.
 - ROMs, built executables, and settings are kept in per-user app-data directories.
 
 ## NESRecomp integration and compatibility

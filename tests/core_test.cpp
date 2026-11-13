@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -83,47 +84,54 @@ int main() {
     std::vector<std::uint8_t> shortSmb(smbPatchOffset + 4, 0);
     check(!rr::applySuperMarioBrosStartupPatch(shortSmb));
 
+    std::vector<std::uint8_t> dkHeader(16, 0);
+    const std::uint8_t dkOriginalHeader[] = {0x4E, 0x45, 0x53, 0x1A, 0x02, 0x04, 0x00,
+        'D', 'i', 's', 'k', 'D', 'u', 'd', 'e', '!'};
+    std::copy(std::begin(dkOriginalHeader), std::end(dkOriginalHeader), dkHeader.begin());
+    const auto dkOriginal = dkHeader;
+    check(rr::applyDonkeyKongClassicsHeaderFix(dkHeader));
+    check(std::equal(dkHeader.begin(), dkHeader.begin() + 7, dkOriginal.begin()));
+    check(std::all_of(dkHeader.begin() + 7, dkHeader.end(), [](std::uint8_t byte) { return byte == 0; }));
+    auto wrongDkHeader = dkOriginal;
+    wrongDkHeader[15] ^= 1;
+    const auto wrongDkBefore = wrongDkHeader;
+    check(!rr::applyDonkeyKongClassicsHeaderFix(wrongDkHeader));
+    check(wrongDkHeader == wrongDkBefore);
+    std::vector<std::uint8_t> shortDkHeader(15, 0);
+    check(!rr::applyDonkeyKongClassicsHeaderFix(shortDkHeader));
+
     constexpr std::size_t metroidPatchOffset = 0xD3D;
     std::vector<std::uint8_t> metroidFixture(metroidPatchOffset + 4, 0xA5);
     const std::uint8_t metroidExpected[] = {0x29, 0x3F, 0x85, 0x74};
     std::copy(std::begin(metroidExpected), std::end(metroidExpected), metroidFixture.begin() + metroidPatchOffset);
     const auto metroidOriginal = metroidFixture;
-    check(rr::applyMetroidAreaStartupPatch(metroidFixture, 0x11));
-    check(metroidFixture[metroidPatchOffset] == 0xA9 && metroidFixture[metroidPatchOffset + 1] == 0x11);
+    check(rr::applyMetroidAreaStartupPatch(metroidFixture));
+    check(metroidFixture[metroidPatchOffset] == 0xA5 && metroidFixture[metroidPatchOffset + 1] == 0xFC);
     check(metroidFixture[metroidPatchOffset + 2] == 0x85 && metroidFixture[metroidPatchOffset + 3] == 0x74);
     for (std::size_t i = 0; i < metroidFixture.size(); ++i)
         if (i < metroidPatchOffset || i >= metroidPatchOffset + 2) check(metroidFixture[i] == metroidOriginal[i]);
     auto wrongMetroid = metroidOriginal;
     wrongMetroid[metroidPatchOffset] ^= 0x01;
     const auto wrongMetroidBefore = wrongMetroid;
-    check(!rr::applyMetroidAreaStartupPatch(wrongMetroid, 0x11));
+    check(!rr::applyMetroidAreaStartupPatch(wrongMetroid));
     check(wrongMetroid == wrongMetroidBefore);
-    auto invalidArea = metroidOriginal;
-    check(!rr::applyMetroidAreaStartupPatch(invalidArea, 0x0F));
-    check(invalidArea == metroidOriginal);
-    check(!rr::applyMetroidAreaStartupPatch(invalidArea, 0x15));
-    check(invalidArea == metroidOriginal);
     std::vector<std::uint8_t> shortMetroid(metroidPatchOffset + 3, 0);
-    check(!rr::applyMetroidAreaStartupPatch(shortMetroid, 0x11));
+    check(!rr::applyMetroidAreaStartupPatch(shortMetroid));
 
     constexpr std::size_t punchPatchOffset = 0x1AAFD;
     std::vector<std::uint8_t> punchFixture(punchPatchOffset + 2, 0xA5);
     punchFixture[punchPatchOffset] = 0xA5;
     punchFixture[punchPatchOffset + 1] = 0x01;
     const auto punchOriginal = punchFixture;
-    check(rr::applyPunchOutOpponentStartupPatch(punchFixture, 2));
-    check(punchFixture[punchPatchOffset] == 0xA9 && punchFixture[punchPatchOffset + 1] == 2);
+    check(rr::applyPunchOutOpponentStartupPatch(punchFixture));
+    check(punchFixture[punchPatchOffset] == 0xA5 && punchFixture[punchPatchOffset + 1] == 0xFC);
     for (std::size_t i = 0; i < punchFixture.size(); ++i)
         if (i < punchPatchOffset || i >= punchPatchOffset + 2) check(punchFixture[i] == punchOriginal[i]);
     auto wrongPunch = punchOriginal;
     wrongPunch[punchPatchOffset + 1] ^= 0x01;
     const auto wrongPunchBefore = wrongPunch;
-    check(!rr::applyPunchOutOpponentStartupPatch(wrongPunch, 2));
+    check(!rr::applyPunchOutOpponentStartupPatch(wrongPunch));
     check(wrongPunch == wrongPunchBefore);
-    auto invalidOpponent = punchOriginal;
-    check(!rr::applyPunchOutOpponentStartupPatch(invalidOpponent, -1));
-    check(!rr::applyPunchOutOpponentStartupPatch(invalidOpponent, 14));
-    check(invalidOpponent == punchOriginal);
 
     const std::string runnerAudioFixture =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
@@ -165,7 +173,7 @@ int main() {
         "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
     const auto patchedController = rr::patchRunnerBackgroundControllerInput(runnerControllerFixture);
     check(patchedController.has_value());
-    check(patchedController->find("SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");") != std::string::npos);
+    check(patchedController->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
     check(patchedController->find("if (s_hidden)") == std::string::npos);
     check(!rr::patchRunnerBackgroundControllerInput("different upstream source"));
     const std::string windowInputFixture =
@@ -174,7 +182,9 @@ int main() {
         "    return true;";
     const auto patchedWindowInput = rr::patchWindowInputControllerPassthrough(windowInputFixture);
     check(patchedWindowInput.has_value());
-    check(patchedWindowInput->find("if (input_count > 0 && input_next < input_count) memcpy(buttons, input_held") != std::string::npos);
+    check(patchedWindowInput->find("buttons[i] |= input_held[i];") != std::string::npos);
+    check(patchedWindowInput->find("if (input_count > 0 && input_next < input_count) {") != std::string::npos);
+    check(patchedWindowInput->find("memcpy(buttons, input_held") == std::string::npos);
     check(patchedWindowInput->find("return input_count > 0 && input_next < input_count;") != std::string::npos);
     check(patchedWindowInput->find("if (disk_event_count) disk_tick(frame);") != std::string::npos);
     check(!rr::patchWindowInputControllerPassthrough("different upstream source"));
@@ -188,7 +198,7 @@ int main() {
     const auto actualRunnerPatch = rr::patchRunnerBackgroundControllerInput(upstreamRunner);
     const auto actualHostPatch = rr::patchWindowInputControllerPassthrough(upstreamHost);
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
-    check(actualRunnerPatch->find("SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");") != std::string::npos);
+    check(actualRunnerPatch->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
     check(actualRunnerPatch->find("if (s_hidden) SDL_SetHint") == std::string::npos);
     check(actualHostPatch->find("input_next < input_count") != std::string::npos);
     check(upstreamRunner.find("SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED") != std::string::npos);
@@ -241,9 +251,6 @@ int main() {
     const auto* excitebike = rr::findSupportedRom(24592, "406542b9f2bd1b88ed6f3cfc58b6d55bbbbae2da");
     check(excitebike && excitebike->gameTitle == "Excitebike" && excitebike->revision == "Europe");
     check(std::find(excitebike->genres.begin(), excitebike->genres.end(), "Racing") != excitebike->genres.end());
-    const auto* lionKing = rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd");
-    check(lionKing && lionKing->gameTitle == "The Lion King" && lionKing->revision == "Europe");
-    check(std::find(lionKing->genres.begin(), lionKing->genres.end(), "Platformer") != lionKing->genres.end());
     const auto* marioYoshi = rr::findSupportedRom(163856, "9ca35258a3637b43c45ef7f17a75c7b32ea969a8");
     check(marioYoshi && marioYoshi->gameTitle == "Mario & Yoshi" && marioYoshi->revision == "Europe");
     check(std::find(marioYoshi->genres.begin(), marioYoshi->genres.end(), "Puzzle") != marioYoshi->genres.end());
@@ -258,6 +265,23 @@ int main() {
     check(turtles && turtles->gameTitle == "Teenage Mutant Hero Turtles" && turtles->revision == "Europe");
     const auto* zelda2 = rr::findSupportedRom(262160, "354577d85f6cdaf105b708013b20ac936dc32fa1");
     check(zelda2 && zelda2->gameTitle == "Zelda II: The Adventure of Link" && zelda2->revision == "Europe (PRG 2)");
+    const std::vector<std::pair<std::uint64_t, std::string>> newRepositoryRoms{
+        {262160, "7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1"},
+        {131088, "0d6e5910d09cba12fb8b61123e6f3087a90f503c"},
+        {131088, "c9ea66bb7cb30ad5343f1721b1d4d3219859319b"},
+        {65552, "c44b17be729ab8dbfa534d92d931503bb42e56d4"},
+        {131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698"},
+        {786448, "f324e7c8c3ad102ecdcca011ecc494f6f345d768"},
+        {262160, "62e587ce49ff641fac3be1e6268d21038212d0fa"},
+        {131088, "166a5b1344b17f98b6b18794094f745f8a7435b8"},
+        {262288, "82e8d9e63a2f7cdaefc89ca3a8946b793b15db76"},
+        {262160, "6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb"},
+        {49168, "a99f922e9da20b2a27e4398348505d2e9d15271b"},
+    };
+    for (const auto& fingerprint : newRepositoryRoms)
+        check(rr::findSupportedRom(fingerprint.first, fingerprint.second) != nullptr);
+    check(rr::findSupportedRom(131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698")->gameTitle == "Ghosts’n Goblins (USA)");
+    check(rr::findSupportedRom(131088, "166a5b1344b17f98b6b18794094f745f8a7435b8")->gameTitle == "Metroid (USA)");
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
@@ -267,7 +291,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(catalogTitles.size() == 13);
+    check(rr::supportedRoms().size() == 23);
+    check(catalogTitles.size() == 23);
+    check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
         {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},

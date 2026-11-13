@@ -141,9 +141,9 @@ std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_
         "     * input for an unfocused application unless told otherwise. */\n"
         "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
     constexpr std::string_view replacement =
-        "    /* The launcher run panel can stay above this window. Keep gamepad\n"
-        "     * input active even while the native game is not the focused window. */\n"
-        "    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
+        "    /* The launcher run panel can stay above this window. Force SDL to keep\n"
+        "     * gamepad events available even while the native game is unfocused. */\n"
+        "    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);";
     const std::size_t at = source.find(original);
     if (at == std::string_view::npos || source.find(original, at + original.size()) != std::string_view::npos)
         return std::nullopt;
@@ -158,8 +158,14 @@ std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string
         "    if (disk_event_count) disk_tick(frame);\n"
         "    return true;";
     constexpr std::string_view replacement =
-        "    /* Cheat-only routes and finished finite button schedules preserve live SDL pad input. */\n"
-        "    if (input_count > 0 && input_next < input_count) memcpy(buttons, input_held, count < 4 ? count : 4);\n"
+        "    /* Blend startup buttons with live SDL input instead of masking the player's pad. */\n"
+        "    if (input_count > 0 && input_next < input_count) {\n"
+        "        for (size_t i = 0; i < count && i < 4; ++i) {\n"
+        "            buttons[i] |= input_held[i];\n"
+        "            if ((buttons[i] & 0x0C) == 0x0C) buttons[i] &= (uint8_t)~0x0C;\n"
+        "            if ((buttons[i] & 0x03) == 0x03) buttons[i] &= (uint8_t)~0x03;\n"
+        "        }\n"
+        "    }\n"
         "    if (disk_event_count) disk_tick(frame);\n"
         "    return input_count > 0 && input_next < input_count;";
     const std::size_t at = source.find(original);
