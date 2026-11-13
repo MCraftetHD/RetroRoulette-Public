@@ -104,6 +104,16 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                 levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 4.0));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
+        } else if (games[gameIndex].title == "Super Mario Bros.") {
+            // The supported ROM contains eight worlds of four levels each.
+            // Sample all 32 starts, with the ramp biasing toward later worlds.
+            std::vector<double> levelWeights;
+            levelWeights.reserve(32);
+            const double targetLevel = rampProgress * 31.0;
+            for (int level = 0; level < 32; ++level)
+                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 5.0));
+            std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
+            gameLevel = chooseLevel(rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});

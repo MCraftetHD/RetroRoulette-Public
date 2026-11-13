@@ -17,6 +17,8 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Nintendo", "Yoshi", 1992, {"Puzzle", "Strategy"}},
         {"Dr. Mario", "Europe", 65552, "5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2", 4,
          "Nintendo", "Dr. Mario", 1990, {"Puzzle", "Strategy"}},
+        {"Super Mario Bros.", "Europe (alternate 1)", 40976, "353bc2203f8626c5a52cf1e47264acad07503c01", 3,
+         "Nintendo", "Super Mario Bros.", 1987, {"Action", "Platformer", "Side-scroller"}},
     };
     return catalog;
 }

@@ -119,6 +119,7 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
 QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
@@ -140,21 +141,24 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         error = "The local ROM no longer matches the exact supported catalog entry.";
         return false;
     }
-    if (game.title != "Pac-Man" && game.title != "Dr. Mario") {
+    const bool pacman = game.title == "Pac-Man";
+    const bool drMario = game.title == "Dr. Mario";
+    const bool smb = game.title == "Super Mario Bros.";
+    if (!pacman && !drMario && !smb) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
     std::vector<std::uint8_t> patched(image.begin(), image.end());
-    const bool patchApplied = game.title == "Pac-Man"
-        ? rr::applyPacmanStartupPatch(patched)
-        : rr::applyDrMarioStartupPatch(patched);
+    const bool patchApplied = pacman ? rr::applyPacmanStartupPatch(patched)
+        : drMario ? rr::applyDrMarioStartupPatch(patched)
+        : rr::applySuperMarioBrosStartupPatch(patched);
     if (!patchApplied) {
-        error = game.title == "Pac-Man"
-            ? "The catalogued Pac-Man startup instruction did not match; no ROM was changed."
-            : "The catalogued Dr. Mario startup instructions did not match; no ROM was changed.";
+        error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
+            .arg(qs(game.title));
         return false;
     }
-    const QString patchName = game.title == "Pac-Man" ? QStringLiteral("pacman-start") : QStringLiteral("dr-mario-start");
+    const QString patchName = pacman ? QStringLiteral("pacman-start")
+        : drMario ? QStringLiteral("dr-mario-start") : QStringLiteral("smb-start");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the private runtime-ROM directory.";
@@ -164,29 +168,54 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     if (!output.open(QIODevice::WriteOnly) ||
         output.write(reinterpret_cast<const char*>(patched.data()), static_cast<qint64>(patched.size())) != static_cast<qint64>(patched.size()) ||
         !output.commit()) {
-        error = "Could not write the private Pac-Man startup-patched ROM copy.";
+        error = "Could not write the private startup-patched ROM copy.";
         return false;
     }
     runtimePath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
 bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& inputPath, QString& error) {
-    if (game.title != "Dr. Mario") return true;
-    if (stage.gameLevel < 0 || stage.gameLevel > 20) {
-        error = "The selected Dr. Mario level is outside the supported 0–20 range.";
+    if (game.title == "Dr. Mario") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 20) {
+            error = "The selected Dr. Mario level is outside the supported 0–20 range.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-level-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Dr. Mario startup schedule.";
+            return false;
+        }
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n100 UNHOLD 0316\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Dr. Mario RAM startup schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title != "Super Mario Bros.") return true;
+    if (stage.gameLevel < 0 || stage.gameLevel > 31) {
+        error = "The selected Super Mario Bros. world/level is outside the supported 1-1 through 8-4 range.";
         return false;
     }
+    const int world = stage.gameLevel / 4;
+    const int level = stage.gameLevel % 4;
     const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
-        QStringLiteral("-level-%1.input").arg(stage.gameLevel);
+        QStringLiteral("-world-%1-level-%2.input").arg(world + 1).arg(level + 1);
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-        error = "Could not create the private Dr. Mario startup schedule.";
+        error = "Could not create the private Super Mario Bros. startup schedule.";
         return false;
     }
     QSaveFile output(destination);
-    const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n100 UNHOLD 0316\n")
-        .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+    const QByteArray schedule = QStringLiteral(
+        "0 POKE 07FC 00\n0 HOLD 075F %1\n0 HOLD 0760 %2\n0 HOLD 075C %2\n"
+        "120 UNHOLD 075F\n120 UNHOLD 0760\n120 UNHOLD 075C\n")
+        .arg(world, 2, 16, QChar('0')).arg(level, 2, 16, QChar('0')).toUpper().toLatin1();
     if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
-        error = "Could not write the private Dr. Mario RAM startup schedule.";
+        error = "Could not write the private Super Mario Bros. RAM startup schedule.";
         return false;
     }
     inputPath = QFileInfo(destination).absoluteFilePath();
@@ -445,6 +474,9 @@ public:
                     statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
                 else if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Dr. Mario · level %1 started through RAM state; controller remains manual").arg(stage.gameLevel));
+                else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected by startup patch; controls remain manual")
+                        .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 return;
@@ -529,6 +561,9 @@ public:
             } else if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
                 statusLabel_->setText(QString("Dr. Mario · level %1 started from an input-free RAM selection")
                     .arg(stage.gameLevel));
+            } else if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 started by verified title patch")
+                    .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -570,6 +605,9 @@ public:
                 const auto& stage = stages_.at(stage_);
                 if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Dr. Mario · level %1 selected; controls remain manual").arg(stage.gameLevel));
+                else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
+                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; controls remain manual")
+                        .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Native game running");
             }
@@ -957,6 +995,11 @@ private:
             subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Super Mario Bros.") {
+            subtitleLabel_->setText(QString("%1 · World %2-%3 · catalog stars %4/5 (reference) · pressure %5/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel / 4 + 1),
+                     QString::number(stage.gameLevel % 4 + 1), QString::number(game.difficulty),
+                     QString::number(stage.pressure)));
         } else if (mode_ != RunMode::SoftcoreMedals) {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -1014,7 +1057,7 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
-        if (game.title == "Dr. Mario" && resumeStatePath_.isEmpty()) {
+        if ((game.title == "Dr. Mario" || game.title == "Super Mario Bros.") && resumeStatePath_.isEmpty()) {
             QString inputPath;
             QString inputError;
             if (!prepareRuntimeInput(game, stage, inputPath, inputError)) {
@@ -1022,7 +1065,7 @@ private:
                 return;
             }
             // --input forces NESRecomp's host into headless mode (600 frames
-            // by default); keep the scripted RAM cheats but use the SDL window.
+            // by default); use --window-input for scheduled startup RAM cheats.
             arguments << "--window-input" << inputPath;
         }
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);

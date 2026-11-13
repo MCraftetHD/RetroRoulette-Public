@@ -1,0 +1,89 @@
+# Building Retro Roulette
+
+This guide covers source builds for Linux and Windows, Linux-to-Windows cross-builds, packaging, and development tests. Public releases must not distribute the private test ROM files in the development checkout.
+
+## Fast path: build on your current OS
+
+Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`), and Python 3.11+ for native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
+
+```sh
+git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
+cd retro-roulette
+python3 scripts/build.py --target native
+```
+
+For an existing checkout, run `git submodule update --init --recursive` first. The launcher and core tests are built; tests run automatically. On Windows, use **Developer PowerShell for Visual Studio 2022** with the MSVC x64 workload and a matching Qt 6 MSVC kit on `CMAKE_PREFIX_PATH` (or pass `--qt-root`). See [Windows source-build steps](WINDOWS_GUIDE.md) for the Qt installer setup.
+
+### Linux prerequisites by distribution
+
+Install the native desktop dependencies before building. Package names can vary by release and repository configuration.
+
+| Distribution | Packages |
+| --- | --- |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git python3 qt6-base-dev qtmultimedia6-dev libsdl2-dev` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git python3 qt6-qtbase-devel qt6-qtmultimedia-devel SDL2-devel` |
+| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git python qt6-base qt6-multimedia sdl2` |
+| openSUSE | `sudo zypper install gcc-c++ cmake ninja git python311 qt6-base-devel qt6-multimedia-devel libSDL2-devel` |
+
+The builder also supports `--install-deps` on Debian/Ubuntu, Fedora/RHEL-family, Arch-family, and openSUSE hosts. It uses the detected package manager and asks for `sudo`; inspect the package list first if you prefer to install dependencies yourself:
+
+```sh
+python3 scripts/build.py --target native --install-deps
+```
+
+## Linux and Windows builds
+
+`scripts/build.py` is the common entry point. It builds for the host by default, or can build both native Linux and Windows x64 from a Linux host:
+
+```sh
+# Linux native build (default target)
+python3 scripts/build.py
+
+# Linux native build plus Windows x64 cross-build
+python3 scripts/build.py --target all
+
+# Windows x64 only: native MSVC build on Windows;
+# MinGW cross-build on Linux
+python3 scripts/build.py --target windows
+```
+
+On Windows, `--target all` means the native Windows build; cross-compiling Linux binaries requires a Linux host. Build output goes under `build-all/` by default; override it with `--build-root PATH`. The native Windows build expects a configured MSVC Developer PowerShell and Qt 6 MSVC kit. For example:
+
+```powershell
+$env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_64'
+py -3.11 scripts/build.py --target native
+```
+
+For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, and `Multimedia` modules. The launcher executable is under `build-all/windows-native/` (with a `Release/` subfolder for Visual Studio generators). See the [Windows Guide](WINDOWS_GUIDE.md) for portable deployment with `windeployqt`, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
+
+## Linux-to-Windows cross-build
+
+The MinGW cross-build uses vcpkg's community `x64-mingw-dynamic` triplet. The common builder can install Linux host tools and the MinGW compiler for supported distributions, then clone and bootstrap vcpkg. Review the package list if you prefer to install prerequisites manually.
+
+| Distribution | Cross-build packages |
+| --- | --- |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git curl zip unzip pkg-config mingw-w64 nasm autoconf autoconf-archive automake libtool` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git curl zip unzip pkgconf-pkg-config mingw64-gcc-c++ nasm autoconf autoconf-archive automake libtool` |
+| Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git curl zip unzip pkgconf mingw-w64-gcc nasm autoconf autoconf-archive automake libtool` |
+| openSUSE | `sudo zypper install gcc-c++ cmake ninja git curl zip unzip pkg-config mingw64-cross-gcc-c++ nasm autoconf autoconf-archive automake libtool` |
+
+The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Qt Multimedia's FFmpeg dependency also needs `nasm` for the MinGW target. If either set is missing, vcpkg stops before building Qt. The Windows-only `windeployqt` feature warning on the Linux host is expected; the cross-build script passes vcpkg's `--allow-unsupported` flag and still builds the Windows target packages.
+
+One command installs supported Linux prerequisites, bootstraps `~/vcpkg`, builds Linux and Windows x64, then creates a portable Windows ZIP:
+
+```sh
+python3 scripts/build.py --target all --install-deps --bootstrap-vcpkg \
+  --package-windows release/RetroRoulette-windows-x64.zip
+```
+
+The vcpkg checkout defaults to `~/vcpkg`; set `VCPKG_ROOT` or pass `--vcpkg-root PATH` to reuse a different checkout. `scripts/build-windows-mingw.sh [build-dir]` remains available for the Windows cross-build alone; it checks the MinGW compiler, community triplet, and host-side autotools before invoking vcpkg. `scripts/package-windows-mingw.sh <build-dir> <vcpkg-root> <output-zip>` can package an existing cross-build. The ZIP contains the launcher, Qt runtime/plugins, and NESRecomp support source, but no ROMs. MinGW builds are not MSVC builds; native game runners on Windows require the MSVC tools described in the [Windows Guide](WINDOWS_GUIDE.md).
+
+## Development tests
+
+The deterministic run planner and fixed-rating catalog have a small C++ test target:
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
