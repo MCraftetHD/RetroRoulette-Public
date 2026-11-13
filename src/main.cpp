@@ -133,7 +133,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-legacy-header-fix-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");

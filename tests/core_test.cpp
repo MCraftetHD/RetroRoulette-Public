@@ -90,7 +90,8 @@ int main() {
     std::copy(std::begin(dkOriginalHeader), std::end(dkOriginalHeader), dkHeader.begin());
     const auto dkOriginal = dkHeader;
     check(rr::applyDonkeyKongClassicsHeaderFix(dkHeader));
-    check(std::equal(dkHeader.begin(), dkHeader.begin() + 7, dkOriginal.begin()));
+    check(std::equal(dkHeader.begin(), dkHeader.begin() + 6, dkOriginal.begin()));
+    check(dkHeader[6] == 0x30); // Repair the four-bank CHR cart as CNROM mapper 3.
     check(std::all_of(dkHeader.begin() + 7, dkHeader.end(), [](std::uint8_t byte) { return byte == 0; }));
     auto wrongDkHeader = dkOriginal;
     wrongDkHeader[15] ^= 1;
