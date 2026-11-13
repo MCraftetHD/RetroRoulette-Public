@@ -14,4 +14,6 @@ std::optional<std::string> patchRunnerVisualHold(std::string_view source);
 std::optional<std::string> patchRunnerFullPause(std::string_view source);
 // Keep SDL gamepad input available when the always-on-top launcher panel owns focus.
 std::optional<std::string> patchRunnerBackgroundControllerInput(std::string_view source);
+// Do not let a RAM-cheat-only window schedule replace live controller input.
+std::optional<std::string> patchWindowInputControllerPassthrough(std::string_view source);
 } // namespace rr

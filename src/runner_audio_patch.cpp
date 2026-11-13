@@ -151,3 +151,21 @@ std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_
     patched.replace(at, original.size(), replacement);
     return patched;
 }
+
+std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string_view source) {
+    constexpr std::string_view original =
+        "    memcpy(buttons, input_held, count < 4 ? count : 4);\n"
+        "    if (disk_event_count) disk_tick(frame);\n"
+        "    return true;";
+    constexpr std::string_view replacement =
+        "    /* Cheat-only and disk-only schedules must not replace live SDL pad input. */\n"
+        "    if (input_count > 0) memcpy(buttons, input_held, count < 4 ? count : 4);\n"
+        "    if (disk_event_count) disk_tick(frame);\n"
+        "    return input_count > 0;";
+    const std::size_t at = source.find(original);
+    if (at == std::string_view::npos || source.find(original, at + original.size()) != std::string_view::npos)
+        return std::nullopt;
+    std::string patched(source);
+    patched.replace(at, original.size(), replacement);
+    return patched;
+}
