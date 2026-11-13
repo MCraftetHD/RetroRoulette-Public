@@ -107,6 +107,15 @@ int main() {
     check(patchedPause->find("if (!s_rr_full_paused && (online || (!open && !inactive)))") != std::string::npos);
     check(patchedPause->find("!dev || s_rr_full_paused || open") != std::string::npos);
     check(!rr::patchRunnerFullPause("different upstream source"));
+    const std::string runnerControllerFixture =
+        "    /* A hidden window never has the keyboard focus, and SDL drops controller\n"
+        "     * input for an unfocused application unless told otherwise. */\n"
+        "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
+    const auto patchedController = rr::patchRunnerBackgroundControllerInput(runnerControllerFixture);
+    check(patchedController.has_value());
+    check(patchedController->find("SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");") != std::string::npos);
+    check(patchedController->find("if (s_hidden)") == std::string::npos);
+    check(!rr::patchRunnerBackgroundControllerInput("different upstream source"));
 
     rr::SharedSeedPackage sharedSeed;
     sharedSeed.seed = "blind-seed-42";
