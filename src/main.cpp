@@ -1021,7 +1021,9 @@ private:
                 statusLabel_->setText(inputError);
                 return;
             }
-            arguments << "--input" << inputPath;
+            // --input forces NESRecomp's host into headless mode (600 frames
+            // by default); keep the scripted RAM cheats but use the SDL window.
+            arguments << "--window-input" << inputPath;
         }
         if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
         reopenButton_->hide();
