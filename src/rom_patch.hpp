@@ -20,4 +20,7 @@ bool applyMetroidAreaStartupPatch(std::vector<std::uint8_t>& rom);
 // Read the selected opponent from startup selector byte $00FC in the exact
 // European PRG-1 Punch-Out fight initializer.
 bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom);
+// On the exact supported US Ghosts'n Goblins image, source the normal stage
+// selector immediate from $00FC so one native build can enter any stage.
+bool applyGhostsNGoblinsStageStartupPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

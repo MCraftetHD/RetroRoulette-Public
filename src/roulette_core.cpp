@@ -80,7 +80,11 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         std::discrete_distribution<std::size_t> choose(weights.begin(), weights.end());
         const auto gameIndex = candidates[choose(rng)];
         int gameLevel = -1;
-        if (games[gameIndex].title == "Pac-Man") {
+        if (games[gameIndex].title == "Donkey Kong Classics") {
+            // All four built-in modes stay selectable: Donkey Kong / Donkey
+            // Kong Jr, each with Game A (easier) or Game B (harder).
+            gameLevel = chooseBiasedLevel(3, 0.8, rampProgress, rng);
+        } else if (games[gameIndex].title == "Pac-Man") {
             gameLevel = std::min(static_cast<int>(i), 254);
         } else if (games[gameIndex].title == "Yoshi’s Cookie") {
             // Sample every one of the 100 round/stage combinations at every
@@ -127,20 +131,37 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // Brinstar, Norfair, Kraid, Tourian, and Ridley areas on the exact
             // PAL ROM; its private startup route uses the normal new-game path.
             gameLevel = chooseBiasedLevel(4, 1.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Ninja Gaiden") {
+            // The supported alternate-2 ROM exposes 22 stages (1-1 through
+            // 6-5) via current-stage byte $006D. The launcher biases later
+            // selections toward later, tougher acts as the gauntlet advances.
+            gameLevel = chooseBiasedLevel(21, 3.0, rampProgress, rng);
         } else if (games[gameIndex].title == "Mike Tyson’s Punch-Out!!") {
             // The exact PRG-1 ROM's supported opponent table has 14 standard
             // match IDs (Glass Joe through Tyson), keyed by RAM $0001.
             gameLevel = chooseBiasedLevel(13, 2.5, rampProgress, rng);
-        } else if (games[gameIndex].title == "Ghosts’n Goblins") {
-            // The advertised multi-area code does not reliably enter play on
-            // this ROM, so only the verified default first area is selected.
-            gameLevel = 0;
+        } else if (games[gameIndex].title == "Ghosts’n Goblins (USA)") {
+            // Eleven stage starts (1A, 1B, 1C, 2A, 2B, 2C, 3A, 3B,
+            // 4A, 5 and 6) were verified in the native runner. Bias later
+            // stages as the roulette ramps; unrendered starts are excluded.
+            gameLevel = chooseBiasedLevel(10, 2.0, rampProgress, rng);
         } else if (games[gameIndex].title == "Teenage Mutant Hero Turtles") {
             // The European original has six stages and a title-screen stage code.
             gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
         } else if (games[gameIndex].title == "Zelda II: The Adventure of Link") {
             // The opening area followed by six palaces.
             gameLevel = chooseBiasedLevel(6, 1.5, rampProgress, rng);
+        } else if (games[gameIndex].title == "Contra") {
+            // RAM $0030 selects one of the eight stages (0-based).
+            gameLevel = chooseBiasedLevel(7, 1.4, rampProgress, rng);
+        } else if (games[gameIndex].title == "Tetris") {
+            // Nintendo Tetris starts at speed levels 0..19; bias toward faster
+            // starting speeds later in the gauntlet.
+            gameLevel = chooseBiasedLevel(19, 3.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Lemmings") {
+            // 120 levels across Fun, Tricky, Taxing and Mayhem; later sections
+            // are progressively more demanding.
+            gameLevel = chooseBiasedLevel(119, 12.0, rampProgress, rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});

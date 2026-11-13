@@ -79,6 +79,21 @@ bool applySuperMarioBrosStartupPatch(std::vector<std::uint8_t>& rom) {
     return true;
 }
 
+bool applyGhostsNGoblinsStageStartupPatch(std::vector<std::uint8_t>& rom) {
+    // Exact catalogued US image, Game Genie stage codes all target $C5F3,
+    // the operand of LDA #$00 in the stage-start routine. Change the immediate
+    // read to LDA $FC; runtime --window-input holds the selected 1..14 stage
+    // code there. Keep the patch private to the derived ROM copy.
+    constexpr std::size_t offset = 16 + 7 * 0x4000 + 0x5F2;
+    constexpr std::uint8_t expected[] = {0xA9, 0x00};
+    constexpr std::uint8_t replacement[] = {0xA5, 0xFC};
+    if (rom.size() != 16 + 8 * 0x4000 || rom[offset] != expected[0] || rom[offset + 1] != expected[1])
+        return false;
+    rom[offset] = replacement[0];
+    rom[offset + 1] = replacement[1];
+    return true;
+}
+
 bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
     // This exact catalogued dump has a DiskDude! header tail. Old iNES readers
     // mistake those bytes for mapper bits (NESRecomp sees mapper 64). Clear

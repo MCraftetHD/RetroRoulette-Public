@@ -23,8 +23,6 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Nintendo", "Excitebike", 1984, {"Racing", "Sports"}},
         {"Mario & Yoshi", "Europe", 163856, "9ca35258a3637b43c45ef7f17a75c7b32ea969a8", 2,
          "Nintendo", "Yoshi", 1992, {"Puzzle", "Strategy"}},
-        {"Ghosts’n Goblins", "Europe", 131088, "f69210c750c8d40258d8b31e46c303ce581ce642", 5,
-         "Capcom", "Ghosts’n Goblins", 1986, {"Action", "Platformer", "Side-scroller"}},
         {"Metroid", "Europe", 131088, "3fee66db182cfcf38249815abacf579b933896cb", 4,
          "Nintendo", "Metroid", 1986, {"Action", "Adventure", "Platformer"}},
         {"Mike Tyson’s Punch-Out!!", "Europe (PRG 1)", 262160, "fad710ce737b489b35834aaf43d6660fc3a6b79f", 4,
