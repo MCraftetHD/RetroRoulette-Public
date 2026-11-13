@@ -53,6 +53,26 @@ int main() {
     std::vector<std::uint8_t> shortDrMario(drMarioPatchOffset + 4, 0);
     check(!rr::applyDrMarioStartupPatch(shortDrMario));
 
+    constexpr std::size_t smbPatchOffset = 0x25F;
+    std::vector<std::uint8_t> smbFixture(smbPatchOffset + 5, 0xA5);
+    const std::uint8_t smbExpected[] = {0xF0, 0x04, 0xC9, 0x90, 0xD0};
+    std::copy(std::begin(smbExpected), std::end(smbExpected), smbFixture.begin() + smbPatchOffset);
+    const auto smbOriginal = smbFixture;
+    check(rr::applySuperMarioBrosStartupPatch(smbFixture));
+    const std::uint8_t smbReplacement[] = {0xA9, 0x00, 0x4C, 0xD8, 0x82};
+    for (std::size_t i = 0; i < smbFixture.size(); ++i) {
+        if (i >= smbPatchOffset && i < smbPatchOffset + sizeof(smbReplacement))
+            check(smbFixture[i] == smbReplacement[i - smbPatchOffset]);
+        else check(smbFixture[i] == smbOriginal[i]);
+    }
+    auto wrongSmb = smbOriginal;
+    wrongSmb[smbPatchOffset] ^= 0x01;
+    const auto wrongSmbBefore = wrongSmb;
+    check(!rr::applySuperMarioBrosStartupPatch(wrongSmb));
+    check(wrongSmb == wrongSmbBefore);
+    std::vector<std::uint8_t> shortSmb(smbPatchOffset + 4, 0);
+    check(!rr::applySuperMarioBrosStartupPatch(shortSmb));
+
     const std::string runnerAudioFixture =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
         "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n"
@@ -124,6 +144,10 @@ int main() {
     check(woods && woods->gameTitle == "Wario’s Woods" && woods->difficulty == 3);
     const auto* drMario = rr::findSupportedRom(65552, "5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2");
     check(drMario && drMario->gameTitle == "Dr. Mario" && drMario->revision == "Europe" && drMario->difficulty == 4);
+    const auto* smb = rr::findSupportedRom(40976, "353bc2203f8626c5a52cf1e47264acad07503c01");
+    check(smb && smb->gameTitle == "Super Mario Bros." && smb->revision == "Europe (alternate 1)" && smb->difficulty == 3);
+    check(smb->publisher == "Nintendo" && smb->series == "Super Mario Bros." && smb->releaseYear == 1987);
+    check(std::find(smb->genres.begin(), smb->genres.end(), "Platformer") != smb->genres.end());
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
@@ -133,7 +157,7 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(catalogTitles.size() == 4);
+    check(catalogTitles.size() == 5);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
         {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},
@@ -195,6 +219,22 @@ int main() {
         lateLevelTotal += drMarioProgression[static_cast<std::size_t>(80 + i)].gameLevel;
     }
     check(lateLevelTotal > earlyLevelTotal + 20 * 5);
+    const std::vector<rr::Game> smbGame{{"smb", "Super Mario Bros.", "NES", 3, "", "", ""}};
+    const auto smbLevels = rr::makeRun(smbGame, {0}, 100, "smb-world-progression");
+    const auto smbLevelsAgain = rr::makeRun(smbGame, {0}, 100, "smb-world-progression");
+    earlyLevelTotal = 0;
+    lateLevelTotal = 0;
+    std::set<int> selectedSmbLevels;
+    for (int i = 0; i < 100; ++i) {
+        const int level = smbLevels[static_cast<std::size_t>(i)].gameLevel;
+        check(level >= 0 && level <= 31);
+        check(level == smbLevelsAgain[static_cast<std::size_t>(i)].gameLevel);
+        selectedSmbLevels.insert(level);
+        if (i < 20) earlyLevelTotal += level;
+        if (i >= 80) lateLevelTotal += level;
+    }
+    check(selectedSmbLevels.size() > 8);
+    check(lateLevelTotal > earlyLevelTotal + 20 * 10);
 
     rr::RunSettings noRamp;
     noRamp.rampStyle = rr::RampStyle::None;

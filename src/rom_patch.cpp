@@ -32,4 +32,21 @@ bool applyDrMarioStartupPatch(std::vector<std::uint8_t>& rom) {
         rom[offset + i] = replacement[i];
     return true;
 }
+
+bool applySuperMarioBrosStartupPatch(std::vector<std::uint8_t>& rom) {
+    // Exact catalogued SMB (Europe, alternate 1) ROM. At CPU $824F the title
+    // menu conditionally jumps to loc_start_or_continue_game ($82D8) for Start
+    // or A+Start. Force A=0 and take that same new-game path, avoiding the
+    // continue-world branch and leaving the player's controller untouched.
+    constexpr std::size_t offset = 0x25F; // iNES header + ($824F - $8000)
+    constexpr std::uint8_t expected[] = {0xF0, 0x04, 0xC9, 0x90, 0xD0};
+    constexpr std::uint8_t replacement[] = {0xA9, 0x00, 0x4C, 0xD8, 0x82};
+    if (rom.size() < offset + sizeof(expected)) return false;
+    for (std::size_t i = 0; i < sizeof(expected); ++i) {
+        if (rom[offset + i] != expected[i]) return false;
+    }
+    for (std::size_t i = 0; i < sizeof(replacement); ++i)
+        rom[offset + i] = replacement[i];
+    return true;
+}
 } // namespace rr
