@@ -100,6 +100,17 @@ int main() {
     std::vector<std::uint8_t> shortDkHeader(15, 0);
     check(!rr::applyDonkeyKongClassicsHeaderFix(shortDkHeader));
 
+    constexpr std::size_t ghostsPatchOffset = 16 + 7 * 0x4000 + 0x5F2;
+    std::vector<std::uint8_t> ghostsFixture(16 + 8 * 0x4000, 0);
+    ghostsFixture[ghostsPatchOffset] = 0xA9;
+    ghostsFixture[ghostsPatchOffset + 1] = 0x00;
+    check(rr::applyGhostsNGoblinsStageStartupPatch(ghostsFixture));
+    check(ghostsFixture[ghostsPatchOffset] == 0xA5 && ghostsFixture[ghostsPatchOffset + 1] == 0xFC);
+    auto wrongGhosts = ghostsFixture;
+    const auto wrongGhostsBefore = wrongGhosts;
+    check(!rr::applyGhostsNGoblinsStageStartupPatch(wrongGhosts));
+    check(wrongGhosts == wrongGhostsBefore);
+
     constexpr std::size_t metroidPatchOffset = 0xD3D;
     std::vector<std::uint8_t> metroidFixture(metroidPatchOffset + 4, 0xA5);
     const std::uint8_t metroidExpected[] = {0x29, 0x3F, 0x85, 0x74};
@@ -254,9 +265,6 @@ int main() {
     const auto* marioYoshi = rr::findSupportedRom(163856, "9ca35258a3637b43c45ef7f17a75c7b32ea969a8");
     check(marioYoshi && marioYoshi->gameTitle == "Mario & Yoshi" && marioYoshi->revision == "Europe");
     check(std::find(marioYoshi->genres.begin(), marioYoshi->genres.end(), "Puzzle") != marioYoshi->genres.end());
-    const auto* ghosts = rr::findSupportedRom(131088, "f69210c750c8d40258d8b31e46c303ce581ce642");
-    check(ghosts && ghosts->gameTitle == "Ghosts’n Goblins" && ghosts->revision == "Europe");
-    check(std::find(ghosts->genres.begin(), ghosts->genres.end(), "Platformer") != ghosts->genres.end());
     const auto* metroid = rr::findSupportedRom(131088, "3fee66db182cfcf38249815abacf579b933896cb");
     check(metroid && metroid->gameTitle == "Metroid" && metroid->revision == "Europe");
     const auto* punchOut = rr::findSupportedRom(262160, "fad710ce737b489b35834aaf43d6660fc3a6b79f");
@@ -291,8 +299,8 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 23);
-    check(catalogTitles.size() == 23);
+    check(rr::supportedRoms().size() == 22);
+    check(catalogTitles.size() == 22);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
@@ -371,25 +379,90 @@ int main() {
     }
     check(selectedSmbLevels.size() > 8);
     check(lateLevelTotal > earlyLevelTotal + 20 * 10);
-    const std::vector<rr::Game> fiveNewGames{
-        {"gng", "Ghosts’n Goblins", "NES", 5, "", "", ""},
+    const std::vector<rr::Game> sixNewGames{
+        {"gng", "Ghosts’n Goblins (USA)", "NES", 5, "", "", ""},
         {"metroid", "Metroid", "NES", 4, "", "", ""},
         {"punch", "Mike Tyson’s Punch-Out!!", "NES", 4, "", "", ""},
         {"turtles", "Teenage Mutant Hero Turtles", "NES", 4, "", "", ""},
         {"zelda2", "Zelda II: The Adventure of Link", "NES", 5, "", "", ""},
+        {"ninja-gaiden", "Ninja Gaiden", "NES", 4, "", "", ""},
     };
-    const auto newGameStages = rr::makeRun(fiveNewGames, {0, 1, 2, 3, 4}, 500, "five-new-games");
-    const auto newGameStagesAgain = rr::makeRun(fiveNewGames, {0, 1, 2, 3, 4}, 500, "five-new-games");
-    std::vector<int> newGameCounts(5, 0);
+    const auto newGameStages = rr::makeRun(sixNewGames, {0, 1, 2, 3, 4, 5}, 500, "new-games");
+    const auto newGameStagesAgain = rr::makeRun(sixNewGames, {0, 1, 2, 3, 4, 5}, 500, "new-games");
+    std::vector<int> newGameCounts(6, 0);
     for (std::size_t i = 0; i < newGameStages.size(); ++i) {
         const auto& stage = newGameStages[i];
         check(stage.gameIndex == newGameStagesAgain[i].gameIndex && stage.gameLevel == newGameStagesAgain[i].gameLevel);
-        const int maximum = stage.gameIndex == 0 ? 5 : stage.gameIndex == 1 ? 4 :
-            stage.gameIndex == 2 ? 13 : stage.gameIndex == 3 ? 5 : 6;
+        const int maximum = stage.gameIndex == 0 ? 10 : stage.gameIndex == 1 ? 4 :
+            stage.gameIndex == 2 ? 13 : stage.gameIndex == 3 ? 5 : stage.gameIndex == 4 ? 6 : 21;
         check(stage.gameLevel >= 0 && stage.gameLevel <= maximum);
         ++newGameCounts[stage.gameIndex];
     }
     for (const int count : newGameCounts) check(count > 0);
+    const auto ghostsStages = rr::makeRun(sixNewGames, {0}, 100, "ghosts-stage-progression");
+    const auto ghostsStagesAgain = rr::makeRun(sixNewGames, {0}, 100, "ghosts-stage-progression");
+    earlyLevelTotal = 0;
+    lateLevelTotal = 0;
+    std::set<int> selectedGhostsStages;
+    for (int i = 0; i < 100; ++i) {
+        const int level = ghostsStages[static_cast<std::size_t>(i)].gameLevel;
+        check(level >= 0 && level <= 10);
+        check(level == ghostsStagesAgain[static_cast<std::size_t>(i)].gameLevel);
+        selectedGhostsStages.insert(level);
+        if (i < 20) earlyLevelTotal += level;
+        if (i >= 80) lateLevelTotal += level;
+    }
+    check(selectedGhostsStages.size() > 8);
+    check(lateLevelTotal > earlyLevelTotal + 20 * 4);
+
+    const auto ninjaStages = rr::makeRun(sixNewGames, {5}, 100, "ninja-gaiden-progression");
+    const auto ninjaStagesAgain = rr::makeRun(sixNewGames, {5}, 100, "ninja-gaiden-progression");
+    earlyLevelTotal = 0;
+    lateLevelTotal = 0;
+    std::set<int> selectedNinjaStages;
+    for (int i = 0; i < 100; ++i) {
+        const int level = ninjaStages[static_cast<std::size_t>(i)].gameLevel;
+        check(level >= 0 && level <= 21);
+        check(level == ninjaStagesAgain[static_cast<std::size_t>(i)].gameLevel);
+        selectedNinjaStages.insert(level);
+        if (i < 20) earlyLevelTotal += level;
+        if (i >= 80) lateLevelTotal += level;
+    }
+    check(selectedNinjaStages.size() > 8);
+    check(lateLevelTotal > earlyLevelTotal + 20 * 7);
+
+    const std::vector<rr::Game> newStageGames{
+        {"contra", "Contra", "NES", 4, "", "", ""},
+        {"tetris", "Tetris", "NES", 2, "", "", ""},
+        {"lemmings", "Lemmings", "NES", 3, "", "", ""},
+        {"zelda2", "Zelda II: The Adventure of Link", "NES", 5, "", "", ""},
+    };
+    const int maxLevels[] = {7, 19, 119, 6};
+    for (std::size_t gameIndex = 0; gameIndex < newStageGames.size(); ++gameIndex) {
+        const auto run = rr::makeRun(newStageGames, {gameIndex}, 120, "new-stage-ramp");
+        int earlyTotal = 0;
+        int lateTotal = 0;
+        std::set<int> observed;
+        for (std::size_t i = 0; i < run.size(); ++i) {
+            check(run[i].gameLevel >= 0 && run[i].gameLevel <= maxLevels[gameIndex]);
+            observed.insert(run[i].gameLevel);
+            if (i < 20) earlyTotal += run[i].gameLevel;
+            if (i >= 100) lateTotal += run[i].gameLevel;
+        }
+        check(observed.size() > 2);
+        check(lateTotal > earlyTotal + 20 * (maxLevels[gameIndex] / 3));
+    }
+
+    const std::vector<rr::Game> dkClassics{{"dk-classics", "Donkey Kong Classics", "NES", 3, "", "", ""}};
+    const auto dkModes = rr::makeRun(dkClassics, {0}, 500, "dk-classics-modes");
+    const auto dkModesAgain = rr::makeRun(dkClassics, {0}, 500, "dk-classics-modes");
+    std::set<int> selectedDkModes;
+    for (std::size_t i = 0; i < dkModes.size(); ++i) {
+        check(dkModes[i].gameIndex == 0 && dkModes[i].gameLevel >= 0 && dkModes[i].gameLevel <= 3);
+        check(dkModes[i].gameLevel == dkModesAgain[i].gameLevel);
+        selectedDkModes.insert(dkModes[i].gameLevel);
+    }
+    check(selectedDkModes.size() == 4);
 
     rr::RunSettings noRamp;
     noRamp.rampStyle = rr::RampStyle::None;

@@ -102,6 +102,17 @@ QString supportRoot() {
 }
 QString qs(const std::string& value) { return QString::fromStdString(value); }
 std::string ss(const QString& value) { return value.toStdString(); }
+QString ghostsStageName(int index) {
+    static const char* const names[] = {
+        "1A", "1B", "1C", "2A", "2B", "2C", "3A", "3B", "4A", "5", "6"
+    };
+    return index >= 0 && index < 11
+        ? QString::fromLatin1(names[index]) : QStringLiteral("unknown");
+}
+int ghostsStageCode(int index) {
+    static constexpr int codes[] = {1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13};
+    return index >= 0 && index < 11 ? codes[index] : 1;
+}
 struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; };
 std::optional<RomHashes> hashRomFile(const QString& path) {
     QFile file(path);
@@ -123,7 +134,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-legacy-header-fix-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Ghosts’n Goblins") return QStringLiteral("gng-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
@@ -154,8 +165,9 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool drMario = game.title == "Dr. Mario";
     const bool smb = game.title == "Super Mario Bros.";
     const bool metroid = game.title == "Metroid";
+    const bool ghostsNgUs = game.title == "Ghosts’n Goblins (USA)";
     const bool punchOut = game.title == "Mike Tyson’s Punch-Out!!";
-    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !punchOut) {
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
@@ -165,6 +177,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : drMario ? rr::applyDrMarioStartupPatch(patched)
         : smb ? rr::applySuperMarioBrosStartupPatch(patched)
         : metroid ? rr::applyMetroidAreaStartupPatch(patched)
+        : ghostsNgUs ? rr::applyGhostsNGoblinsStageStartupPatch(patched)
         : rr::applyPunchOutOpponentStartupPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
@@ -176,6 +189,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : drMario ? QStringLiteral("dr-mario-start")
         : smb ? QStringLiteral("smb-start")
         : metroid ? QStringLiteral("metroid-area-select")
+        : ghostsNgUs ? QStringLiteral("ghosts-stage-select")
         : QStringLiteral("punchout-opponent-select");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
@@ -193,6 +207,32 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     return true;
 }
 bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& inputPath, QString& error) {
+    if (game.title == "Donkey Kong Classics") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 3) {
+            error = "The selected Donkey Kong Classics mode is outside the supported four-mode range.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-mode-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Donkey Kong Classics mode-selection schedule.";
+            return false;
+        }
+        // Allow the ROM's combined title/menu to settle, select Jr with RIGHT
+        // and Game B with DOWN, then launch using its ordinary START path.
+        QString schedule;
+        if (stage.gameLevel >= 2) schedule += "140 RIGHT\n141 -\n";
+        if ((stage.gameLevel % 2) != 0) schedule += "150 DOWN\n151 -\n";
+        schedule += "180 START\n181 -\n";
+        QSaveFile output(destination);
+        const QByteArray bytes = schedule.toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+            error = "Could not write the private Donkey Kong Classics mode-selection schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
     if (game.title == "Metroid") {
         if (stage.gameLevel < 0 || stage.gameLevel > 4) {
             error = "The selected Metroid area is outside the supported Brinstar–Ridley range.";
@@ -210,6 +250,30 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
             .arg(0x10 + stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Metroid area-selection schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title == "Ninja Gaiden") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 21) {
+            error = "The selected Ninja Gaiden stage is outside the supported 22-stage range.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Ninja Gaiden stage-selection schedule.";
+            return false;
+        }
+        // $006D is the ROM's current-stage index (0..21). Hold the chosen
+        // value through reset/title setup, then use the normal two-step Start
+        // route: title to Act intro, then Act intro into the selected stage.
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral("0 HOLD 006D %1\n100 START\n101 -\n300 START\n301 -\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Ninja Gaiden stage-selection schedule.";
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -236,21 +300,26 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         inputPath = QFileInfo(destination).absoluteFilePath();
         return true;
     }
-    if (game.title == "Ghosts’n Goblins") {
-        // This exact ROM enters its default first stage with a single Start;
-        // the experimental multi-button level code instead leaves the screen
-        // in a non-playable state. Keep the verified route short so live pad
-        // input is available immediately after the title transition.
-        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
-            QStringLiteral("-start-stage-1.input");
-        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
-            error = "Could not create the private Ghosts ’n Goblins start schedule.";
+    if (game.title == "Ghosts’n Goblins (USA)") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 10) {
+            error = "The selected Ghosts ’n Goblins stage is outside the 11 verified stage starts.";
             return false;
         }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Ghosts ’n Goblins stage-selection schedule.";
+            return false;
+        }
+        // The exact US ROM's title-start routine reads its initial stage code
+        // from $FC in the private patched ROM. Verified codes select 1A, 1B,
+        // 1C, 2A, 2B, 2C, 3A, 3B, 4A, 5 and 6. 2D, 4B and 7 are excluded:
+        // they produced blank screens in this native runner.
         QSaveFile output(destination);
-        const QByteArray schedule = "240 START\n241 -\n";
+        const QByteArray schedule = QStringLiteral("0 HOLD 00FC %1\n240 START\n241 -\n800 UNHOLD 00FC\n")
+            .arg(ghostsStageCode(stage.gameLevel), 2, 16, QChar('0')).toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
-            error = "Could not write the private Ghosts ’n Goblins start schedule.";
+            error = "Could not write the private Ghosts ’n Goblins stage-selection schedule.";
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -306,6 +375,49 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         const QByteArray schedule = "1550 START\n1551 -\n1850 START\n1851 -\n";
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private game startup schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title == "Contra") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 7) {
+            error = "The selected Contra stage is outside the supported eight-stage range.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Contra stage-selection schedule.";
+            return false;
+        }
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral("0 HOLD 0030 %1\n240 START\n241 -\n800 UNHOLD 0030\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Contra stage-selection schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title == "Tetris") {
+        if (stage.gameLevel < 0 || stage.gameLevel > 19) {
+            error = "The selected Tetris starting speed is outside the supported 0–19 range.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-speed-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Tetris startup schedule.";
+            return false;
+        }
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral(
+            "0 HOLD 0047 %1\n240 START\n241 -\n420 START\n421 -\n620 START\n621 -\n800 UNHOLD 0047\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Tetris startup schedule.";
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -543,7 +655,8 @@ public:
         : QDialog(parent), stage_(resumeStage), goal_(goal), startingLives_(startingLives),
           lives_(resumeLives < 0 ? startingLives : resumeLives), seed_(seed), blindMode_(blindMode),
           runSettings_(runSettings), mode_(mode), survivalTargetSeconds_(survivalTargetSeconds),
-          resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs) {
+          resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs),
+          experimentalAutoAdvance_(QSettings().value("experimental/autoAdvance", false).toBool()) {
         for (auto index : selected) games_.push_back(games.at(index));
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
         setWindowTitle("Retro Roulette · Live run");
@@ -678,7 +791,21 @@ public:
                     return;
                 }
                 const auto& stage = stages_.at(stage_);
-                if (games_.at(stage.gameIndex).title == "Yoshi’s Cookie" && stage.gameLevel >= 0)
+                if (games_.at(stage.gameIndex).title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
+                    statusLabel_->setText(QString("Ghosts ’n Goblins · stage %1 selected automatically")
+                        .arg(ghostsStageName(stage.gameLevel)));
+                } else if (games_.at(stage.gameIndex).title == "Metroid" && stage.gameLevel >= 0) {
+                    static const char* const areas[] = {"Brinstar", "Norfair", "Kraid", "Tourian", "Ridley"};
+                    statusLabel_->setText(QString("Metroid · %1 start room selected; cross the room to an exit to clear the level")
+                        .arg(QString::fromLatin1(areas[std::clamp(stage.gameLevel, 0, 4)])));
+                } else if (games_.at(stage.gameIndex).title == "Ninja Gaiden" && stage.gameLevel >= 0) {
+                    statusLabel_->setText(QString("Ninja Gaiden · randomized stage %1 / 22 selected; traverse to the stage exit")
+                        .arg(stage.gameLevel + 1));
+                } else if (games_.at(stage.gameIndex).title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
+                    const QString mode = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr") : QStringLiteral("Donkey Kong");
+                    const QString difficulty = (stage.gameLevel % 2) == 0 ? QStringLiteral("Game A · easier") : QStringLiteral("Game B · harder");
+                    statusLabel_->setText(QString("Donkey Kong Classics · %1, %2 selected automatically").arg(mode, difficulty));
+                } else if (games_.at(stage.gameIndex).title == "Yoshi’s Cookie" && stage.gameLevel >= 0)
                     statusLabel_->setText("Yoshi’s Cookie · state helper unavailable; randomized round/stage could not be applied");
                 else if (games_.at(stage.gameIndex).title == "Wario’s Woods" && stage.gameLevel >= 0)
                     statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
@@ -699,6 +826,7 @@ public:
         connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
             pollYoshiMode();
             pollWarioMode();
+            pollContraCompletion();
         });
         warioStartDelayTimer_.setSingleShot(true);
         connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
@@ -734,7 +862,37 @@ public:
             }
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
-            if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
+            if (game.title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Ghosts ’n Goblins · stage %1 selected automatically")
+                    .arg(ghostsStageName(stage.gameLevel)));
+            } else if (game.title == "Metroid" && stage.gameLevel >= 0) {
+                static const char* const areas[] = {"Brinstar", "Norfair", "Kraid", "Tourian", "Ridley"};
+                statusLabel_->setText(QString("Metroid · %1 start room selected; cross the room to an exit to clear the level")
+                    .arg(QString::fromLatin1(areas[std::clamp(stage.gameLevel, 0, 4)])));
+            } else if (game.title == "Contra" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Contra · stage %1 / 8 selected")
+                    .arg(stage.gameLevel + 1));
+                if (experimentalAutoAdvance_) {
+                    contraBaselineReady_ = false;
+                    contraCompletionTriggered_ = false;
+                    contraCandidateStage_ = -1;
+                    contraCandidateReads_ = 0;
+                    levelPollTimer_.setInterval(1000);
+                    levelPollTimer_.start();
+                    statusLabel_->setText(QString("Experimental auto-advance enabled · waiting for Contra stage %1")
+                        .arg(stage.gameLevel + 1));
+                }
+            } else if (game.title == "Tetris" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Tetris · starting speed level %1 selected")
+                    .arg(stage.gameLevel));
+            } else if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Ninja Gaiden · randomized stage %1 / 22 selected; traverse to the stage exit")
+                    .arg(stage.gameLevel + 1));
+            } else if (game.title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
+                const QString mode = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr") : QStringLiteral("Donkey Kong");
+                const QString difficulty = (stage.gameLevel % 2) == 0 ? QStringLiteral("Game A · easier") : QStringLiteral("Game B · harder");
+                statusLabel_->setText(QString("Donkey Kong Classics · %1, %2 selected automatically").arg(mode, difficulty));
+            } else if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
                 const QString level = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 0068 %1").arg(level));
                 statusLabel_->setText(QString("Pac-Man level %1 · original startup path enabled · no buttons injected").arg(stage.gameLevel + 1));
@@ -918,6 +1076,13 @@ private:
         // machine without taking ownership of the player's controller.
         warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
     }
+    void pollContraCompletion() {
+        if (!experimentalAutoAdvance_ || contraReadPending_ || contraCompletionTriggered_ ||
+            !contraBaselineReady_ || startupSocket_.state() != QAbstractSocket::ConnectedState ||
+            process_.state() != QProcess::Running) return;
+        contraReadPending_ = true;
+        contraReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0030}, {"len", 1}});
+    }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
         int newline = -1;
@@ -971,6 +1136,34 @@ private:
                         loseButton_->setEnabled(true);
                         quitButton_->setEnabled(true);
                         statusLabel_->setText(error);
+                    }
+                }
+                continue;
+            }
+            if (contraReadPending_ && responseId == contraReadRequestId_) {
+                contraReadPending_ = false;
+                if (!response.value("ok").toBool()) continue;
+                bool ok = false;
+                const int observedStage = response.value("hex").toString().left(2).toInt(&ok, 16);
+                if (!ok || observedStage < 0 || observedStage > 7) continue;
+                const int selectedStage = stages_.at(stage_).gameLevel;
+                if (!contraBaselineReady_) {
+                    if (observedStage == selectedStage) {
+                        contraBaselineReady_ = true;
+                    }
+                    continue;
+                }
+                if (observedStage == selectedStage) {
+                    contraCandidateStage_ = -1;
+                    contraCandidateReads_ = 0;
+                } else {
+                    if (contraCandidateStage_ == observedStage) ++contraCandidateReads_;
+                    else { contraCandidateStage_ = observedStage; contraCandidateReads_ = 1; }
+                    if (contraCandidateReads_ >= 2) {
+                        contraCompletionTriggered_ = true;
+                        statusLabel_->setText("Experimental detector: Contra stage transition confirmed · advancing");
+                        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                        completeClearStage();
                     }
                 }
                 continue;
@@ -1210,6 +1403,20 @@ private:
                 .arg(qs(game.console), QString::number(stage.gameLevel / 4 + 1),
                      QString::number(stage.gameLevel % 4 + 1), QString::number(game.difficulty),
                      QString::number(stage.pressure)));
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Contra") {
+            subtitleLabel_->setText(QString("%1 · stage %2/8 · catalog stars %3/5 (reference) · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Tetris") {
+            subtitleLabel_->setText(QString("%1 · starting speed level %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                .arg(qs(game.console), QString::number(stage.gameLevel),
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Lemmings") {
+            subtitleLabel_->setText(QString("Planned Lemmings level %1 · startup password/state injection is not implemented")
+                .arg(stage.gameLevel + 1));
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Zelda II: The Adventure of Link") {
+            subtitleLabel_->setText(QString("Planned Zelda II area %1 · current startup route still enters North Palace")
+                .arg(stage.gameLevel == 0 ? QStringLiteral("opening") : QString::number(stage.gameLevel)));
         } else if (mode_ != RunMode::SoftcoreMedals) {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -1249,6 +1456,11 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         levelPollTimer_.setInterval(200);
+        contraReadPending_ = false;
+        contraBaselineReady_ = false;
+        contraCompletionTriggered_ = false;
+        contraCandidateStage_ = -1;
+        contraCandidateReads_ = 0;
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         yoshiVisualReleaseTimer_.stop();
@@ -1272,9 +1484,9 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
-        if ((game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
-             game.title == "Mario & Yoshi" || game.title == "Metroid" ||
-             game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins" ||
+        if ((game.title == "Donkey Kong Classics" || game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
+             game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
+             game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins (USA)" || game.title == "Contra" || game.title == "Tetris" ||
              game.title == "Teenage Mutant Hero Turtles" || game.title == "Zelda II: The Adventure of Link") &&
             resumeStatePath_.isEmpty()) {
             QString inputPath;
@@ -1302,6 +1514,11 @@ private:
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
         levelPollTimer_.setInterval(200);
+        contraReadPending_ = false;
+        contraBaselineReady_ = false;
+        contraCompletionTriggered_ = false;
+        contraCandidateStage_ = -1;
+        contraCandidateReads_ = 0;
         warioStartDelayTimer_.stop();
         yoshiStartupDelayTimer_.stop();
         yoshiVisualReleaseTimer_.stop();
@@ -1461,6 +1678,13 @@ private:
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
     int warioStartPhase_ = 0;
+    bool experimentalAutoAdvance_ = false;
+    int contraReadRequestId_ = 0;
+    bool contraReadPending_ = false;
+    bool contraBaselineReady_ = false;
+    bool contraCompletionTriggered_ = false;
+    int contraCandidateStage_ = -1;
+    int contraCandidateReads_ = 0;
     QByteArray debugResponseBuffer_;
     QTcpSocket startupSocket_;
     QTimer levelPollTimer_;
@@ -1752,6 +1976,28 @@ private:
         controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         libraryLayout->addWidget(nativeBuildCheck);
         libraryLayout->addWidget(nativeBuildHelp);
+        auto* experimentalTitle = new QLabel("Experimental");
+        experimentalTitle->setStyleSheet("color:#e6a84b;font-weight:700;font-size:12px;margin-top:8px;");
+        auto* nativeBuildMode = new QComboBox;
+        nativeBuildMode->addItem("Sequential · one native build at a time", 0);
+        nativeBuildMode->addItem("Simultaneous · up to 2 native builds", 1);
+        nativeBuildMode->setCurrentIndex(std::max(0, nativeBuildMode->findData(nativeBuildMode_)));
+        nativeBuildMode->setToolTip("Experimental: concurrent CMake configurations and builds can use substantially more CPU and memory.");
+        styleInput(nativeBuildMode);
+        auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
+        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected level transitions");
+        autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
+        autoAdvanceCheck->setToolTip("Experimental, opt-in. Currently detects confirmed stage-number changes in Contra only.");
+        auto* autoAdvanceHelp = new QLabel("When enabled, Retro Roulette checks Contra’s in-game stage counter and advances after it changes consistently. Other games remain manual until reliable per-game completion signals are implemented.");
+        autoAdvanceHelp->setWordWrap(true);
+        autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        nativeBuildModeHelp->setWordWrap(true);
+        nativeBuildModeHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        libraryLayout->addWidget(experimentalTitle);
+        libraryLayout->addWidget(nativeBuildMode);
+        libraryLayout->addWidget(nativeBuildModeHelp);
+        libraryLayout->addWidget(autoAdvanceCheck);
+        libraryLayout->addWidget(autoAdvanceHelp);
         libraryLayout->addSpacing(12);
         libraryLayout->addWidget(weightsCheck);
         libraryLayout->addWidget(weightsHelp);
@@ -1778,6 +2024,8 @@ private:
         windowSizePreset_ = windowSize->currentData().toInt();
         runPanelOnTop_ = alwaysOnTop->isChecked();
         nativeBuildEnabled_ = nativeBuildCheck->isChecked();
+        nativeBuildMode_ = nativeBuildMode->currentData().toInt();
+        const bool experimentalAutoAdvance = autoAdvanceCheck->isChecked();
         weightsEnabled_ = weightsCheck->isChecked();
         hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
@@ -1788,6 +2036,8 @@ private:
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/nativeBuildMode", nativeBuildMode_);
+        settings.setValue("experimental/autoAdvance", experimentalAutoAdvance);
         settings.setValue("library/weightsEnabled", weightsEnabled_);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
@@ -1822,6 +2072,7 @@ private:
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
         nativeBuildEnabled_ = settings.value("library/nativeBuildEnabled", false).toBool();
+        nativeBuildMode_ = std::clamp(settings.value("library/nativeBuildMode", 0).toInt(), 0, 1);
         weightsEnabled_ = settings.value("library/weightsEnabled", false).toBool();
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
         const auto entries = settings.value("library").toList();
@@ -1876,6 +2127,7 @@ private:
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/nativeBuildMode", nativeBuildMode_);
         settings.setValue("library/weightsEnabled", weightsEnabled_);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
@@ -2550,8 +2802,10 @@ private:
         if (!game) return;
         const QString gameTitle = qs(game->title);
         auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
-            if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
-            else QMessageBox::critical(this, title, message);
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": " + message);
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            } else QMessageBox::critical(this, title, message);
         };
         const auto romHashes = hashRomFile(qs(game->romPath));
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
@@ -2703,6 +2957,14 @@ private:
                 finishDialog();
             });
         connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+        if (closeWhenDone) {
+            auto completionSent = std::make_shared<bool>(false);
+            connect(dialog, &QDialog::finished, this, [this, completionSent](int) {
+                if (*completionSent) return;
+                *completionSent = true;
+                completeBuildAllJob();
+            });
+        }
         connect(dialog, &QDialog::rejected, process, [process] {
             if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
         });
@@ -2711,7 +2973,8 @@ private:
                                "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
                                "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource,
                                "-DRR_PATCHED_CYC_HOST=" + patchedHostSource});
-        dialog->exec();
+        if (closeWhenDone) dialog->show();
+        else dialog->exec();
     }
     void startBuildAllNative() {
         if (!nativeBuildEnabled_) {
@@ -2720,8 +2983,12 @@ private:
             return;
         }
         if (buildAllRunning_ || games_.empty()) return;
+        const QString modeText = nativeBuildMode_ == 1
+            ? QStringLiteral("up to two builds simultaneously (Experimental)")
+            : QStringLiteral("one at a time");
         const auto answer = QMessageBox::question(this, "Build all native games",
-            QString("Rebuild all %1 games in the library, one after another? Each build can take several minutes.").arg(games_.size()),
+            QString("Build all %1 games in the library, %2? Each build can take several minutes.")
+                .arg(games_.size()).arg(modeText),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
         if (answer != QMessageBox::Yes) return;
         buildAllIds_.clear();
@@ -2729,26 +2996,34 @@ private:
         buildAllIds_.reserve(games_.size());
         for (const auto& game : games_) buildAllIds_.push_back(game.id);
         buildAllIndex_ = 0;
+        buildAllActive_ = 0;
         buildAllRunning_ = true;
         if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(false);
         QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
     }
+    void completeBuildAllJob() {
+        if (!buildAllRunning_) return;
+        if (buildAllActive_ > 0) --buildAllActive_;
+        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+    }
     void buildNextNativeInQueue() {
         if (!buildAllRunning_) return;
-        if (buildAllIndex_ >= buildAllIds_.size()) {
-            buildAllRunning_ = false;
-            buildAllIds_.clear();
-            if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty());
-            const QString summary = buildAllFailures_.isEmpty()
-                ? QStringLiteral("Finished building every game in the library.")
-                : QStringLiteral("Finished attempting every game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
-            buildAllFailures_.clear();
-            QMessageBox::information(this, "Build all complete", summary);
-            return;
+        const std::size_t concurrency = nativeBuildMode_ == 1 ? 2 : 1;
+        while (buildAllActive_ < concurrency && buildAllIndex_ < buildAllIds_.size()) {
+            const auto id = buildAllIds_[buildAllIndex_++];
+            if (!findGame(id)) continue;
+            ++buildAllActive_;
+            buildNative(id, false, true);
         }
-        const auto id = buildAllIds_[buildAllIndex_++];
-        if (findGame(id)) buildNative(id, false, true);
-        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+        if (buildAllIndex_ < buildAllIds_.size() || buildAllActive_ > 0) return;
+        buildAllRunning_ = false;
+        buildAllIds_.clear();
+        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty());
+        const QString summary = buildAllFailures_.isEmpty()
+            ? QStringLiteral("Finished building every game in the library.")
+            : QStringLiteral("Finished attempting every game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
+        buildAllFailures_.clear();
+        QMessageBox::information(this, "Build all complete", summary);
     }
     void removeGame(const std::string& id) {
         const auto result = QMessageBox::question(this, "Remove game", "Remove this game from the launcher library? The imported ROM file will remain in app data.");
@@ -3008,6 +3283,7 @@ private:
     std::vector<std::string> buildAllIds_;
     QStringList buildAllFailures_;
     std::size_t buildAllIndex_ = 0;
+    std::size_t buildAllActive_ = 0;
     bool buildAllRunning_ = false;
     std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
@@ -3023,6 +3299,7 @@ private:
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
     bool nativeBuildEnabled_ = false;
+    int nativeBuildMode_ = 0;
     bool weightsEnabled_ = false;
     bool hideMissingGames_ = false;
 };
