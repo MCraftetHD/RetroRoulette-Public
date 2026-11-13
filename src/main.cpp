@@ -117,10 +117,10 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -248,6 +248,11 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         error = "The pinned NESRecomp SDL execution hooks did not match the expected source; no upstream file was modified.";
         return false;
     }
+    const auto controllerPatched = rr::patchRunnerBackgroundControllerInput(*patched);
+    if (!controllerPatched) {
+        error = "The pinned NESRecomp SDL controller-focus hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the per-build SDL runner patch directory.";
@@ -255,7 +260,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(patched->data(), static_cast<qint64>(patched->size())) != static_cast<qint64>(patched->size()) ||
+        output.write(controllerPatched->data(), static_cast<qint64>(controllerPatched->size())) != static_cast<qint64>(controllerPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -473,9 +478,9 @@ public:
                 else if (games_.at(stage.gameIndex).title == "Wario’s Woods" && stage.gameLevel >= 0)
                     statusLabel_->setText("Wario’s Woods · state helper unavailable; selected round could not be applied");
                 else if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
-                    statusLabel_->setText(QString("Dr. Mario · level %1 started through RAM state; controller remains manual").arg(stage.gameLevel));
+                    statusLabel_->setText(QString("Dr. Mario · level %1 ready; gamepad and keyboard controls are active").arg(stage.gameLevel));
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
-                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected by startup patch; controls remain manual")
+                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls are active")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
@@ -559,10 +564,10 @@ public:
                 levelPollTimer_.start();
                 pollWarioMode();
             } else if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
-                statusLabel_->setText(QString("Dr. Mario · level %1 started from an input-free RAM selection")
+                statusLabel_->setText(QString("Dr. Mario · level %1 ready; gamepad and keyboard controls are active")
                     .arg(stage.gameLevel));
             } else if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
-                statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 started by verified title patch")
+                statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 ready; gamepad and keyboard controls are active")
                     .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
@@ -604,9 +609,9 @@ public:
             } else {
                 const auto& stage = stages_.at(stage_);
                 if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
-                    statusLabel_->setText(QString("Dr. Mario · level %1 selected; controls remain manual").arg(stage.gameLevel));
+                    statusLabel_->setText(QString("Dr. Mario · level %1 selected; gamepad and keyboard controls remain available").arg(stage.gameLevel));
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
-                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; controls remain manual")
+                    statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Native game running");
@@ -1523,11 +1528,25 @@ private:
         auto* weightsHelp = new QLabel("Off by default. Games use equal odds until weights are enabled; when on, 100% is baseline and 0% excludes a game.");
         weightsHelp->setWordWrap(true);
         weightsHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* hideMissingCheck = new QCheckBox("Hide supported games whose ROMs are not installed");
+        hideMissingCheck->setChecked(hideMissingGames_);
+        auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
+        hideMissingHelp->setWordWrap(true);
+        hideMissingHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping: D-pad or left stick, A for NES A, X for NES B, Start, and Back for Select. Input remains active while the game is behind the always-on-top run panel.");
+        controllerHelp->setWordWrap(true);
+        controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         libraryLayout->addWidget(nativeBuildCheck);
         libraryLayout->addWidget(nativeBuildHelp);
         libraryLayout->addSpacing(12);
         libraryLayout->addWidget(weightsCheck);
         libraryLayout->addWidget(weightsHelp);
+        libraryLayout->addSpacing(12);
+        libraryLayout->addWidget(hideMissingCheck);
+        libraryLayout->addWidget(hideMissingHelp);
+        libraryLayout->addSpacing(12);
+        libraryLayout->addWidget(new QLabel("Controller controls"));
+        libraryLayout->addWidget(controllerHelp);
         libraryLayout->addStretch();
         tabs->addTab(libraryPage, "Library tools");
 
@@ -1546,6 +1565,7 @@ private:
         runPanelOnTop_ = alwaysOnTop->isChecked();
         nativeBuildEnabled_ = nativeBuildCheck->isChecked();
         weightsEnabled_ = weightsCheck->isChecked();
+        hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
@@ -1555,6 +1575,7 @@ private:
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
         settings.setValue("library/weightsEnabled", weightsEnabled_);
+        settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
         if (softcoreStatusLabel_) {
             softcoreStatusLabel_->setVisible(softcoreEnabled_);
@@ -1588,6 +1609,7 @@ private:
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
         nativeBuildEnabled_ = settings.value("library/nativeBuildEnabled", false).toBool();
         weightsEnabled_ = settings.value("library/weightsEnabled", false).toBool();
+        hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
             const auto map = entry.toMap();
@@ -1641,6 +1663,7 @@ private:
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
         settings.setValue("library/weightsEnabled", weightsEnabled_);
+        settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
     }
     void buildUi() {
@@ -1952,6 +1975,7 @@ private:
         const int previous = combo->currentData().toInt();
         std::vector<int> years;
         for (const auto& game : games_) if (game.releaseYear > 0) years.push_back(game.releaseYear);
+        for (const auto& rom : rr::supportedRoms()) if (rom.releaseYear > 0) years.push_back(rom.releaseYear);
         std::sort(years.begin(), years.end());
         years.erase(std::unique(years.begin(), years.end()), years.end());
         combo->blockSignals(true);
@@ -1970,6 +1994,11 @@ private:
             publishers << qs(game.publisher);
             series << qs(game.series);
         }
+        for (const auto& rom : rr::supportedRoms()) {
+            consoles << QStringLiteral("NES");
+            publishers << qs(rom.publisher);
+            series << qs(rom.series);
+        }
         populateTextFilter(consoleFilter_, "Any console", consoles);
         populateTextFilter(publisherFilter_, "Any publisher", publishers);
         populateTextFilter(seriesFilter_, "Any series", series);
@@ -1982,32 +2011,93 @@ private:
             buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty() && !buildAllRunning_);
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
-        std::vector<std::size_t> order(games_.size());
-        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        struct LibraryRow { const rr::Game* game; const rr::SupportedRom* missing; };
+        std::vector<LibraryRow> order;
+        order.reserve(games_.size() + rr::supportedRoms().size());
+        for (const auto& game : games_) order.push_back({&game, nullptr});
+        if (!hideMissingGames_) {
+            for (const auto& catalog : rr::supportedRoms()) {
+                const bool installed = std::any_of(games_.begin(), games_.end(), [&](const rr::Game& game) {
+                    const auto hashes = hashRomFile(qs(game.romPath));
+                    return hashes && hashes->bytes == catalog.fileSize && ss(hashes->sha1) == catalog.sha1;
+                });
+                if (!installed) order.push_back({nullptr, &catalog});
+            }
+        }
         const QString key = sortByCombo_ ? sortByCombo_->currentData().toString() : QStringLiteral("title");
         const bool descending = sortOrderCombo_ && sortOrderCombo_->currentData().toBool();
-        auto compare = [this, &key, descending](std::size_t li, std::size_t ri) {
-            const auto& a = games_[li];
-            const auto& b = games_[ri];
+        auto compare = [&key, descending](const LibraryRow& left, const LibraryRow& right) {
+            auto text = [](const LibraryRow& row, const QString& field) {
+                if (row.game) {
+                    if (field == "publisher") return qs(row.game->publisher);
+                    if (field == "console") return qs(row.game->console);
+                    if (field == "series") return qs(row.game->series);
+                    return qs(row.game->title);
+                }
+                if (field == "publisher") return qs(row.missing->publisher);
+                if (field == "console") return QStringLiteral("NES");
+                if (field == "series") return qs(row.missing->series);
+                return qs(row.missing->gameTitle);
+            };
             int cmp = 0;
-            if (key == "publisher") cmp = QString::localeAwareCompare(qs(a.publisher), qs(b.publisher));
-            else if (key == "console") cmp = QString::localeAwareCompare(qs(a.console), qs(b.console));
-            else if (key == "series") cmp = QString::localeAwareCompare(qs(a.series), qs(b.series));
-            else if (key == "year") cmp = (a.releaseYear > b.releaseYear) - (a.releaseYear < b.releaseYear);
-            else if (key == "stars") cmp = (a.difficulty > b.difficulty) - (a.difficulty < b.difficulty);
-            else if (key == "weight") cmp = (a.selectionWeight > b.selectionWeight) - (a.selectionWeight < b.selectionWeight);
-            else if (key == "build") {
-                const bool ab = a.buildFlavor == ss(buildFlavorFor(a)) && !a.executablePath.empty() && QFileInfo::exists(qs(a.executablePath));
-                const bool bb = b.buildFlavor == ss(buildFlavorFor(b)) && !b.executablePath.empty() && QFileInfo::exists(qs(b.executablePath));
-                cmp = static_cast<int>(ab) - static_cast<int>(bb);
-            } else cmp = QString::localeAwareCompare(qs(a.title), qs(b.title));
-            if (cmp == 0) cmp = QString::localeAwareCompare(qs(a.title), qs(b.title));
+            if (key == "year") {
+                const int a = left.game ? left.game->releaseYear : left.missing->releaseYear;
+                const int b = right.game ? right.game->releaseYear : right.missing->releaseYear;
+                cmp = (a > b) - (a < b);
+            } else if (key == "stars") {
+                const int a = left.game ? left.game->difficulty : left.missing->difficulty;
+                const int b = right.game ? right.game->difficulty : right.missing->difficulty;
+                cmp = (a > b) - (a < b);
+            } else if (key == "weight") {
+                const int a = left.game ? left.game->selectionWeight : 0;
+                const int b = right.game ? right.game->selectionWeight : 0;
+                cmp = (a > b) - (a < b);
+            } else if (key == "build") {
+                auto built = [](const rr::Game* game) {
+                    return game && game->buildFlavor == ss(buildFlavorFor(*game)) &&
+                        !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
+                };
+                cmp = static_cast<int>(built(left.game)) - static_cast<int>(built(right.game));
+            } else {
+                cmp = QString::localeAwareCompare(text(left, key), text(right, key));
+            }
+            if (cmp == 0) cmp = QString::localeAwareCompare(text(left, QStringLiteral("title")), text(right, QStringLiteral("title")));
             return descending ? cmp > 0 : cmp < 0;
         };
         std::stable_sort(order.begin(), order.end(), compare);
-        table_->setRowCount(static_cast<int>(games_.size()));
+        table_->setRowCount(static_cast<int>(order.size()));
         for (int row = 0; row < static_cast<int>(order.size()); ++row) {
-            const auto& game = games_[order[static_cast<std::size_t>(row)]];
+            const auto& entry = order[static_cast<std::size_t>(row)];
+            if (!entry.game) {
+                const auto& catalog = *entry.missing;
+                const QString rowId = QStringLiteral("catalog:") + qs(catalog.sha1);
+                const QString title = QStringLiteral("%1  ·  NOT INSTALLED · %2")
+                    .arg(qs(catalog.gameTitle), qs(catalog.revision));
+                auto disabledItem = [&](const QString& text) {
+                    auto* item = new QTableWidgetItem(text);
+                    item->setFlags(Qt::NoItemFlags);
+                    item->setForeground(QColor("#77808c"));
+                    item->setData(Qt::UserRole, rowId);
+                    item->setToolTip(QString("Import the exact supported %1 ROM to enable this game.\nExpected file size: %2 bytes\nSHA-1: %3")
+                        .arg(qs(catalog.gameTitle)).arg(static_cast<qulonglong>(catalog.fileSize)).arg(qs(catalog.sha1)));
+                    return item;
+                };
+                table_->setItem(row, 0, disabledItem(QStringLiteral("—")));
+                table_->setItem(row, 1, disabledItem(title));
+                table_->setItem(row, 2, disabledItem(QStringLiteral("NES")));
+                table_->setItem(row, 3, disabledItem(QString(catalog.difficulty, QChar(0x2605)) +
+                    QString(5 - catalog.difficulty, QChar(0x2606))));
+                table_->setItem(row, 4, disabledItem(QStringLiteral("—")));
+                auto* unavailable = new QLabel("IMPORT ROM TO PLAY");
+                unavailable->setAlignment(Qt::AlignCenter);
+                unavailable->setStyleSheet("color:#77808c;font-size:9px;font-weight:700;");
+                table_->setCellWidget(row, 5, unavailable);
+                table_->setItem(row, 6, disabledItem(QStringLiteral("—")));
+                table_->setItem(row, 7, disabledItem(QStringLiteral("—")));
+                table_->setRowHeight(row, 48);
+                continue;
+            }
+            const auto& game = *entry.game;
             auto* use = new QTableWidgetItem;
             use->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
             const auto selected = useSelection_.find(game.id);
@@ -2121,10 +2211,6 @@ private:
     void applyFilters() {
         if (!table_ || !filterResultsLabel_) return;
         updateFilterButton();
-        if (games_.empty()) {
-            filterResultsLabel_->setText("0 games");
-            return;
-        }
         const QString genre = genreFilter_->currentData().toString();
         const QString console = consoleFilter_->currentData().toString();
         const QString publisher = publisherFilter_->currentData().toString();
@@ -2135,32 +2221,42 @@ private:
         const int buildMode = buildFilter_->currentData().toInt();
         const int poolMode = runPoolFilter_->currentData().toInt();
         int visible = 0;
+        int represented = 0;
         for (int row = 0; row < table_->rowCount(); ++row) {
             auto* item = table_->item(row, 0);
-            if (!item) continue;
-            const auto* game = findGame(ss(item->data(Qt::UserRole).toString()));
-            if (!game) continue;
-            const bool built = game->buildFlavor == ss(buildFlavorFor(*game)) &&
+            if (!item || item->data(Qt::UserRole).toString().isEmpty()) continue;
+            const QString rowId = item->data(Qt::UserRole).toString();
+            const auto* game = findGame(ss(rowId));
+            const auto* missing = game ? nullptr : findCatalogRom(rowId);
+            if (!game && !missing) continue;
+            ++represented;
+            const QString rowConsole = game ? qs(game->console) : QStringLiteral("NES");
+            const QString rowPublisher = game ? qs(game->publisher) : qs(missing->publisher);
+            const QString rowSeries = game ? qs(game->series) : qs(missing->series);
+            const int year = game ? game->releaseYear : missing->releaseYear;
+            const int stars = game ? game->difficulty : missing->difficulty;
+            const int weight = game ? game->selectionWeight : 0;
+            const bool built = game && game->buildFlavor == ss(buildFlavorFor(*game)) &&
                 !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
-            const auto selectedAt = useSelection_.find(game->id);
-            const bool selected = selectedAt == useSelection_.end() || selectedAt->second;
-            const bool match = (genre.isEmpty() || std::find(game->genres.begin(), game->genres.end(), ss(genre)) != game->genres.end()) &&
-                (console.isEmpty() || qs(game->console) == console) &&
-                (publisher.isEmpty() || qs(game->publisher) == publisher) &&
-                (series.isEmpty() || qs(game->series) == series) &&
-                (!fromYear || game->releaseYear >= fromYear) && (!toYear || game->releaseYear <= toYear) &&
-                game->difficulty >= minimumStars &&
+            const bool selected = game && (useSelection_.find(game->id) == useSelection_.end() || useSelection_.at(game->id));
+            const auto& genres = game ? game->genres : missing->genres;
+            const bool match = (genre.isEmpty() || std::find(genres.begin(), genres.end(), ss(genre)) != genres.end()) &&
+                (console.isEmpty() || rowConsole == console) &&
+                (publisher.isEmpty() || rowPublisher == publisher) &&
+                (series.isEmpty() || rowSeries == series) &&
+                (!fromYear || year >= fromYear) && (!toYear || year <= toYear) &&
+                stars >= minimumStars &&
                 (buildMode == 0 || (buildMode == 1 && built) || (buildMode == 2 && !built)) &&
                 (poolMode == 0 || (poolMode == 1 && selected) || (poolMode == 2 && !selected) ||
-                 (poolMode == 3 && game->selectionWeight > 0) || (poolMode == 4 && game->selectionWeight == 0));
+                 (poolMode == 3 && weight > 0) || (poolMode == 4 && weight == 0));
             table_->setRowHidden(row, !match);
             if (match) ++visible;
         }
-        filterResultsLabel_->setText(QString("%1 of %2 visible").arg(visible).arg(games_.size()));
+        filterResultsLabel_->setText(QString("%1 of %2 visible").arg(visible).arg(represented));
     }
     void emptyState() {
-        if (!games_.empty()) return;
-        auto* item = new QTableWidgetItem("No games yet — import an exact catalogued ROM dump that you legally own.");
+        if (!games_.empty() || !hideMissingGames_) return;
+        auto* item = new QTableWidgetItem("No installed games yet — import an exact catalogued ROM dump that you legally own.");
         item->setTextAlignment(Qt::AlignCenter);
         item->setForeground(QColor("#858a93"));
         item->setFlags(Qt::ItemIsEnabled);
@@ -2171,6 +2267,15 @@ private:
     rr::Game* findGame(const std::string& id) {
         const auto it = std::find_if(games_.begin(), games_.end(), [&](const rr::Game& game) { return game.id == id; });
         return it == games_.end() ? nullptr : &*it;
+    }
+    const rr::SupportedRom* findCatalogRom(const QString& rowId) const {
+        if (!rowId.startsWith(QStringLiteral("catalog:"))) return nullptr;
+        const QString sha1 = rowId.mid(8);
+        const auto& catalog = rr::supportedRoms();
+        const auto it = std::find_if(catalog.begin(), catalog.end(), [&](const rr::SupportedRom& rom) {
+            return qs(rom.sha1) == sha1;
+        });
+        return it == catalog.end() ? nullptr : &*it;
     }
     void importRoms() {
         const auto paths = QFileDialog::getOpenFileNames(this, "Import NES ROMs", QDir::homePath(),
@@ -2666,6 +2771,7 @@ private:
     bool runPanelOnTop_ = true;
     bool nativeBuildEnabled_ = false;
     bool weightsEnabled_ = false;
+    bool hideMissingGames_ = false;
 };
 } // namespace
 

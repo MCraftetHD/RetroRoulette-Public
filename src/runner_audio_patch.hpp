@@ -12,4 +12,6 @@ std::optional<std::string> patchFastForwardAudio(std::string_view source);
 std::optional<std::string> patchRunnerVisualHold(std::string_view source);
 // Add a TCP full-pause command that freezes guest frames and pauses SDL audio.
 std::optional<std::string> patchRunnerFullPause(std::string_view source);
+// Keep SDL gamepad input available when the always-on-top launcher panel owns focus.
+std::optional<std::string> patchRunnerBackgroundControllerInput(std::string_view source);
 } // namespace rr

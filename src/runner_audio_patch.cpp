@@ -134,3 +134,20 @@ std::optional<std::string> rr::patchRunnerFullPause(std::string_view source) {
         "if (replay || !dev || s_rr_full_paused || open || inactive || !s_set.audio_enabled || SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)");
     return patched;
 }
+
+std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_view source) {
+    constexpr std::string_view original =
+        "    /* A hidden window never has the keyboard focus, and SDL drops controller\n"
+        "     * input for an unfocused application unless told otherwise. */\n"
+        "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
+    constexpr std::string_view replacement =
+        "    /* The launcher run panel can stay above this window. Keep gamepad\n"
+        "     * input active even while the native game is not the focused window. */\n"
+        "    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
+    const std::size_t at = source.find(original);
+    if (at == std::string_view::npos || source.find(original, at + original.size()) != std::string_view::npos)
+        return std::nullopt;
+    std::string patched(source);
+    patched.replace(at, original.size(), replacement);
+    return patched;
+}
