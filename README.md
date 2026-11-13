@@ -116,7 +116,7 @@ Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” 
 
 ## Randomized diagnostics and bug reports
 
-With Python 3 installed and a native NESRecomp executable built for a game you own, run this smoke-test harness from the repository:
+With Python 3 installed and a native NESRecomp executable built for a game you own, open that game's **⋯** menu beside BUILD NATIVE and choose **TEST GAME · RANDOMIZED**. Set the run count, frames per run, and an optional reproducible seed; the dialog streams progress and opens the resulting ZIP report. The action is enabled for games with a current native build. The installed launcher bundles the harness under its support directory. You can also run the same smoke-test harness from a terminal:
 
 ```sh
 python3 scripts/diagnose-game.py --runner /path/to/nes_game --rom "/path/to/your-game.nes" --runs 4 --frames 900
