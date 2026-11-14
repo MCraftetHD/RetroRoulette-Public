@@ -826,7 +826,7 @@ public:
                 if (experimentalAutoAdvance_) {
                     const QString title = qs(games_.at(stage.gameIndex).title);
                     const bool hasRamDetector = stage.gameLevel >= 0 &&
-                        (title == "Pac-Man" || title == "Wario’s Woods");
+                        (title == "Pac-Man" || title == "Wario’s Woods" || title == "Yoshi’s Cookie");
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
                         : " · screenshot detector unavailable; clear manually"));
@@ -866,8 +866,11 @@ public:
             sendDebugRequest(QJsonObject{{"cmd", "visual_hold"}, {"hold", false}});
             yoshiVisualHoldActive_ = false;
             const auto& stage = stages_.at(stage_);
-            statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 ready")
-                .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1));
+            statusLabel_->setText(yoshiCompletionMonitoring_
+                ? QString("Yoshi’s Cookie · Round %1 / Stage %2 ready · watching for stage-clear RAM")
+                    .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1)
+                : QString("Yoshi’s Cookie · Round %1 / Stage %2 ready")
+                    .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1));
         });
         connect(&startupSocket_, &QTcpSocket::connected, this, [this] {
             startupConnectTimer_.stop();
@@ -916,6 +919,8 @@ public:
                 sendCheat(QString("HOLD 040B %1").arg(round, 2, 16, QChar('0')).toUpper());
                 sendCheat(QString("HOLD 040C %1").arg(gameStage, 2, 16, QChar('0')).toUpper());
                 yoshiHoldsActive_ = true;
+                yoshiCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                yoshiClearDetector_.reset(round, gameStage);
                 yoshiStartPhase_ = 0;
                 yoshiStartupReady_ = false;
                 yoshiTitleStableReads_ = 0;
@@ -1091,8 +1096,8 @@ private:
         sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
     }
     void pollYoshiMode() {
-        if (yoshiReadPending_ || !yoshiHoldsActive_ ||
-            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        if (yoshiReadPending_ || (!yoshiHoldsActive_ && !yoshiCompletionMonitoring_) ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
         yoshiReadPending_ = true;
         // One contiguous read covers mode $03D9 and the round/stage bytes at
         // $040B/$040C, so the overlay only claims success after readback.
@@ -1117,7 +1122,7 @@ private:
     }
     bool gameSpecificAutoAdvanceActive(const rr::Stage& stage, const rr::Game& game) const {
         return experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 &&
-            (game.title == "Pac-Man" || game.title == "Wario’s Woods");
+            (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie");
     }
     void resetSceneAutoAdvance() {
         sceneAutoAdvanceTimer_.stop();
@@ -1291,9 +1296,15 @@ private:
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
                     sceneAutoAdvanceTimer_.stop();
-                    statusLabel_->setText("Pac-Man · all maze pellets cleared · advancing");
+                    statusLabel_->setText("Pac-Man · maze cleared · showing the clear for 1 second");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    loseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
-                    completeClearStage();
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
                 }
                 continue;
             }
@@ -1336,7 +1347,7 @@ private:
                     const bool monitorClear = gameSpecificAutoAdvanceActive(stage, games_.at(stage.gameIndex));
                     warioCompletionArmed_ = monitorClear;
                     levelPollTimer_.stop();
-                    levelPollTimer_.setInterval(250);
+                    levelPollTimer_.setInterval(17);
                     statusLabel_->setText(monitorClear
                         ? QString("Wario’s Woods · Round %1 loaded · watching for next-round RAM signal").arg(level)
                         : QString("Wario’s Woods · Round %1 loaded; RAM hold released").arg(level));
@@ -1358,18 +1369,47 @@ private:
             }
             if (!yoshiReadPending_ || responseId != yoshiReadRequestId_) continue;
             yoshiReadPending_ = false;
-            if (!response.value("ok").toBool()) continue;
+            if (!response.value("ok").toBool()) {
+                if (yoshiCompletionMonitoring_) {
+                    yoshiCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Yoshi’s Cookie · RAM completion signal unavailable; clear manually");
+                }
+                continue;
+            }
             const auto& stage = stages_.at(stage_);
             if (games_.at(stage.gameIndex).title != "Yoshi’s Cookie" || stage.gameLevel < 0) continue;
             const int round = stage.gameLevel / 10 + 1;
             const int gameStage = stage.gameLevel % 10 + 1;
             const QString memory = response.value("hex").toString().toUpper();
-            if (memory.size() < 0x34 * 2) continue;
+            if (memory.size() < 0x34 * 2) {
+                if (yoshiCompletionMonitoring_) {
+                    yoshiCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Yoshi’s Cookie · RAM completion signal unavailable; clear manually");
+                }
+                continue;
+            }
             const QString mode = memory.mid(0, 2);
             bool roundOk = false, stageOk = false;
             const int actualRound = memory.mid(0x32 * 2, 2).toInt(&roundOk, 16);
             const int actualStage = memory.mid(0x33 * 2, 2).toInt(&stageOk, 16);
-            if (!roundOk || !stageOk || actualRound != round || actualStage != gameStage) {
+            bool modeOk = false;
+            const int actualMode = mode.toInt(&modeOk, 16);
+            if (!roundOk || !stageOk || !modeOk) continue;
+            if (yoshiCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
+                yoshiClearDetector_.observe(actualRound, actualStage, actualMode)) {
+                yoshiCompletionMonitoring_ = false;
+                gameSignalTriggered_ = true;
+                sceneAdvanceTriggered_ = true;
+                sceneAutoAdvanceTimer_.stop();
+                levelPollTimer_.stop();
+                statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · advancing");
+                playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                completeClearStage();
+                continue;
+            }
+            if (actualRound != round || actualStage != gameStage) {
                 statusLabel_->setText(QString("Yoshi’s Cookie · applying Round %1 / Stage %2 (RAM readback %3 / %4)")
                     .arg(round).arg(gameStage).arg(actualRound).arg(actualStage));
                 continue;
@@ -1402,7 +1442,7 @@ private:
                 yoshiStartPhase_ = 4;
                 statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 starting from RAM state")
                     .arg(round).arg(gameStage));
-            } else if (yoshiStartPhase_ == 4 && mode == "02") {
+            } else if (yoshiStartPhase_ == 4 && yoshiHoldsActive_ && mode == "02") {
                 // Release the selected round/stage after the game's selected
                 // start screen is reached, then let it settle before presenting it.
                 sendCheat("UNHOLD 040B-040C");
@@ -1411,14 +1451,18 @@ private:
                 yoshiTitleStableReads_ = 0;
                 yoshiStartupDelayTimer_.stop();
                 levelPollTimer_.stop();
-                levelPollTimer_.setInterval(200);
+                levelPollTimer_.setInterval(yoshiCompletionMonitoring_ ? 17 : 200);
+                if (yoshiCompletionMonitoring_) levelPollTimer_.start();
                 if (yoshiVisualHoldActive_) {
                     statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 settling start screen")
                         .arg(round).arg(gameStage));
                     yoshiVisualReleaseTimer_.start(120);
                 } else {
-                    statusLabel_->setText(QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
-                        .arg(round).arg(gameStage));
+                    statusLabel_->setText(yoshiCompletionMonitoring_
+                        ? QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded · watching for stage-clear RAM")
+                            .arg(round).arg(gameStage)
+                        : QString("Yoshi’s Cookie · Round %1 / Stage %2 loaded; RAM holds released")
+                            .arg(round).arg(gameStage));
                 }
             }
         }
@@ -1619,6 +1663,8 @@ private:
         debugResponseBuffer_.clear();
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiCompletionMonitoring_ = false;
+        yoshiClearDetector_.reset(-1, -1);
         yoshiStartupReady_ = false;
         yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
@@ -1679,6 +1725,8 @@ private:
         yoshiVisualHoldActive_ = false;
         yoshiReadPending_ = false;
         yoshiHoldsActive_ = false;
+        yoshiCompletionMonitoring_ = false;
+        yoshiClearDetector_.reset(-1, -1);
         yoshiStartupReady_ = false;
         yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
@@ -1833,6 +1881,8 @@ private:
     int yoshiReadRequestId_ = 0;
     bool yoshiReadPending_ = false;
     bool yoshiHoldsActive_ = false;
+    bool yoshiCompletionMonitoring_ = false;
+    rr::YoshiCookieClearDetector yoshiClearDetector_;
     bool yoshiStartupReady_ = false;
     int yoshiTitleStableReads_ = 0;
     int yoshiStartPhase_ = 0;
@@ -2161,8 +2211,8 @@ private:
         auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
         auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man and Wario’s Woods use game-specific RAM signals; other supported games use a generic screen-change heuristic.");
-        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances after its remaining-pellet counter reaches zero and Wario’s Woods advances after the next round becomes active. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Wario’s Woods, and Yoshi’s Cookie use game-specific RAM signals; other games use a generic screen-change heuristic.");
+        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Wario’s Woods advances promptly after the next round starts, and Yoshi’s Cookie advances after its stage-clear state. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         autoAdvanceHelp->setWordWrap(true);
         autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         nativeBuildModeHelp->setWordWrap(true);
