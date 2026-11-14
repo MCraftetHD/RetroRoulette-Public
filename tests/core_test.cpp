@@ -45,9 +45,18 @@ int main() {
     check(!warioClear.observe(13));
     check(!warioClear.observe(12)); // Require the immediate next round.
     check(!warioClear.observe(13));
-    check(!warioClear.observe(13));
-    check(warioClear.observe(13));
+    check(warioClear.observe(13)); // Two fast consecutive samples are enough.
     check(!warioClear.observe(13)); // A clear only fires once.
+
+    rr::YoshiCookieClearDetector yoshiClear;
+    yoshiClear.reset(3, 7);
+    check(!yoshiClear.observe(3, 7, 0x0F)); // Ignore clear-mode RAM before gameplay.
+    check(!yoshiClear.observe(3, 6, 0x02)); // Require the selected stage.
+    check(!yoshiClear.observe(3, 7, 0x02)); // Arm on selected gameplay.
+    check(!yoshiClear.observe(3, 7, 0x07)); // Clearing animation is not completion yet.
+    check(!yoshiClear.observe(3, 7, 0x0F));
+    check(yoshiClear.observe(3, 7, 0x0F)); // Explicit, stable stage-clear mode.
+    check(!yoshiClear.observe(3, 7, 0x0F)); // A clear only fires once.
 
     std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
     patchFixture[0x501] = 0x4C;
