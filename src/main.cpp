@@ -1,4 +1,5 @@
 #include "roulette_core.hpp"
+#include "game_completion.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
@@ -822,8 +823,14 @@ public:
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
-                if (experimentalAutoAdvance_)
-                    statusLabel_->setText(statusLabel_->text() + " · screenshot detector unavailable; clear manually");
+                if (experimentalAutoAdvance_) {
+                    const QString title = qs(games_.at(stage.gameIndex).title);
+                    const bool hasRamDetector = stage.gameLevel >= 0 &&
+                        (title == "Pac-Man" || title == "Wario’s Woods");
+                    statusLabel_->setText(statusLabel_->text() + (hasRamDetector
+                        ? " · RAM clear detector unavailable; clear manually"
+                        : " · screenshot detector unavailable; clear manually"));
+                }
                 return;
             }
             if (startupSocket_.state() == QAbstractSocket::UnconnectedState)
@@ -834,6 +841,7 @@ public:
         sceneAutoAdvanceTimer_.setInterval(2500);
         connect(&sceneAutoAdvanceTimer_, &QTimer::timeout, this, [this] { requestSceneAutoAdvanceScreenshot(); });
         connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
+            pollPacManCompletion();
             pollYoshiMode();
             pollWarioMode();
         });
@@ -894,7 +902,14 @@ public:
             } else if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
                 const QString level = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 0068 %1").arg(level));
+                pacmanClearDetector_.reset(stage.gameLevel);
+                pacmanCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
                 statusLabel_->setText(QString("Pac-Man level %1 · original startup path enabled · no buttons injected").arg(stage.gameLevel + 1));
+                if (pacmanCompletionMonitoring_) {
+                    levelPollTimer_.setInterval(100);
+                    levelPollTimer_.start();
+                    pollPacManCompletion();
+                }
             } else if (game.title == "Yoshi’s Cookie" && stage.gameLevel >= 0) {
                 const int round = stage.gameLevel / 10 + 1;
                 const int gameStage = stage.gameLevel % 10 + 1;
@@ -917,6 +932,9 @@ public:
                 const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 6291 %1").arg(value));
                 warioHoldActive_ = true;
+                warioCompletionArmed_ = false;
+                warioExpectedRound_ = stage.gameLevel;
+                warioClearDetector_.reset(stage.gameLevel);
                 warioStartPhase_ = 0;
                 statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
                     .arg(level));
@@ -938,8 +956,12 @@ public:
             }
             if (experimentalAutoAdvance_) {
                 resetSceneAutoAdvance();
-                sceneAutoAdvanceTimer_.start();
-                statusLabel_->setText(statusLabel_->text() + " · Experimental scene auto-advance monitoring");
+                if (gameSpecificAutoAdvanceActive(stage, game)) {
+                    statusLabel_->setText(statusLabel_->text() + " · Experimental game-specific RAM clear detection");
+                } else {
+                    sceneAutoAdvanceTimer_.start();
+                    statusLabel_->setText(statusLabel_->text() + " · Experimental scene auto-advance monitoring");
+                }
             }
         });
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
@@ -1031,9 +1053,14 @@ public:
                     yoshiTitleStableReads_ = 0;
                     yoshiStartPhase_ = 0;
                     yoshiVisualHoldActive_ = false;
+                    pacmanReadPending_ = false;
+                    pacmanCompletionMonitoring_ = false;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
+                    warioCompletionArmed_ = false;
+                    warioExpectedRound_ = -1;
                     warioStartPhase_ = 0;
+                    gameSignalTriggered_ = false;
                     startupSocket_.abort();
                     if (!expectedExit_) {
                         statusLabel_->setText("Game closed · reopen this level or clear it to continue.");
@@ -1071,14 +1098,26 @@ private:
         // $040B/$040C, so the overlay only claims success after readback.
         yoshiReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x03D9}, {"len", 0x34}});
     }
-    void pollWarioMode() {
-        if (warioReadPending_ || !warioHoldActive_ ||
+    void pollPacManCompletion() {
+        if (!pacmanCompletionMonitoring_ || pacmanReadPending_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        pacmanReadPending_ = true;
+        // $0068 is the selected maze and $006A counts remaining pellets.
+        // Read them together so a title/transition zero cannot look like a clear.
+        pacmanReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0068}, {"len", 3}});
+    }
+    void pollWarioMode() {
+        if (warioReadPending_ || (!warioHoldActive_ && !warioCompletionArmed_) ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
         warioReadPending_ = true;
-        // $6291 is the selected round and $6292 is the game's RAM-driven
-        // startup/menu state. Reading both lets us advance the native state
-        // machine without taking ownership of the player's controller.
+        // $6291 is the selected/current round and $6292 is the RAM-driven
+        // startup/game state. Continue polling after startup only when the
+        // opt-in auto-advance detector is armed.
         warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
+    }
+    bool gameSpecificAutoAdvanceActive(const rr::Stage& stage, const rr::Game& game) const {
+        return experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 &&
+            (game.title == "Pac-Man" || game.title == "Wario’s Woods");
     }
     void resetSceneAutoAdvance() {
         sceneAutoAdvanceTimer_.stop();
@@ -1227,17 +1266,56 @@ private:
                 }
                 continue;
             }
+            if (pacmanReadPending_ && responseId == pacmanReadRequestId_) {
+                pacmanReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    pacmanCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Pac-Man · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 6) {
+                    pacmanCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Pac-Man · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                bool levelOk = false, pelletsOk = false;
+                const int actualLevel = memory.mid(0, 2).toInt(&levelOk, 16);
+                const int remainingPellets = memory.mid(4, 2).toInt(&pelletsOk, 16);
+                if (!levelOk || !pelletsOk) continue;
+                if (saveCheckpointRequestId_ == 0 &&
+                    pacmanClearDetector_.observe(actualLevel, remainingPellets)) {
+                    pacmanCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    statusLabel_->setText("Pac-Man · all maze pellets cleared · advancing");
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    completeClearStage();
+                }
+                continue;
+            }
             if (warioReadPending_ && responseId == warioReadRequestId_) {
                 warioReadPending_ = false;
-                if (!response.value("ok").toBool()) continue;
+                if (!response.value("ok").toBool()) {
+                    if (warioCompletionArmed_) {
+                        warioCompletionArmed_ = false;
+                        levelPollTimer_.stop();
+                        statusLabel_->setText("Wario’s Woods · RAM completion signal unavailable; clear manually");
+                    }
+                    continue;
+                }
                 const auto& stage = stages_.at(stage_);
                 const int level = stage.gameLevel + 1;
                 const QString memory = response.value("hex").toString().toUpper();
                 if (memory.size() < 4) continue;
                 bool roundOk = false;
                 const int actualRound = memory.mid(0, 2).toInt(&roundOk, 16);
-                if (!roundOk || actualRound != stage.gameLevel) continue;
+                if (!roundOk) continue;
                 const QString scene = memory.mid(2, 2);
+                if (warioStartPhase_ < 4 && actualRound != stage.gameLevel) continue;
                 if (warioStartPhase_ == 0 && scene == "01") {
                     sendCheat("POKE 6292 04");
                     warioStartPhase_ = 1;
@@ -1253,10 +1331,28 @@ private:
                     sendCheat("UNHOLD 6291");
                     warioHoldActive_ = false;
                     warioStartPhase_ = 4;
+                    warioExpectedRound_ = actualRound;
+                    warioClearDetector_.reset(warioExpectedRound_);
+                    const bool monitorClear = gameSpecificAutoAdvanceActive(stage, games_.at(stage.gameIndex));
+                    warioCompletionArmed_ = monitorClear;
                     levelPollTimer_.stop();
-                    levelPollTimer_.setInterval(200);
-                    statusLabel_->setText(QString("Wario’s Woods · Round %1 loaded; RAM hold released")
-                        .arg(level));
+                    levelPollTimer_.setInterval(250);
+                    statusLabel_->setText(monitorClear
+                        ? QString("Wario’s Woods · Round %1 loaded · watching for next-round RAM signal").arg(level)
+                        : QString("Wario’s Woods · Round %1 loaded; RAM hold released").arg(level));
+                    if (monitorClear) {
+                        levelPollTimer_.start();
+                        pollWarioMode();
+                    }
+                } else if (warioStartPhase_ == 4 && warioCompletionArmed_ && saveCheckpointRequestId_ == 0 &&
+                           warioClearDetector_.observe(actualRound)) {
+                    warioCompletionArmed_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    statusLabel_->setText("Wario’s Woods · next round entered · advancing");
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    completeClearStage();
                 }
                 continue;
             }
@@ -1526,9 +1622,16 @@ private:
         yoshiStartupReady_ = false;
         yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
+        pacmanReadPending_ = false;
+        pacmanCompletionMonitoring_ = false;
+        pacmanClearDetector_.reset(-1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
+        warioCompletionArmed_ = false;
+        warioExpectedRound_ = -1;
         warioStartPhase_ = 0;
+        warioClearDetector_.reset(-1);
+        gameSignalTriggered_ = false;
         nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
         debugConnectionEnabled_ = startupPort_ > 0;
@@ -1579,9 +1682,16 @@ private:
         yoshiStartupReady_ = false;
         yoshiTitleStableReads_ = 0;
         yoshiStartPhase_ = 0;
+        pacmanReadPending_ = false;
+        pacmanCompletionMonitoring_ = false;
+        pacmanClearDetector_.reset(-1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
+        warioCompletionArmed_ = false;
+        warioExpectedRound_ = -1;
         warioStartPhase_ = 0;
+        warioClearDetector_.reset(-1);
+        gameSignalTriggered_ = false;
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
@@ -1727,10 +1837,18 @@ private:
     int yoshiTitleStableReads_ = 0;
     int yoshiStartPhase_ = 0;
     bool yoshiVisualHoldActive_ = false;
+    int pacmanReadRequestId_ = 0;
+    bool pacmanReadPending_ = false;
+    bool pacmanCompletionMonitoring_ = false;
+    rr::PacManClearDetector pacmanClearDetector_;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
+    bool warioCompletionArmed_ = false;
+    int warioExpectedRound_ = -1;
     int warioStartPhase_ = 0;
+    rr::WarioRoundClearDetector warioClearDetector_;
+    bool gameSignalTriggered_ = false;
     bool experimentalAutoAdvance_ = false;
     bool sceneScreenshotPending_ = false;
     bool sceneAdvanceTriggered_ = false;
@@ -2041,10 +2159,10 @@ private:
         nativeBuildMode->setToolTip("Experimental: concurrent CMake configurations and builds can use substantially more CPU and memory.");
         styleInput(nativeBuildMode);
         auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
-        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on stable scene changes");
+        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental, opt-in for every supported game. Major stable screen changes may not always mean a level is complete.");
-        auto* autoAdvanceHelp = new QLabel("Samples the rendered game image and advances after a large screen change stays stable. It ignores the first stable transition as startup calibration. It may mistake a room, menu, death, or other scene change for completion; leave it off if you want manual control.");
+        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man and Wario’s Woods use game-specific RAM signals; other supported games use a generic screen-change heuristic.");
+        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances after its remaining-pellet counter reaches zero and Wario’s Woods advances after the next round becomes active. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         autoAdvanceHelp->setWordWrap(true);
         autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         nativeBuildModeHelp->setWordWrap(true);
