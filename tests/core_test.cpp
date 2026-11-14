@@ -1,4 +1,5 @@
 #include "roulette_core.hpp"
+#include "game_completion.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
@@ -27,6 +28,27 @@ std::string readSource(const std::string& relativePath) {
 }
 
 int main() {
+    rr::PacManClearDetector pacmanClear;
+    pacmanClear.reset(4);
+    check(!pacmanClear.observe(4, 0)); // Ignore a zero before gameplay has loaded.
+    check(!pacmanClear.observe(4, 0xFF)); // Ignore uninitialized/title RAM.
+    check(!pacmanClear.observe(3, 80)); // Ignore a different level.
+    check(!pacmanClear.observe(4, 80));
+    check(!pacmanClear.observe(4, 0));
+    check(!pacmanClear.observe(4, 0));
+    check(pacmanClear.observe(4, 0));
+    check(!pacmanClear.observe(4, 0)); // A clear only fires once.
+
+    rr::WarioRoundClearDetector warioClear;
+    warioClear.reset(12);
+    check(!warioClear.observe(14)); // Ignore round skips.
+    check(!warioClear.observe(13));
+    check(!warioClear.observe(12)); // Require the immediate next round.
+    check(!warioClear.observe(13));
+    check(!warioClear.observe(13));
+    check(warioClear.observe(13));
+    check(!warioClear.observe(13)); // A clear only fires once.
+
     std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
     patchFixture[0x501] = 0x4C;
     patchFixture[0x502] = 0x50;
