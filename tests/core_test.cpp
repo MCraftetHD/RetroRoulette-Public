@@ -48,6 +48,32 @@ int main() {
     check(warioClear.observe(13)); // Two fast consecutive samples are enough.
     check(!warioClear.observe(13)); // A clear only fires once.
 
+    rr::SuperMarioBrosClearDetector smbClear;
+    smbClear.reset(7, 3);
+    check(!smbClear.observe(7, 3, 0x02)); // Ignore victory mode before gameplay.
+    check(!smbClear.observe(6, 3, 0x01)); // Require the selected world/level.
+    check(!smbClear.observe(7, 3, 0x01)); // Arm on the selected active level.
+    check(!smbClear.observe(7, 3, 0x01));
+    check(smbClear.observe(7, 3, 0x02)); // Final victory mode confirms a clear.
+    check(!smbClear.observe(7, 3, 0x02)); // A clear only fires once.
+    smbClear.reset(0, 0);
+    check(!smbClear.observe(0, 0, 0x01));
+    check(smbClear.observe(0, 1, 0x01)); // A next-stage RAM transition confirms a clear.
+
+    rr::ContraClearDetector contraClear;
+    contraClear.reset(2);
+    check(!contraClear.observe(2, 0, false)); // Ignore title/setup state.
+    check(!contraClear.observe(1, 0, true)); // Reject a different selected stage.
+    check(!contraClear.observe(2, 0, true)); // Arm only on selected active gameplay.
+    check(!contraClear.observe(2, 0x81, false)); // Ignore non-gameplay transitions.
+    check(!contraClear.observe(2, 0x81, true));
+    check(contraClear.observe(2, 0x81, true));
+    check(!contraClear.observe(2, 0x81, true)); // Fire once.
+    contraClear.reset(2);
+    check(!contraClear.observe(2, 0, true));
+    check(!contraClear.observe(9, 0, true)); // Reject the documented game-over sequence value.
+    check(contraClear.observe(3, 0, true)); // Stage transition after arming also confirms the clear.
+
     rr::YoshiCookieClearDetector yoshiClear;
     yoshiClear.reset(3, 7);
     check(!yoshiClear.observe(3, 7, 0x0F)); // Ignore clear-mode RAM before gameplay.

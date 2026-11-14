@@ -75,6 +75,78 @@ private:
 
 // Yoshi's Cookie uses mode $03D9 = $0F for the explicit stage-clear scene.
 // Arm only after gameplay has been seen for the selected round/stage.
+// SMB1 tracks the active world/level at $075F/$0760 and OperMode at $0770.
+// Arm on selected gameplay; stage advancement changes world/level, while the
+// final Bowser clear uses victory mode 02 without loading another stage.
+class SuperMarioBrosClearDetector {
+public:
+    void reset(int selectedWorld, int selectedLevel) noexcept {
+        selectedWorld_ = selectedWorld;
+        selectedLevel_ = selectedLevel;
+        armed_ = false;
+        completed_ = false;
+    }
+
+    bool observe(int world, int level, int gameMode) noexcept {
+        if (completed_) return false;
+        if (!armed_) {
+            if (world == selectedWorld_ && level == selectedLevel_ && gameMode == 0x01)
+                armed_ = true;
+            return false;
+        }
+        const bool stageAdvanced = world != selectedWorld_ || level != selectedLevel_;
+        if (stageAdvanced && gameMode != 0x01 && gameMode != 0x02) return false;
+        if (!stageAdvanced && gameMode != 0x02) return false;
+        completed_ = true;
+        return true;
+    }
+
+private:
+    int selectedWorld_ = -1;
+    int selectedLevel_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+};
+
+// Contra initializes $003B to zero for each selected stage. The documented
+// boss-defeated flag becomes nonzero during its level-end routine; require two
+// consecutive reads before advancing and reject samples from another stage.
+class ContraClearDetector {
+public:
+    void reset(int selectedLevel) noexcept {
+        selectedLevel_ = selectedLevel;
+        armed_ = false;
+        clearSamples_ = 0;
+        completed_ = false;
+    }
+
+    bool observe(int currentLevel, int bossDefeated, bool activeGameplay) noexcept {
+        if (completed_) return false;
+        if (!activeGameplay || currentLevel < 0 || currentLevel > 7) return false;
+        if (!armed_) {
+            if (currentLevel == selectedLevel_ && bossDefeated == 0) armed_ = true;
+            return false;
+        }
+        if (currentLevel != selectedLevel_) {
+            completed_ = true;
+            return true;
+        }
+        if (bossDefeated == 0) {
+            clearSamples_ = 0;
+            return false;
+        }
+        if (++clearSamples_ < 2) return false;
+        completed_ = true;
+        return true;
+    }
+
+private:
+    int selectedLevel_ = -1;
+    int clearSamples_ = 0;
+    bool armed_ = false;
+    bool completed_ = false;
+};
+
 class YoshiCookieClearDetector {
 public:
     void reset(int selectedRound, int selectedStage) noexcept {
