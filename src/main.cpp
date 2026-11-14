@@ -39,6 +39,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QScrollArea>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -1194,9 +1195,15 @@ private:
         }
         sceneAdvanceTriggered_ = true;
         sceneAutoAdvanceTimer_.stop();
-        statusLabel_->setText("Experimental detector: stable major scene transition confirmed · advancing");
+        statusLabel_->setText("Experimental detector: transition confirmed · showing it briefly before advancing");
+        clearButton_->setEnabled(false);
+        pauseButton_->setEnabled(false);
+        loseButton_->setEnabled(false);
         playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
-        completeClearStage();
+        const auto completedStage = stage_;
+        QTimer::singleShot(500, this, [this, completedStage] {
+            if (stage_ == completedStage) completeClearStage();
+        });
     }
     void handleDebugResponses() {
         debugResponseBuffer_ += startupSocket_.readAll();
@@ -1404,9 +1411,15 @@ private:
                 sceneAdvanceTriggered_ = true;
                 sceneAutoAdvanceTimer_.stop();
                 levelPollTimer_.stop();
-                statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · advancing");
+                statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · showing it briefly");
+                clearButton_->setEnabled(false);
+                pauseButton_->setEnabled(false);
+                loseButton_->setEnabled(false);
                 playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
-                completeClearStage();
+                const auto completedStage = stage_;
+                QTimer::singleShot(500, this, [this, completedStage] {
+                    if (stage_ == completedStage) completeClearStage();
+                });
                 continue;
             }
             if (actualRound != round || actualStage != gameStage) {
@@ -2325,7 +2338,7 @@ private:
             if (storedFlavor == expectedFlavor)
                 game.executablePath = ss(map.value("native").toString());
             games_.push_back(game);
-            useSelection_[game.id] = true;
+            useSelection_[game.id] = map.value("use", true).toBool();
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
     }
@@ -2336,6 +2349,8 @@ private:
             map.insert("id", qs(game.id)); map.insert("title", qs(game.title));
             map.insert("console", qs(game.console)); map.insert("difficulty", game.difficulty);
             map.insert("weight", game.selectionWeight);
+            const auto selected = useSelection_.find(game.id);
+            map.insert("use", selected == useSelection_.end() || selected->second);
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
             map.insert("buildFlavor", qs(game.buildFlavor));
             entries.push_back(map);
@@ -2435,11 +2450,16 @@ private:
         filterTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;font-weight:700;letter-spacing:.5px;");
         filterResultsLabel_ = new QLabel("Showing all games");
         filterResultsLabel_->setStyleSheet("color:#c3ccd8;font-size:10px;");
+        selectAllGamesCheck_ = new QCheckBox("SELECT ALL");
+        selectAllGamesCheck_->setTristate(true);
+        selectAllGamesCheck_->setToolTip("Select or deselect every installed game in the roulette run pool.");
+        selectAllGamesCheck_->setStyleSheet("color:#e5e3dc;font-size:10px;font-weight:700;");
         auto* clearFilters = new QPushButton("RESET FILTERS");
         clearFilters->setObjectName("secondary");
         clearFilters->setMinimumHeight(34);
         filterHeading->addWidget(filterTitle);
         filterHeading->addStretch();
+        filterHeading->addWidget(selectAllGamesCheck_);
         filterHeading->addWidget(filterResultsLabel_);
         filterHeading->addWidget(clearFilters);
         connect(clearFilters, &QPushButton::clicked, this, [this] {
@@ -2641,11 +2661,16 @@ private:
             yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
         for (auto* control : filterControls)
             connect(control, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
+        connect(selectAllGamesCheck_, &QCheckBox::clicked, this, [this] {
+            setAllGamesSelected(selectAllGamesCheck_->checkState() != Qt::Unchecked);
+        });
         connect(sortByCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
         connect(sortOrderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
         connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
             if (!item || item->column() != 0) return;
             useSelection_[ss(item->data(Qt::UserRole).toString())] = item->checkState() == Qt::Checked;
+            saveLibrary();
+            updateSelectAllGamesCheck();
             applyFilters();
         });
         refreshFilterOptions();
@@ -2906,6 +2931,23 @@ private:
         table_->blockSignals(false);
         emptyState();
         applyFilters();
+        updateSelectAllGamesCheck();
+    }
+    void updateSelectAllGamesCheck() {
+        if (!selectAllGamesCheck_) return;
+        const auto selectedCount = std::count_if(games_.begin(), games_.end(), [this](const rr::Game& game) {
+            const auto found = useSelection_.find(game.id);
+            return found == useSelection_.end() || found->second;
+        });
+        const QSignalBlocker blocker(selectAllGamesCheck_);
+        selectAllGamesCheck_->setEnabled(!games_.empty());
+        selectAllGamesCheck_->setCheckState(selectedCount == 0 ? Qt::Unchecked
+            : selectedCount == static_cast<int>(games_.size()) ? Qt::Checked : Qt::PartiallyChecked);
+    }
+    void setAllGamesSelected(bool selected) {
+        for (const auto& game : games_) useSelection_[game.id] = selected;
+        saveLibrary();
+        refreshTable();
     }
     void updateFilterButton() {
         if (!filterButton_) return;
@@ -3688,6 +3730,7 @@ private:
     QComboBox* sortByCombo_ = nullptr;
     QComboBox* sortOrderCombo_ = nullptr;
     QLabel* filterResultsLabel_ = nullptr;
+    QCheckBox* selectAllGamesCheck_ = nullptr;
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;
     QToolButton* filterButton_ = nullptr;
