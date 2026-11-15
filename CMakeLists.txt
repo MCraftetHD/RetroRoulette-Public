@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.13.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.13.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,8 +13,13 @@ set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
 # Keep in sync with the checked-in SNESRecomp submodule gitlink. The runtime
 # writes Rust analyzer/build artifacts into an app-data copy keyed by this pin.
 set(RR_SNESRECOMP_REF "80a41241e39bfffd384506fbe7ca65b386e03050")
-if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
-  message(FATAL_ERROR "SNESRecomp source is missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
+if(EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
+  set(RR_HAVE_SNESRECOMP ON)
+else()
+  # SNESRecomp is optional at launcher build time; users can still use the
+  # existing NES catalog and initialize this submodule later for SNES builds.
+  set(RR_HAVE_SNESRECOMP OFF)
+  message(WARNING "SNESRecomp source is missing; SNES build support will be unavailable. Run 'git submodule update --init --recursive third_party/snesrecomp' and reconfigure to enable it.")
 endif()
 if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt")
   message(FATAL_ERROR "NESRecomp source is missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
@@ -38,10 +43,14 @@ target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"
-  RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
-  RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
   RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
+if(RR_HAVE_SNESRECOMP)
+  target_compile_definitions(retro-roulette PRIVATE
+    RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
+    RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
+  )
+endif()
 
 if(MSVC)
   target_compile_options(retro-roulette PRIVATE /W4 /permissive- /utf-8)
@@ -71,16 +80,18 @@ install(DIRECTORY "${NESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/ne
 # SNES projects are scaffolded in app data from the user's exact verified ROM.
 # Ship the pinned framework and project wizard, but not its git metadata,
 # large validation fixtures, docs, or tests.
-install(DIRECTORY "${SNESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/snesrecomp
-  PATTERN ".git" EXCLUDE
-  PATTERN ".github" EXCLUDE
-  PATTERN "docs" EXCLUDE
-  PATTERN "tests" EXCLUDE
-  PATTERN "_triage" EXCLUDE
-  PATTERN "cosim" EXCLUDE
-  PATTERN "fuzz" EXCLUDE
-  PATTERN "__pycache__" EXCLUDE
-  PATTERN "*.pyc" EXCLUDE
-  PATTERN "target" EXCLUDE
-)
+if(RR_HAVE_SNESRECOMP)
+  install(DIRECTORY "${SNESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/snesrecomp
+    PATTERN ".git" EXCLUDE
+    PATTERN ".github" EXCLUDE
+    PATTERN "docs" EXCLUDE
+    PATTERN "tests" EXCLUDE
+    PATTERN "_triage" EXCLUDE
+    PATTERN "cosim" EXCLUDE
+    PATTERN "fuzz" EXCLUDE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN "*.pyc" EXCLUDE
+    PATTERN "target" EXCLUDE
+  )
+endif()
 install(FILES scripts/build_snes.py DESTINATION share/retro-roulette/scripts)
