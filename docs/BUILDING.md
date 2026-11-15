@@ -67,7 +67,7 @@ The MinGW cross-build uses vcpkg's community `x64-mingw-dynamic` triplet. The co
 | Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git curl zip unzip pkgconf mingw-w64-gcc nasm autoconf autoconf-archive automake libtool` |
 | openSUSE | `sudo zypper install gcc-c++ cmake ninja git curl zip unzip pkg-config mingw64-cross-gcc-c++ nasm autoconf autoconf-archive automake libtool` |
 
-The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Qt Multimedia's FFmpeg dependency also needs `nasm` for the MinGW target. If either set is missing, vcpkg stops before building Qt. The Windows-only `windeployqt` feature warning on the Linux host is expected; the cross-build script passes vcpkg's `--allow-unsupported` flag and still builds the Windows target packages.
+The autotools (`autoconf`, `autoconf-archive`, `automake`, and `libtool`) are needed by vcpkg to build host-side Qt tools such as `gperf`. Qt Multimedia's FFmpeg dependency also needs `nasm` for the MinGW target. If either set is missing, vcpkg stops before building Qt. The cross-build requests only the required `qtbase` features and disables its defaults so the Windows-only `windeployqt` feature is not propagated to Linux host-tool dependencies; the packaging script deploys the Windows Qt runtime and plugins directly.
 
 One command installs supported Linux prerequisites, bootstraps `~/vcpkg`, builds Linux and Windows x64, then creates a portable Windows ZIP:
 

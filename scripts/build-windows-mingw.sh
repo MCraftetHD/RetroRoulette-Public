@@ -46,11 +46,13 @@ if ((${#missing_tools[@]})); then
     exit 1
 fi
 
-"$VCPKG_ROOT/vcpkg" install 'qtbase[widgets,network]' qtmultimedia qtwebsockets \
+# Include the special [core] feature to suppress qtbase's default feature set.
+# Its Windows-only windeployqt feature must not be propagated to x64-linux
+# host dependencies; the package script deploys the Windows runtime manually.
+"$VCPKG_ROOT/vcpkg" install 'qtbase[core,widgets,network]' qtmultimedia qtwebsockets \
     --triplet "$triplet" \
     --host-triplet x64-linux \
-    --overlay-triplets "$VCPKG_ROOT/triplets/community" \
-    --allow-unsupported
+    --overlay-triplets "$VCPKG_ROOT/triplets/community"
 
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
