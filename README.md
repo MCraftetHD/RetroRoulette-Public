@@ -16,6 +16,8 @@ cd retro-roulette
 python3 scripts/build.py --target native
 ```
 
+SNESRecomp is optional for building the launcher: if its submodule is absent, CMake warns and leaves SNES native-build support unavailable, while NES support remains buildable. To enable SNES builds in an existing checkout, run `git submodule update --init --recursive third_party/snesrecomp` and reconfigure/rebuild.
+
 ## Add a game and build it
 
 1. Obtain a ROM you are legally allowed to use and choose **Add ROMs**. The launcher checks file size plus the full SHA-1 against the built-in catalog. Unknown, modified, and unlisted revisions are rejected before being copied.

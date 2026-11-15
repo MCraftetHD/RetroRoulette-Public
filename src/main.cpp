@@ -3441,7 +3441,7 @@ private:
         const QString helper = appSupport + "/scripts/build_snes.py";
         if (appSupport.isEmpty() || !QFileInfo::exists(helper) || framework.isEmpty()) {
             QMessageBox::critical(this, "SNES build support missing",
-                "Retro Roulette's pinned SNESRecomp sources or build helper could not be found. Reinstall or rebuild the application.");
+                "The pinned SNESRecomp sources or build helper could not be found. If building from source, run `git submodule update --init --recursive third_party/snesrecomp`, then reconfigure and rebuild. For an installed app, reinstall a package that includes SNESRecomp.");
             if (closeWhenDone && buildAllRunning_) {
                 buildAllFailures_.append(gameTitle + ": SNES build support missing.");
                 QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
