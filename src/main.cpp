@@ -12,6 +12,8 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
 #include <QColor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -36,6 +38,8 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QMediaPlayer>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -82,8 +86,51 @@
 #include <vector>
 
 namespace {
-bool verboseLoggingEnabled() {
-    return qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1");
+QMutex diagnosticLogMutex;
+QFile diagnosticLogFile;
+bool verboseLogging = false;
+
+void writeDiagnosticOutput(const QByteArray& bytes, const char* channel, bool errorStream = false) {
+    if (!verboseLogging || bytes.isEmpty()) return;
+    QMutexLocker locker(&diagnosticLogMutex);
+    FILE* console = errorStream ? stderr : stdout;
+    std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), console);
+    std::fflush(console);
+    if (diagnosticLogFile.isOpen()) {
+        QByteArray prefix("[");
+        prefix += QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toUtf8();
+        prefix += "] [";
+        prefix += channel;
+        prefix += "] ";
+        diagnosticLogFile.write(prefix);
+        diagnosticLogFile.write(bytes);
+        if (!bytes.endsWith('\n')) diagnosticLogFile.write("\n", 1);
+        diagnosticLogFile.flush();
+    }
+}
+void writeDiagnosticMessage(const QString& message, const char* channel = "launcher", bool errorStream = false) {
+    QByteArray bytes = message.toLocal8Bit();
+    if (!bytes.endsWith('\n')) bytes.append('\n');
+    writeDiagnosticOutput(bytes, channel, errorStream);
+}
+void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
+    QByteArray bytes = qFormatLogMessage(type, context, message).toLocal8Bit();
+    if (!bytes.endsWith('\n')) bytes.append('\n');
+    const bool errorStream = type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg;
+    writeDiagnosticOutput(bytes, "Qt", errorStream);
+}
+void initializeDiagnosticLogging(bool enabled) {
+    verboseLogging = enabled;
+    if (!verboseLogging) return;
+    const QString path = QCoreApplication::applicationDirPath() + "/retro-roulette.log";
+    diagnosticLogFile.setFileName(path);
+    if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
+                     path.toLocal8Bit().constData(), diagnosticLogFile.errorString().toLocal8Bit().constData());
+        std::fflush(stderr);
+    }
+    qInstallMessageHandler(diagnosticQtMessageHandler);
+    writeDiagnosticMessage(QStringLiteral("Verbose logging enabled; log file: %1").arg(path));
 }
 QString appDataRoot() {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -1165,25 +1212,15 @@ public:
         connect(&startupSocket_, &QTcpSocket::readyRead, this, [this] { handleDebugResponses(); });
         connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
             const QByteArray output = process_.readAllStandardOutput();
-            if (verboseLoggingEnabled() && !output.isEmpty()) {
-                std::fwrite(output.constData(), 1, static_cast<std::size_t>(output.size()), stdout);
-                std::fflush(stdout);
-            }
+            writeDiagnosticOutput(output, "native game stdout");
         });
         connect(&process_, &QProcess::readyReadStandardError, this, [this] {
             const QByteArray output = process_.readAllStandardError();
-            if (verboseLoggingEnabled() && !output.isEmpty()) {
-                std::fwrite(output.constData(), 1, static_cast<std::size_t>(output.size()), stderr);
-                std::fflush(stderr);
-            }
+            writeDiagnosticOutput(output, "native game stderr", true);
         });
         connect(&process_, &QProcess::started, this, [this] {
-            if (verboseLoggingEnabled()) {
-                const QString command = process_.program() + QLatin1Char(' ') + process_.arguments().join(QLatin1Char(' '));
-                const QByteArray message = QStringLiteral("[Retro Roulette] Started native game: %1\n").arg(command).toLocal8Bit();
-                std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
-                std::fflush(stderr);
-            }
+            const QString command = process_.program() + QLatin1Char(' ') + process_.arguments().join(QLatin1Char(' '));
+            writeDiagnosticMessage(QStringLiteral("Started native game: %1").arg(command));
             runnerConnected_ = false;
             if (!paused_) setRunClockActive(true);
             reopenButton_->hide();
@@ -1214,11 +1251,8 @@ public:
             }
         });
         connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
-            if (verboseLoggingEnabled()) {
-                const QByteArray message = QStringLiteral("[Retro Roulette] Native game process error: %1\n").arg(process_.errorString()).toLocal8Bit();
-                std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
-                std::fflush(stderr);
-            }
+            writeDiagnosticMessage(QStringLiteral("Native game process error: %1").arg(process_.errorString()),
+                                   "launcher", true);
             if (process_.error() == QProcess::FailedToStart) {
                 statusLabel_->setText("Could not start this native build. Check its path and permissions.");
                 reopenButton_->setEnabled(true);
@@ -1227,14 +1261,10 @@ public:
         });
         connect(&process_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
                 [this](int exitCode, QProcess::ExitStatus exitStatus) {
-                    if (verboseLoggingEnabled()) {
-                        const QString result = exitStatus == QProcess::NormalExit
-                            ? QStringLiteral("normal exit, code %1").arg(exitCode)
-                            : QStringLiteral("crashed, exit code %1").arg(exitCode);
-                        const QByteArray message = QStringLiteral("[Retro Roulette] Native game finished: %1\n").arg(result).toLocal8Bit();
-                        std::fwrite(message.constData(), 1, static_cast<std::size_t>(message.size()), stderr);
-                        std::fflush(stderr);
-                    }
+                    const QString result = exitStatus == QProcess::NormalExit
+                        ? QStringLiteral("normal exit, code %1").arg(exitCode)
+                        : QStringLiteral("crashed, exit code %1").arg(exitCode);
+                    writeDiagnosticMessage(QStringLiteral("Native game finished: %1").arg(result));
                     startupConnectTimer_.stop();
                     runnerConnected_ = false;
                     tetrisCountdownTimer_.stop();
@@ -4005,23 +4035,35 @@ private:
         };
         auto* process = new QProcess(dialog);
         connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] {
-            outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
+            const QByteArray output = process->readAllStandardOutput();
+            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "SNES build stdout");
         });
         connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] {
-            outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
+            const QByteArray output = process->readAllStandardError();
+            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "SNES build stderr", true);
         });
         connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
             const QString message = "Could not start Python 3 for the SNESRecomp build.";
+            writeDiagnosticMessage(message, "build", true);
             outputView->appendPlainText(message);
             if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
             finishDialog();
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
             [this, process, outputView, finishDialog, closeWhenDone, gameTitle, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
-                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
-                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
+                const QByteArray stdoutTail = process->readAllStandardOutput();
+                const QByteArray stderrTail = process->readAllStandardError();
+                outputView->appendPlainText(QString::fromLocal8Bit(stdoutTail));
+                outputView->appendPlainText(QString::fromLocal8Bit(stderrTail));
+                writeDiagnosticOutput(stdoutTail, "SNES build stdout");
+                writeDiagnosticOutput(stderrTail, "SNES build stderr", true);
                 const bool ok = status == QProcess::NormalExit && code == 0;
+                writeDiagnosticMessage(QString("SNES build process finished: %1, exit code %2")
+                    .arg(status == QProcess::NormalExit ? QStringLiteral("normal exit") : QStringLiteral("crashed"))
+                    .arg(code), "build", !ok);
                 QFile resultFile(resultPath);
                 QJsonObject result;
                 if (ok && resultFile.open(QIODevice::ReadOnly))
@@ -4168,10 +4210,19 @@ private:
         };
         auto* process = new QProcess(dialog);
         auto buildPhase = std::make_shared<bool>(false);
-        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput())); });
-        connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] { outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError())); });
+        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] {
+            const QByteArray output = process->readAllStandardOutput();
+            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "NES build stdout");
+        });
+        connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] {
+            const QByteArray output = process->readAllStandardError();
+            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "NES build stderr", true);
+        });
         connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) {
+                writeDiagnosticMessage("Could not start CMake. Check the CMake install and PATH.", "build", true);
                 outputView->appendPlainText("Could not start CMake. Check the CMake install and PATH.");
                 if (closeWhenDone && buildAllRunning_)
                     buildAllFailures_.append(gameTitle + ": Could not start CMake. Check the CMake install and PATH.");
@@ -4180,9 +4231,16 @@ private:
         });
         connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
             [this, process, outputView, close, finishDialog, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
-                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
-                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
+                const QByteArray stdoutTail = process->readAllStandardOutput();
+                const QByteArray stderrTail = process->readAllStandardError();
+                outputView->appendPlainText(QString::fromLocal8Bit(stdoutTail));
+                outputView->appendPlainText(QString::fromLocal8Bit(stderrTail));
+                writeDiagnosticOutput(stdoutTail, "NES build stdout");
+                writeDiagnosticOutput(stderrTail, "NES build stderr", true);
                 const bool ok = status == QProcess::NormalExit && code == 0;
+                writeDiagnosticMessage(QString("NES build process finished: %1, exit code %2")
+                    .arg(status == QProcess::NormalExit ? QStringLiteral("normal exit") : QStringLiteral("crashed"))
+                    .arg(code), "build", !ok);
                 if (!*buildPhase) {
                     if (!ok) {
                         outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
@@ -4610,7 +4668,18 @@ private:
 
 int main(int argc, char* argv[]) {
     QApplication application(argc, argv);
+    QApplication::setApplicationName("Retro Roulette");
     QApplication::setApplicationDisplayName("Retro Roulette");
+    QCommandLineParser commandLine;
+    commandLine.setApplicationDescription("Retro Roulette native game launcher");
+    commandLine.addHelpOption();
+    const QCommandLineOption verboseOption(
+        QStringList{QStringLiteral("verbose"), QStringLiteral("log-console")},
+        QStringLiteral("Mirror launcher, build, and game output to the terminal and write retro-roulette.log beside the executable."));
+    commandLine.addOption(verboseOption);
+    commandLine.process(application);
+    initializeDiagnosticLogging(commandLine.isSet(verboseOption) ||
+                                qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1"));
     QApplication::setStyle("Fusion");
     QFont uiFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     uiFont.setStyleHint(QFont::SansSerif);

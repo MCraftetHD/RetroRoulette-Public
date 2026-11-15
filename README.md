@@ -27,15 +27,17 @@ SNESRecomp is optional for building the launcher: if its submodule is absent, CM
 
 The launcher also needs Qt 6 WebSockets (`Qt6::WebSockets`) for Twitch EventSub; install the matching Qt WebSockets development module with the other Qt modules. NES first-build requirements are CMake, Python 3.11+, a C/C++ compiler, and SDL2 development files. SNES first-builds additionally need Git, Bash (Git Bash on Windows), Rust/Cargo, and SDL build dependencies; SNESRecomp's Rust analyzer must compile during first-time generation. Its pinned source is copied to a writable per-game cache under app data for generation and CMake, leaving the installed framework untouched. Its generic beam-aligned frame-driver project is an experimental porting baseline, not a claim of title-specific playability: boot/gameplay must be qualified per ROM revision. Toolchain, unsupported hardware, and code-generation/build errors appear in the build log.
 
-### Verbose launch diagnostics (Linux)
+### Verbose launch diagnostics
 
-To run the launcher from a terminal and capture native-game stdout/stderr as well as launcher output, use:
+Start the launcher from a terminal with either logging flag:
 
 ```bash
-scripts/run-verbose.sh [path/to/retro-roulette]
+/path/to/retro-roulette --verbose
+# or
+/path/to/retro-roulette --log-console
 ```
 
-The path is optional when `retro-roulette` is on `PATH` or the launcher is in the checkout's `build/` directory. The script prints output to the terminal and saves a copy to `~/retro-roulette-verbose.log` (override the destination with `RR_VERBOSE_LOG=/path/to/log`). Reproduce the issue, close the launcher, then share that log. This verbose mode is opt-in and does not change normal launches.
+Verbose mode mirrors Qt diagnostics, native-game stdout/stderr, and NES/SNES build subprocess output to the terminal, and writes a timestamped copy to `retro-roulette.log` beside the launcher executable. The log is replaced at the start of each verbose launch. This is opt-in and does not change normal launches. On Linux, `scripts/run-verbose.sh [path/to/retro-roulette]` remains a convenience wrapper and writes its own capture to `~/retro-roulette-verbose.log` (override with `RR_VERBOSE_LOG=/path/to/log`).
 
 ## Controller input
 
