@@ -44,6 +44,7 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QScrollArea>
+#include <QStatusBar>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -2462,7 +2463,6 @@ private:
     bool researchRamIsCastlevania_ = false;
     rr::ContraClearDetector contraClearDetector_;
     rr::CastlevaniaClearDetector castlevaniaClearDetector_;
-    rr::KirbyStageClearDetector kirbyClearDetector_;
     bool gameSignalTriggered_ = false;
     bool experimentalAutoAdvance_ = false;
     bool sceneScreenshotPending_ = false;
@@ -2853,7 +2853,6 @@ private:
         auto* overlayRow = new QHBoxLayout;
         auto* overlayUrl = new QLineEdit(twitchIntegration_.overlayUrl());
         overlayUrl->setReadOnly(true);
-        overlayUrl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         styleInput(overlayUrl);
         auto* copyOverlay = new QPushButton("COPY OBS URL");
         copyOverlay->setObjectName("secondary");
