@@ -83,7 +83,7 @@ The initial configure/build is a one-time launcher setup. Keep the source checko
 3. Use **DECOMPILE ONLY** to generate C source, or enable native builds in General Settings and choose **BUILD NATIVE** from a game's menu. The first native build configures NESRecomp, builds its host recompiler, translates the ROM, and compiles a native runner. Allow several minutes per game and keep CMake, Python, and the MSVC toolchain installed.
 4. When every game you want is built, select the checkboxes, adjust weights/settings if desired, and choose **SPIN UP A RUN**.
 
-ROM images, custom sound files, settings, and generated native builds are stored in per-user application data, not beside the source or launcher. The launcher does not put ROMs or bundled sounds into the deployable package. Use **CUSTOM SOUNDBOARD** in the launcher to import your own level-clear and lost-life audio; supported formats depend on the Qt Multimedia codecs and Windows audio backend available.
+ROM images, custom sound files, settings, and generated native builds are stored in per-user application data, not beside the source or launcher. The launcher does not put ROMs or bundled sounds into the deployable package. Use **CUSTOM SOUNDBOARD** in the launcher to import separate audio for level clears, lost lives, and winning a run; supported formats depend on the Qt Multimedia codecs and Windows audio backend available.
 
 ## 5. Make a portable launcher folder (optional)
 

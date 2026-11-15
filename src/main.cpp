@@ -673,11 +673,14 @@ public:
         QSettings soundSettings;
         levelClearedSoundPath_ = soundSettings.value("soundboard/level-cleared").toString();
         lifeLostSoundPath_ = soundSettings.value("soundboard/life-lost").toString();
+        runWonSoundPath_ = soundSettings.value("soundboard/run-won").toString();
         const qreal cueVolume = configuredCueVolumePercent() / 100.0;
         clearSoundOutput_.setVolume(cueVolume);
         lostLifeSoundOutput_.setVolume(cueVolume);
+        runWonSoundOutput_.setVolume(cueVolume);
         clearSoundPlayer_.setAudioOutput(&clearSoundOutput_);
         lostLifeSoundPlayer_.setAudioOutput(&lostLifeSoundOutput_);
+        runWonSoundPlayer_.setAudioOutput(&runWonSoundOutput_);
         setMinimumWidth(680);
         setStyleSheet(QStringLiteral("QDialog{background:#141e2d;color:#f4f1e9;} QLabel{color:#f4f1e9;}"));
         auto* root = new QVBoxLayout(this);
@@ -770,6 +773,8 @@ public:
             [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom level-clear sound failed: " + text); });
         connect(&lostLifeSoundPlayer_, &QMediaPlayer::errorOccurred, this,
             [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom lost-life sound failed: " + text); });
+        connect(&runWonSoundPlayer_, &QMediaPlayer::errorOccurred, this,
+            [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom run-won sound failed: " + text); });
         runDisplayTimer_.setInterval(250);
         connect(&runDisplayTimer_, &QTimer::timeout, this, [this] {
             updateRunTimerDisplay();
@@ -826,9 +831,10 @@ public:
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 if (experimentalAutoAdvance_) {
                     const QString title = qs(games_.at(stage.gameIndex).title);
-                    const bool hasRamDetector = stage.gameLevel >= 0 &&
-                        (title == "Pac-Man" || title == "Super Mario Bros." || title == "Wario’s Woods" ||
-                         title == "Yoshi’s Cookie" || title == "Contra");
+                    const bool hasRamDetector =
+                        (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
+                         title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra")) ||
+                        title == "Castlevania";
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
                         : " · screenshot detector unavailable; clear manually"));
@@ -887,11 +893,14 @@ public:
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
             researchRamIsContra_ = game.title == "Contra" && stage.gameLevel >= 0;
-            researchRamMonitoring_ = gameSpecificAutoAdvanceActive(stage, game) && researchRamIsContra_;
+            researchRamIsCastlevania_ = game.title == "Castlevania";
+            researchRamMonitoring_ = experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
+                (researchRamIsContra_ || researchRamIsCastlevania_);
             researchRamReadPending_ = false;
             if (researchRamMonitoring_) {
-                contraClearDetector_.reset(stage.gameLevel);
-                levelPollTimer_.setInterval(100);
+                if (researchRamIsContra_) contraClearDetector_.reset(stage.gameLevel);
+                else castlevaniaClearDetector_.reset();
+                levelPollTimer_.setInterval(researchRamIsContra_ ? 100 : 17);
                 levelPollTimer_.start();
             }
             if (game.title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
@@ -1082,6 +1091,7 @@ public:
                     researchRamReadPending_ = false;
                     researchRamMonitoring_ = false;
                     researchRamIsContra_ = false;
+                    researchRamIsCastlevania_ = false;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
                     warioCompletionArmed_ = false;
@@ -1137,8 +1147,9 @@ private:
         if (!smbCompletionMonitoring_ || smbReadPending_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
         smbReadPending_ = true;
-        // $075F/$0760 identify world and level; $0770 is the operation mode.
-        smbReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x075F}, {"len", 0x12}});
+        // $075F is world, $075C is the displayed stage number, and $0770 is
+        // the operation mode. Read from $075C so we track stage, not area ID.
+        smbReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x075C}, {"len", 0x15}});
     }
     void pollWarioMode() {
         if (warioReadPending_ || (!warioHoldActive_ && !warioCompletionArmed_) ||
@@ -1155,7 +1166,8 @@ private:
         researchRamReadPending_ = true;
         // $0018 identifies the top-level routine, $0030 the stage, and
         // $003B the boss-defeated signal; one range keeps the sample coherent.
-        researchRamReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0018}, {"len", 0x24}});
+        researchRamReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0018},
+            {"len", researchRamIsContra_ ? 0x24 : 0x11}});
     }
     void confirmResearchRamClear(const QString& message) {
         researchRamMonitoring_ = false;
@@ -1179,7 +1191,7 @@ private:
         if (stage.gameLevel >= 0 &&
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra")) return true;
-        return false;
+        return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
         sceneAutoAdvanceTimer_.stop();
@@ -1343,14 +1355,22 @@ private:
                     continue;
                 }
                 const QString memory = response.value("hex").toString().toUpper();
-                if (memory.size() < 0x24 * 2) continue;
-                bool routineOk = false, currentOk = false, bossOk = false;
-                const int routine = memory.mid(0, 2).toInt(&routineOk, 16);
-                const int current = memory.mid((0x30 - 0x18) * 2, 2).toInt(&currentOk, 16);
-                const int bossDefeated = memory.mid((0x3B - 0x18) * 2, 2).toInt(&bossOk, 16);
-                if (routineOk && currentOk && bossOk &&
-                    contraClearDetector_.observe(current, bossDefeated, routine == 0x05))
-                    confirmResearchRamClear("Contra · stage boss-clear RAM signal confirmed");
+                if (researchRamIsContra_) {
+                    if (memory.size() < 0x24 * 2) continue;
+                    bool routineOk = false, currentOk = false, bossOk = false;
+                    const int routine = memory.mid(0, 2).toInt(&routineOk, 16);
+                    const int current = memory.mid((0x30 - 0x18) * 2, 2).toInt(&currentOk, 16);
+                    const int bossDefeated = memory.mid((0x3B - 0x18) * 2, 2).toInt(&bossOk, 16);
+                    if (routineOk && currentOk && bossOk &&
+                        contraClearDetector_.observe(current, bossDefeated, routine == 0x05))
+                        confirmResearchRamClear("Contra · stage boss-clear RAM signal confirmed");
+                } else {
+                    bool stateOk = false, stageOk = false;
+                    const int systemState = memory.mid(0, 2).toInt(&stateOk, 16);
+                    const int currentStage = memory.mid((0x28 - 0x18) * 2, 2).toInt(&stageOk, 16);
+                    if (stateOk && stageOk && castlevaniaClearDetector_.observe(systemState, currentStage))
+                        confirmResearchRamClear("Castlevania · stable stage-advance score/map state confirmed");
+                }
                 continue;
             }
             if (pacmanReadPending_ && responseId == pacmanReadRequestId_) {
@@ -1399,16 +1419,16 @@ private:
                     continue;
                 }
                 const QString memory = response.value("hex").toString().toUpper();
-                if (memory.size() < 0x12 * 2) {
+                if (memory.size() < 0x15 * 2) {
                     smbCompletionMonitoring_ = false;
                     levelPollTimer_.stop();
                     statusLabel_->setText("Super Mario Bros. · RAM completion signal unavailable; clear manually");
                     continue;
                 }
                 bool worldOk = false, levelOk = false, modeOk = false;
-                const int world = memory.mid(0, 2).toInt(&worldOk, 16);
-                const int level = memory.mid(2, 2).toInt(&levelOk, 16);
-                const int gameMode = memory.mid(0x11 * 2, 2).toInt(&modeOk, 16);
+                const int level = memory.mid(0, 2).toInt(&levelOk, 16);
+                const int world = memory.mid(3 * 2, 2).toInt(&worldOk, 16);
+                const int gameMode = memory.mid(0x14 * 2, 2).toInt(&modeOk, 16);
                 if (!worldOk || !levelOk || !modeOk) continue;
                 if (smbCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
                     smbClearDetector_.observe(world, level, gameMode)) {
@@ -1667,6 +1687,9 @@ private:
         runDisplayTimer_.stop();
         updateSoftcoreMedals(survivalTargetSeconds_);
         stopGame();
+        clearSoundPlayer_.stop();
+        lostLifeSoundPlayer_.stop();
+        playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
         clearButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         loseButton_->setEnabled(false);
@@ -1915,6 +1938,9 @@ private:
         stopGame();
         ++stage_;
         if (stage_ >= stages_.size()) {
+            clearSoundPlayer_.stop();
+            lostLifeSoundPlayer_.stop();
+            playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
             reopenButton_->hide();
             titleLabel_->setText("RUN COMPLETE ✳");
             subtitleLabel_->setText(blindMode_
@@ -1991,10 +2017,13 @@ private:
     bool softcoreRunFinished_ = false;
     QString levelClearedSoundPath_;
     QString lifeLostSoundPath_;
+    QString runWonSoundPath_;
     QAudioOutput clearSoundOutput_;
     QAudioOutput lostLifeSoundOutput_;
+    QAudioOutput runWonSoundOutput_;
     QMediaPlayer clearSoundPlayer_;
     QMediaPlayer lostLifeSoundPlayer_;
+    QMediaPlayer runWonSoundPlayer_;
     QString resumeStatePath_;
     QString pendingCheckpointStatePath_;
     qint64 elapsedMs_ = 0;
@@ -2039,7 +2068,9 @@ private:
     bool researchRamReadPending_ = false;
     bool researchRamMonitoring_ = false;
     bool researchRamIsContra_ = false;
+    bool researchRamIsCastlevania_ = false;
     rr::ContraClearDetector contraClearDetector_;
+    rr::CastlevaniaClearDetector castlevaniaClearDetector_;
     rr::KirbyStageClearDetector kirbyClearDetector_;
     bool gameSignalTriggered_ = false;
     bool experimentalAutoAdvance_ = false;
@@ -2085,12 +2116,13 @@ public:
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(20, 18, 20, 18);
         layout->setSpacing(12);
-        auto* intro = new QLabel("Choose your own audio for level clears and lost lives. Nothing is bundled by default.");
+        auto* intro = new QLabel("Import separate sounds for clearing a level, losing a life, and winning the full run. Nothing is bundled by default.");
         intro->setWordWrap(true);
         intro->setStyleSheet("color:#a2a6ae;font-size:11px;");
         layout->addWidget(intro);
         addCueRow(layout, "LEVEL COMPLETED", QStringLiteral("soundboard/level-cleared"), clearPathLabel_);
         addCueRow(layout, "LIFE LOST", QStringLiteral("soundboard/life-lost"), lostPathLabel_);
+        addCueRow(layout, "RUN WON", QStringLiteral("soundboard/run-won"), runWonPathLabel_);
         auto* formatHint = new QLabel("Choose audio files such as WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, or WMA. Actual playback support depends on the platform's Qt Multimedia codecs.");
         formatHint->setWordWrap(true);
         formatHint->setStyleSheet("color:#898e97;font-size:9px;");
@@ -2149,6 +2181,7 @@ private:
         };
         clearPathLabel_->setText(pathFor(QStringLiteral("soundboard/level-cleared")));
         lostPathLabel_->setText(pathFor(QStringLiteral("soundboard/life-lost")));
+        runWonPathLabel_->setText(pathFor(QStringLiteral("soundboard/run-won")));
     }
     void chooseCue(const QString& settingKey) {
         const QString path = QFileDialog::getOpenFileName(this, "Choose a custom sound", QDir::homePath(), audioFilter());
@@ -2195,6 +2228,7 @@ private:
     QMediaPlayer previewPlayer_;
     QLabel* clearPathLabel_ = nullptr;
     QLabel* lostPathLabel_ = nullptr;
+    QLabel* runWonPathLabel_ = nullptr;
     QLabel* statusLabel_ = nullptr;
 };
 
@@ -2284,7 +2318,7 @@ private:
         auto* audioLayout = new QVBoxLayout(audioPage);
         auto* audioTitle = new QLabel("Custom sound cue volume");
         audioTitle->setStyleSheet("font-weight:700;font-size:13px;");
-        auto* audioHelp = new QLabel("Controls the level-clear and lost-life sounds you assign in the soundboard.");
+        auto* audioHelp = new QLabel("Controls the level-clear, lost-life, and run-won sounds you assign in the soundboard.");
         audioHelp->setWordWrap(true);
         audioHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         auto* volumeRow = new QHBoxLayout;
@@ -2323,16 +2357,10 @@ private:
 
         auto* libraryPage = new QWidget;
         auto* libraryLayout = new QVBoxLayout(libraryPage);
-        auto* nativeBuildCheck = new QCheckBox("Enable native game builds");
-        nativeBuildCheck->setChecked(nativeBuildEnabled_);
-        auto* nativeBuildHelp = new QLabel("Off by default. Per-game Build Native buttons stay visible but disabled; decompilation-only output remains available from each game's more-actions menu.");
-        nativeBuildHelp->setWordWrap(true);
-        nativeBuildHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        auto* weightsCheck = new QCheckBox("Enable per-game roulette weights");
-        weightsCheck->setChecked(weightsEnabled_);
-        auto* weightsHelp = new QLabel("Off by default. Games use equal odds until weights are enabled; when on, 100% is baseline and 0% excludes a game.");
-        weightsHelp->setWordWrap(true);
-        weightsHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        libraryLayout->setSpacing(8);
+        auto* buildAvailabilityHelp = new QLabel("Native game builds are available for supported games. Per-game roulette weights start at 100%; adjust a game's weight in the library table when you want to change its odds.");
+        buildAvailabilityHelp->setWordWrap(true);
+        buildAvailabilityHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         auto* hideMissingCheck = new QCheckBox("Hide supported games whose ROMs are not installed");
         hideMissingCheck->setChecked(hideMissingGames_);
         auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
@@ -2341,8 +2369,7 @@ private:
         auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping: D-pad or left stick, A for NES A, X for NES B, Start, and Back for Select. Input remains active while the game is behind the always-on-top run panel.");
         controllerHelp->setWordWrap(true);
         controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        libraryLayout->addWidget(nativeBuildCheck);
-        libraryLayout->addWidget(nativeBuildHelp);
+        libraryLayout->addWidget(buildAvailabilityHelp);
         auto* experimentalTitle = new QLabel("Experimental");
         experimentalTitle->setStyleSheet("color:#e6a84b;font-weight:700;font-size:12px;margin-top:8px;");
         auto* nativeBuildMode = new QComboBox;
@@ -2354,8 +2381,8 @@ private:
         auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
         auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, and Contra use game-specific RAM signals; other games use a generic screen-change heuristic.");
-        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Super Mario Bros. after the next world/level loads (or its final victory mode), Wario’s Woods promptly after the next round starts, and Yoshi’s Cookie after its stage-clear state. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, Contra, and Castlevania use game-specific RAM signals; other games use a generic screen-change heuristic.");
+        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Super Mario Bros. after its displayed stage/world changes (or its world-clear mode), Wario’s Woods promptly after the next round starts, Yoshi’s Cookie after its stage-clear state, Contra after a stage boss-clear signal, and Castlevania after its score/map interstitial or ending. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         autoAdvanceHelp->setWordWrap(true);
         autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         nativeBuildModeHelp->setWordWrap(true);
@@ -2366,16 +2393,17 @@ private:
         libraryLayout->addWidget(autoAdvanceCheck);
         libraryLayout->addWidget(autoAdvanceHelp);
         libraryLayout->addSpacing(12);
-        libraryLayout->addWidget(weightsCheck);
-        libraryLayout->addWidget(weightsHelp);
-        libraryLayout->addSpacing(12);
         libraryLayout->addWidget(hideMissingCheck);
         libraryLayout->addWidget(hideMissingHelp);
         libraryLayout->addSpacing(12);
         libraryLayout->addWidget(new QLabel("Controller controls"));
         libraryLayout->addWidget(controllerHelp);
         libraryLayout->addStretch();
-        tabs->addTab(libraryPage, "Library tools");
+        auto* libraryScroll = new QScrollArea;
+        libraryScroll->setWidgetResizable(true);
+        libraryScroll->setFrameShape(QFrame::NoFrame);
+        libraryScroll->setWidget(libraryPage);
+        tabs->addTab(libraryScroll, "Library tools");
 
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         root->addWidget(buttons);
@@ -2390,10 +2418,8 @@ private:
         cueVolumePercent_ = volumeSlider->value();
         windowSizePreset_ = windowSize->currentData().toInt();
         runPanelOnTop_ = alwaysOnTop->isChecked();
-        nativeBuildEnabled_ = nativeBuildCheck->isChecked();
         nativeBuildMode_ = nativeBuildMode->currentData().toInt();
         const bool experimentalAutoAdvance = autoAdvanceCheck->isChecked();
-        weightsEnabled_ = weightsCheck->isChecked();
         hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
         settings.setValue("softcore/enabled", softcoreEnabled_);
@@ -2402,10 +2428,9 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
-        settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/nativeBuildEnabled", true);
         settings.setValue("library/nativeBuildMode", nativeBuildMode_);
         settings.setValue("experimental/autoAdvance", experimentalAutoAdvance);
-        settings.setValue("library/weightsEnabled", weightsEnabled_);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
         if (softcoreStatusLabel_) {
@@ -2420,7 +2445,6 @@ private:
             resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
         }
         if (table_) {
-            table_->setColumnHidden(4, !weightsEnabled_);
             table_->setColumnHidden(6, !softcoreEnabled_);
             refreshTable();
         }
@@ -2438,10 +2462,9 @@ private:
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
-        nativeBuildEnabled_ = settings.value("library/nativeBuildEnabled", false).toBool();
         nativeBuildMode_ = std::clamp(settings.value("library/nativeBuildMode", 0).toInt(), 0, 1);
-        weightsEnabled_ = settings.value("library/weightsEnabled", false).toBool();
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
+        const bool legacyWeightsWereEnabled = settings.value("library/weightsEnabled", false).toBool();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
             const auto map = entry.toMap();
@@ -2460,7 +2483,8 @@ private:
             game.series = catalog->series;
             game.releaseYear = catalog->releaseYear;
             game.genres = catalog->genres;
-            game.selectionWeight = std::clamp(map.value("weight", 100).toInt(), 0, 500);
+            game.selectionWeight = legacyWeightsWereEnabled
+                ? std::clamp(map.value("weight", 100).toInt(), 0, 500) : 100;
             game.romPath = ss(romPath);
             const QString expectedFlavor = buildFlavorFor(game);
             const QString storedFlavor = map.value("buildFlavor", QStringLiteral("legacy")).toString();
@@ -2495,9 +2519,9 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
-        settings.setValue("library/nativeBuildEnabled", nativeBuildEnabled_);
+        settings.setValue("library/nativeBuildEnabled", true); // Retain compatibility with older settings.
         settings.setValue("library/nativeBuildMode", nativeBuildMode_);
-        settings.setValue("library/weightsEnabled", weightsEnabled_);
+        settings.setValue("library/weightsEnabled", true); // Legacy migration marker: weights are always honored now.
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
     }
@@ -2687,7 +2711,6 @@ private:
 
         table_ = new QTableWidget(0, 8);
         table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", ""});
-        table_->setColumnHidden(4, !weightsEnabled_);
         table_->setColumnHidden(6, !softcoreEnabled_);
         table_->setSortingEnabled(false);
         table_->verticalHeader()->setVisible(false);
@@ -2757,9 +2780,9 @@ private:
         right->addWidget(blindSeedActions_);
         auto* soundboard = new QPushButton("CUSTOM SOUNDBOARD");
         soundboard->setObjectName("secondary");
-        soundboard->setToolTip("Add, preview, or remove your own level-clear and lost-life sounds.");
+        soundboard->setToolTip("Import, preview, or clear sounds for level clears, lost lives, and winning a run.");
         right->addWidget(soundboard);
-        auto* note = new QLabel("Use a cartridge's menu to generate C source or enable native builds in General Settings. ROMs and build outputs stay on this device.");
+        auto* note = new QLabel("Use a cartridge's menu to generate C source or build its native game. ROMs and build outputs stay on this device.");
         note->setWordWrap(true); note->setStyleSheet("background:#233c3a;border:1px solid #315650;border-radius:0;color:#b9bea9;padding:9px;font-size:10px;line-height:1.35;");
         right->addWidget(note);
         auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(48); start->setCursor(Qt::PointingHandCursor);
@@ -2863,7 +2886,7 @@ private:
     }
     void refreshTable() {
         if (buildAllNativeButton_)
-            buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty() && !buildAllRunning_);
+            buildAllNativeButton_->setEnabled(!games_.empty() && !buildAllRunning_);
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
         struct LibraryRow { const rr::Game* game; const rr::SupportedRom* missing; };
@@ -2980,27 +3003,17 @@ private:
             difficulty->setAlignment(Qt::AlignCenter);
             difficulty->setToolTip(QString("Catalog reference rating: %1 of 5; it does not change roulette odds.").arg(game.difficulty));
             difficulty->setStyleSheet("color:#e5c15b;font-size:13px;letter-spacing:1px;");
-            QWidget* weightControl = nullptr;
-            if (weightsEnabled_) {
-                auto* weight = new QSpinBox;
-                weight->setRange(0, 500);
-                weight->setValue(std::clamp(game.selectionWeight, 0, 500));
-                weight->setSuffix("%");
-                weight->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
-                styleCompactNumber(weight, 60, 11);
-                connect(weight, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
-                    if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
-                    saveLibrary();
-                    applyFilters();
-                });
-                weightControl = weight;
-            } else {
-                auto* equalOdds = new QLabel("100%");
-                equalOdds->setAlignment(Qt::AlignCenter);
-                equalOdds->setToolTip("Equal odds are in effect. Enable per-game weights in General Settings to customize odds.");
-                equalOdds->setStyleSheet("color:#aeb9c8;font-size:11px;");
-                weightControl = equalOdds;
-            }
+            auto* weightControl = new QSpinBox;
+            weightControl->setRange(0, 500);
+            weightControl->setValue(std::clamp(game.selectionWeight, 0, 500));
+            weightControl->setSuffix("%");
+            weightControl->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
+            styleCompactNumber(weightControl, 60, 11);
+            connect(weightControl, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
+                if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
+                saveLibrary();
+                applyFilters();
+            });
             auto* console = new QTableWidgetItem(qs(game.console));
             console->setData(Qt::UserRole, qs(game.id));
             console->setForeground(QColor("#a3a9b1"));
@@ -3018,10 +3031,8 @@ private:
             native->setFixedHeight(38);
             native->setMinimumWidth(142);
             native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-            native->setEnabled(nativeBuildEnabled_);
-            native->setToolTip(nativeBuildEnabled_
-                ? "Generate C with NESRecomp and compile a native SDL game executable."
-                : "Enable native game builds in General Settings to compile this game.");
+            native->setEnabled(true);
+            native->setToolTip("Generate C with NESRecomp and compile a native SDL game executable.");
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
             auto* more = new QToolButton;
             more->setText("⋯");
@@ -3561,11 +3572,6 @@ private:
         else dialog->exec();
     }
     void startBuildAllNative() {
-        if (!nativeBuildEnabled_) {
-            QMessageBox::information(this, "Native builds disabled",
-                "Enable native game builds in General Settings before starting a build.");
-            return;
-        }
         if (buildAllRunning_ || games_.empty()) return;
         const QString modeText = nativeBuildMode_ == 1
             ? QStringLiteral("up to two builds simultaneously (Experimental)")
@@ -3602,7 +3608,7 @@ private:
         if (buildAllIndex_ < buildAllIds_.size() || buildAllActive_ > 0) return;
         buildAllRunning_ = false;
         buildAllIds_.clear();
-        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(nativeBuildEnabled_ && !games_.empty());
+        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(!games_.empty());
         const QString summary = buildAllFailures_.isEmpty()
             ? QStringLiteral("Finished building every game in the library.")
             : QStringLiteral("Finished attempting every game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
@@ -3639,7 +3645,7 @@ private:
         bool hasPositiveWeight = false;
         for (const auto index : selected) {
             const auto& game = games_.at(index);
-            const int weight = weightsEnabled_ ? game.selectionWeight : 100;
+            const int weight = game.selectionWeight;
             if (weight <= 0) continue;
             hasPositiveWeight = true;
             const auto hashes = hashRomFile(qs(game.romPath));
@@ -3811,7 +3817,7 @@ private:
         const bool hasPositiveWeight = std::any_of(selected.begin(), selected.end(), [&](std::size_t index) {
             return games_[index].selectionWeight > 0;
         });
-        if (weightsEnabled_ && !hasPositiveWeight) {
+        if (!hasPositiveWeight) {
             QMessageBox::information(this, "Set a game weight", "At least one selected game must have a weight above 0%."); return;
         }
         QStringList missing;
@@ -3828,8 +3834,6 @@ private:
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
         std::vector<rr::Game> runGames = games_;
-        if (!weightsEnabled_)
-            for (auto& game : runGames) game.selectionWeight = 100;
         rr::RunSettings runSettings;
         runSettings.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
         runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
@@ -3883,9 +3887,7 @@ private:
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
-    bool nativeBuildEnabled_ = false;
     int nativeBuildMode_ = 0;
-    bool weightsEnabled_ = false;
     bool hideMissingGames_ = false;
 };
 } // namespace

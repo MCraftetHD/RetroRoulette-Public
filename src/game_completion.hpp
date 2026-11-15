@@ -75,9 +75,9 @@ private:
 
 // Yoshi's Cookie uses mode $03D9 = $0F for the explicit stage-clear scene.
 // Arm only after gameplay has been seen for the selected round/stage.
-// SMB1 tracks the active world/level at $075F/$0760 and OperMode at $0770.
-// Arm on selected gameplay; stage advancement changes world/level, while the
-// final Bowser clear uses victory mode 02 without loading another stage.
+// SMB1 tracks world at $075F, displayed stage at $075C, and OperMode at $0770.
+// Arm on selected gameplay; the displayed stage number changes on progression,
+// while operation mode 02 marks completion of the current world.
 class SuperMarioBrosClearDetector {
 public:
     void reset(int selectedWorld, int selectedLevel) noexcept {
@@ -104,6 +104,57 @@ public:
 private:
     int selectedWorld_ = -1;
     int selectedLevel_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+};
+
+// Castlevania documents $0018 = $0C as its scoring/map state, $0018 = $0F
+// as the ending, and $0028 as the current stage. Require stage progression
+// alongside the map state: doors/room changes stay in the same stage.
+class CastlevaniaClearDetector {
+public:
+    void reset() noexcept {
+        armed_ = false;
+        completed_ = false;
+        activeStage_ = -1;
+        candidateStage_ = -1;
+        clearSamples_ = 0;
+    }
+
+    bool observe(int systemState, int stage) noexcept {
+        if (completed_) return false;
+        if (systemState == 0x05) {
+            armed_ = true;
+            activeStage_ = stage;
+            candidateStage_ = -1;
+            clearSamples_ = 0;
+            return false;
+        }
+        if (!armed_) return false;
+        if (systemState == 0x0F) {
+            if (++clearSamples_ < 2) return false;
+            completed_ = true;
+            return true;
+        }
+        if (systemState != 0x0C || stage == activeStage_) {
+            candidateStage_ = -1;
+            clearSamples_ = 0;
+            return false;
+        }
+        if (candidateStage_ != stage) {
+            candidateStage_ = stage;
+            clearSamples_ = 1;
+            return false;
+        }
+        if (++clearSamples_ < 2) return false;
+        completed_ = true;
+        return true;
+    }
+
+private:
+    int activeStage_ = -1;
+    int candidateStage_ = -1;
+    int clearSamples_ = 0;
     bool armed_ = false;
     bool completed_ = false;
 };
