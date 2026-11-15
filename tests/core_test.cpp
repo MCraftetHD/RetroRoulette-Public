@@ -60,6 +60,20 @@ int main() {
     check(!smbClear.observe(0, 0, 0x01));
     check(smbClear.observe(0, 1, 0x01)); // A next-stage RAM transition confirms a clear.
 
+    rr::CastlevaniaClearDetector castlevaniaClear;
+    castlevaniaClear.reset();
+    check(!castlevaniaClear.observe(0x0C, 1)); // Ignore title/boot maps before gameplay.
+    check(!castlevaniaClear.observe(0x05, 1)); // Arm and remember the active stage.
+    check(!castlevaniaClear.observe(0x08, 1)); // Door transitions are not clears.
+    check(!castlevaniaClear.observe(0x0C, 1)); // Same-stage score/map is not enough.
+    check(!castlevaniaClear.observe(0x0C, 2));
+    check(castlevaniaClear.observe(0x0C, 2)); // Stage advance plus stable map state.
+    check(!castlevaniaClear.observe(0x0C, 2)); // Fire once.
+    castlevaniaClear.reset();
+    check(!castlevaniaClear.observe(0x05, 1));
+    check(!castlevaniaClear.observe(0x0F, 1));
+    check(castlevaniaClear.observe(0x0F, 1)); // Ending is also a completion state.
+
     rr::ContraClearDetector contraClear;
     contraClear.reset(2);
     check(!contraClear.observe(2, 0, false)); // Ignore title/setup state.
