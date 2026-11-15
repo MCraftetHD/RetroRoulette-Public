@@ -15,6 +15,7 @@ struct SupportedRom {
     std::string series;
     int releaseYear;
     std::vector<std::string> genres;
+    std::string console = "NES";
 };
 
 const std::vector<SupportedRom>& supportedRoms();

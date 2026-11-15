@@ -53,6 +53,12 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Konami", "Teenage Mutant Ninja Turtles", 1989, {"Action", "Adventure", "Platformer"}},
         {"Tetris", "USA", 49168, "a99f922e9da20b2a27e4398348505d2e9d15271b", 2,
          "Nintendo", "Tetris", 1989, {"Puzzle", "Strategy"}},
+        {"Donkey Kong Country", "USA (Rev 2)", 4194304, "cd606e77ab2034438e06891cd2d067dad69b4d1a", 4,
+         "Nintendo", "Donkey Kong", 1994, {"Action", "Platformer"}, "SNES"},
+        {"Super Mario World", "USA", 524288, "6b47bb75d16514b6a476aa0c73a683a2a4c18765", 2,
+         "Nintendo", "Super Mario", 1990, {"Action", "Platformer"}, "SNES"},
+        {"Super Metroid", "USA / Europe VC", 3145728, "754bfab196c40799a74a79d2bf51dbb850163334", 5,
+         "Nintendo", "Metroid", 1994, {"Action", "Adventure", "Platformer"}, "SNES"},
     };
     return catalog;
 }
