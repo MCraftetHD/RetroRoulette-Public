@@ -6,6 +6,10 @@ The app imports only exact ROM revisions in its built-in hash catalog. Build pro
 
 ## Build from source
 
+to Build for all Platforms on Arch Linux, use:
+```
+python3 scripts/build.py --target all --bootstrap-vcpkg
+```
 Platform prerequisites, Linux and Windows build steps, Linux-to-Windows cross-compilation, packaging, and development tests are in the [Build Instructions](docs/BUILDING.md).
 
 Quick start from a fresh checkout:
