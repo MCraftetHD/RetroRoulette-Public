@@ -17,7 +17,7 @@ There is currently no published Windows installer or ready-to-run release in thi
 Use **64-bit Windows 10 or 11** and install:
 
 1. **Visual Studio 2022** or **Build Tools for Visual Studio 2022**. In Visual Studio Installer, select **Desktop development with C++** and include the Windows 10/11 SDK and MSVC x64/x86 build tools.
-2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, `Network`, and `Multimedia` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
+2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
 3. **Git**, **CMake 3.21 or newer**, and **Python 3.11 or newer**.
 
 The Qt Online Installer may offer several kits. Choose the `msvc2022_64` kit, not a MinGW kit. You do not need to install a separate SDL2 SDK for this repository: its initialized NESRecomp checkout supplies the Windows SDL2 files used by the game build.

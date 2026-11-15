@@ -46,7 +46,7 @@ if ((${#missing_tools[@]})); then
     exit 1
 fi
 
-"$VCPKG_ROOT/vcpkg" install 'qtbase[widgets,network]' qtmultimedia \
+"$VCPKG_ROOT/vcpkg" install 'qtbase[widgets,network]' qtmultimedia qtwebsockets \
     --triplet "$triplet" \
     --host-triplet x64-linux \
     --overlay-triplets "$VCPKG_ROOT/triplets/community" \

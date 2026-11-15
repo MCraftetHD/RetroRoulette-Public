@@ -6,6 +6,19 @@
 #include <stdexcept>
 
 namespace rr {
+std::optional<int> decodeTetrisLineCount(std::uint8_t lowBcd, std::uint8_t highBcd) {
+    const auto decodeByte = [](std::uint8_t value) -> std::optional<int> {
+        const int tens = (value >> 4) & 0x0F;
+        const int ones = value & 0x0F;
+        if (tens > 9 || ones > 9) return std::nullopt;
+        return tens * 10 + ones;
+    };
+    const auto low = decodeByte(lowBcd);
+    const auto high = decodeByte(highBcd);
+    if (!low || !high) return std::nullopt;
+    return *high * 100 + *low;
+}
+
 std::uint32_t seedValue(const std::string& seed) {
     std::uint32_t value = 2166136261u;
     for (const unsigned char c : seed) {
@@ -19,9 +32,11 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const std::vector<std::size_t>& eligible,
                            int goal,
                            const std::string& seed,
-                           const RunSettings& settings) {
+                           const RunSettings& settings,
+                           int extraStages) {
     if (eligible.empty()) throw std::invalid_argument("Select at least one game.");
     goal = std::clamp(goal, 1, 1000);
+    const int stageCount = goal + std::clamp(extraStages, 0, 1000);
     for (const auto index : eligible) {
         if (index >= games.size()) throw std::out_of_range("Game selection is invalid.");
     }
@@ -58,9 +73,9 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
 
     std::mt19937 rng(seedValue(seed));
     std::vector<Stage> result;
-    result.reserve(static_cast<std::size_t>(goal));
-    for (int i = 0; i < goal; ++i) {
-        const double progress = goal == 1 ? 1.0 : static_cast<double>(i) / (goal - 1);
+    result.reserve(static_cast<std::size_t>(stageCount));
+    for (int i = 0; i < stageCount; ++i) {
+        const double progress = stageCount == 1 ? 1.0 : static_cast<double>(i) / (stageCount - 1);
         const double rampProgress = shapedProgress(progress);
         std::vector<std::size_t> candidates;
         // Preserve the old no-repeat default for equal weights. Once the player

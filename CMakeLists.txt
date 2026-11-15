@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia WebSockets)
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
@@ -27,6 +27,8 @@ endif()
 
 add_executable(retro-roulette
   src/main.cpp
+  src/twitch_integration.cpp
+  src/twitch_integration.hpp
   src/roulette_core.cpp
   src/roulette_core.hpp
   src/game_completion.hpp
@@ -36,10 +38,12 @@ add_executable(retro-roulette
   src/rom_patch.hpp
   src/runner_audio_patch.cpp
   src/runner_audio_patch.hpp
+  src/runner_rewind_patch.cpp
+  src/runner_rewind_patch.hpp
   src/shared_seed.cpp
   src/shared_seed.hpp
 )
-target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia)
+target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::WebSockets)
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"
@@ -60,7 +64,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/shared_seed.cpp src/shared_seed.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/shared_seed.cpp src/shared_seed.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME roulette-core COMMAND roulette-core-test)

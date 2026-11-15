@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,7 +42,11 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                            const std::vector<std::size_t>& eligible,
                            int goal,
                            const std::string& seed,
-                           const RunSettings& settings = {});
+                           const RunSettings& settings = {},
+                           int extraStages = 0);
+// Nintendo Tetris stores its cumulative line count as two packed-BCD bytes,
+// with the low two decimal digits first.
+std::optional<int> decodeTetrisLineCount(std::uint8_t lowBcd, std::uint8_t highBcd);
 std::uint32_t seedValue(const std::string& seed);
 
 } // namespace rr

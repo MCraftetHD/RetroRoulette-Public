@@ -3,7 +3,9 @@
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
+#include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
+#include "twitch_integration.hpp"
 
 #include <QApplication>
 #include <QAudioOutput>
@@ -38,6 +40,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProgressBar>
+#include <QPointer>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QScrollArea>
@@ -68,8 +71,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -158,18 +164,18 @@ QString buildFlavorFor(const rr::Game& game) {
         return QStringLiteral("snesrecomp-80a41241-generic-frame-v1");
 #endif
     }
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -542,7 +548,8 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
     inputPath = QFileInfo(destination).absoluteFilePath();
     return true;
 }
-bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& patchedHostPath, QString& error) {
+bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString& patchedHostPath,
+                         QString& patchedRewindUiPath, QString& patchedUiImguiPath, QString& error) {
     const QString sourcePath = nesrecompRoot() + "/runner/cyc/cyc_sdl.c";
     QFile source(sourcePath);
     if (!source.open(QIODevice::ReadOnly)) {
@@ -574,19 +581,75 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         error = "The pinned NESRecomp SDL controller-focus hook did not match the expected source; no upstream file was modified.";
         return false;
     }
+    const auto rewindTcpPatched = rr::patchRunnerRewindTcp(*controllerPatched);
+    if (!rewindTcpPatched) {
+        error = "The pinned NESRecomp TCP rewind hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*rewindTcpPatched);
+    if (!tetrisTcpPatched) {
+        error = "The pinned NESRecomp Tetris-overlay TCP hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
+    const QString rewindUiDestination = buildDir + "/retro-roulette/cyc_state_ui.cpp";
+    const QString rewindUiHeaderDestination = buildDir + "/retro-roulette/cyc_state_ui.h";
+    const QString uiImguiDestination = buildDir + "/retro-roulette/cyc_ui_imgui.cpp";
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the per-build SDL runner patch directory.";
         return false;
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(controllerPatched->data(), static_cast<qint64>(controllerPatched->size())) != static_cast<qint64>(controllerPatched->size()) ||
+        output.write(tetrisTcpPatched->data(), static_cast<qint64>(tetrisTcpPatched->size())) != static_cast<qint64>(tetrisTcpPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
     }
     patchedPath = QFileInfo(destination).absoluteFilePath();
+
+    QFile stateUiSource(nesrecompRoot() + "/runner/cyc/cyc_state_ui.cpp");
+    QFile stateUiHeaderSource(nesrecompRoot() + "/runner/cyc/cyc_state_ui.h");
+    if (!stateUiSource.open(QIODevice::ReadOnly) || !stateUiHeaderSource.open(QIODevice::ReadOnly)) {
+        error = "NESRecomp's rewind state UI source could not be read.";
+        return false;
+    }
+    const QByteArray stateUiBytes = stateUiSource.readAll();
+    const QByteArray stateUiHeaderBytes = stateUiHeaderSource.readAll();
+    const auto rewindStateUi = rr::patchRunnerRewindStateUi(
+        std::string_view(stateUiBytes.constData(), static_cast<std::size_t>(stateUiBytes.size())));
+    const auto stateUiPatched = rewindStateUi ? rr::patchRunnerTetrisOverlayUi(*rewindStateUi) : std::nullopt;
+    const auto rewindStateUiHeader = rr::patchRunnerRewindStateUiHeader(
+        std::string_view(stateUiHeaderBytes.constData(), static_cast<std::size_t>(stateUiHeaderBytes.size())));
+    const auto stateUiHeaderPatched = rewindStateUiHeader
+        ? rr::patchRunnerTetrisOverlayUiHeader(*rewindStateUiHeader) : std::nullopt;
+    QFile uiImguiSource(nesrecompRoot() + "/runner/cyc/cyc_ui_imgui.cpp");
+    if (!stateUiPatched || !stateUiHeaderPatched || !uiImguiSource.open(QIODevice::ReadOnly)) {
+        error = "The pinned NESRecomp rewind/Tetris overlay hooks did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    const QByteArray uiImguiBytes = uiImguiSource.readAll();
+    const auto uiImguiPatched = rr::patchRunnerTetrisOverlayImgui(
+        std::string_view(uiImguiBytes.constData(), static_cast<std::size_t>(uiImguiBytes.size())));
+    if (!uiImguiPatched) {
+        error = "The pinned NESRecomp ImGui overlay hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
+    QSaveFile stateUiOutput(rewindUiDestination);
+    QSaveFile stateUiHeaderOutput(rewindUiHeaderDestination);
+    QSaveFile uiImguiOutput(uiImguiDestination);
+    if (!stateUiOutput.open(QIODevice::WriteOnly) ||
+        stateUiOutput.write(stateUiPatched->data(), static_cast<qint64>(stateUiPatched->size())) != static_cast<qint64>(stateUiPatched->size()) ||
+        !stateUiOutput.commit() || !stateUiHeaderOutput.open(QIODevice::WriteOnly) ||
+        stateUiHeaderOutput.write(stateUiHeaderPatched->data(), static_cast<qint64>(stateUiHeaderPatched->size())) != static_cast<qint64>(stateUiHeaderPatched->size()) ||
+        !stateUiHeaderOutput.commit() || !uiImguiOutput.open(QIODevice::WriteOnly) ||
+        uiImguiOutput.write(uiImguiPatched->data(), static_cast<qint64>(uiImguiPatched->size())) != static_cast<qint64>(uiImguiPatched->size()) ||
+        !uiImguiOutput.commit()) {
+        error = "Could not write the per-build rewind and Tetris overlay sources.";
+        return false;
+    }
+    patchedRewindUiPath = QFileInfo(rewindUiDestination).absoluteFilePath();
+    patchedUiImguiPath = QFileInfo(uiImguiDestination).absoluteFilePath();
 
     QFile hostSource(nesrecompRoot() + "/runner/cyc/cyc_host.c");
     if (!hostSource.open(QIODevice::ReadOnly)) {
@@ -623,6 +686,34 @@ int availableLocalPort() {
     reservation.close();
     return port;
 }
+bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirectory,
+                         bool rewindEnabled, int rewindSeconds, QString& configPath, QString& error) {
+    const QString directory = appDataRoot() + "/runner-config/" + qs(game.id);
+    if (!QDir().mkpath(directory)) {
+        error = "Could not create the per-game native runner settings directory.";
+        return false;
+    }
+    configPath = directory + "/config.ini";
+    if (!QFileInfo::exists(configPath)) {
+        const QString previousConfig = executableDirectory + "/config.ini";
+        if (QFileInfo::exists(previousConfig) && !QFile::copy(previousConfig, configPath)) {
+            error = "Could not preserve the game's existing native runner settings.";
+            return false;
+        }
+    }
+    QSettings config(configPath, QSettings::IniFormat);
+    config.beginGroup("Rewind");
+    config.setValue("Enabled", rewindEnabled ? 1 : 0);
+    config.setValue("Depth", std::clamp(rewindSeconds * 4, 4, 240));
+    config.setValue("Interval", 15); // Four snapshots per second at 60 Hz.
+    config.endGroup();
+    config.sync();
+    if (config.status() != QSettings::NoError) {
+        error = "Could not update the native runner rewind settings.";
+        return false;
+    }
+    return true;
+}
 
 QString gameCardStyle() {
     return QStringLiteral("QFrame#card{background:#1d2b3d;border:0;border-left:3px solid #c5f36b;border-radius:0;}");
@@ -647,13 +738,13 @@ int configuredCueVolumePercent() {
 
 QString checkpointMetadataPath() { return appDataRoot() + "/run-checkpoint.json"; }
 bool writeRunCheckpoint(const std::vector<rr::Game>& games, int goal, int startingLives, int lives,
-                        const QString& seed, rr::RunSettings settings, std::size_t stage,
+                        const QString& seed, rr::RunSettings settings, std::size_t stage, int levelsCleared,
                         bool blindMode, qint64 elapsedMs, const QString& statePath, QString& error) {
     QJsonArray entries;
     for (const auto& game : games)
         entries.append(QJsonObject{{"id", qs(game.id)}, {"weight", game.selectionWeight}});
-    const QJsonObject root{{"version", 1}, {"games", entries}, {"goal", goal},
-        {"startingLives", startingLives}, {"lives", lives}, {"seed", seed},
+    const QJsonObject root{{"version", 2}, {"games", entries}, {"goal", goal},
+        {"startingLives", startingLives}, {"lives", lives}, {"levelsCleared", levelsCleared}, {"seed", seed},
         {"rampStyle", static_cast<int>(settings.rampStyle)}, {"stage", static_cast<qint64>(stage)},
         {"blind", blindMode}, {"elapsedMs", elapsedMs}, {"statePath", statePath}};
     QString previousStatePath;
@@ -681,14 +772,20 @@ public:
               int goal, int startingLives, const QString& seed, const rr::RunSettings& runSettings,
               QWidget* parent = nullptr, bool blindMode = false, std::size_t resumeStage = 0,
               int resumeLives = -1, QString resumeStatePath = {}, qint64 elapsedMs = 0,
-              RunMode mode = RunMode::ClassicHearts, int survivalTargetSeconds = 300)
-        : QDialog(parent), stage_(resumeStage), goal_(goal), startingLives_(startingLives),
-          lives_(resumeLives < 0 ? startingLives : resumeLives), seed_(seed), blindMode_(blindMode),
-          runSettings_(runSettings), mode_(mode), survivalTargetSeconds_(survivalTargetSeconds),
+              RunMode mode = RunMode::ClassicHearts, int survivalTargetSeconds = 300,
+              int resumeLevelsCleared = -1)
+        : QDialog(parent), stage_(resumeStage),
+          levelsCleared_(resumeLevelsCleared < 0 ? std::min(static_cast<int>(resumeStage), goal) : resumeLevelsCleared),
+          goal_(goal), startingLives_(startingLives), lives_(resumeLives < 0 ? startingLives : resumeLives),
+          seed_(seed), blindMode_(blindMode), runSettings_(runSettings), mode_(mode),
+          survivalTargetSeconds_(survivalTargetSeconds),
+          tetrisTimeLimitSeconds_(std::clamp(QSettings().value("tetris/timeLimitSeconds", 180).toInt(), 30, 600)),
+          tetrisGoalLines_(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100)),
           resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs),
           experimentalAutoAdvance_(QSettings().value("experimental/autoAdvance", false).toBool()) {
         for (auto index : selected) games_.push_back(games.at(index));
-        stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings);
+        const int retryStages = mode_ == RunMode::ClassicHearts ? std::max(0, startingLives_ - 1) : 0;
+        stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings, retryStages);
         setWindowTitle("Retro Roulette · Live run");
         if (QSettings().value("graphics/runPanelOnTop", true).toBool())
             setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
@@ -730,6 +827,13 @@ public:
         progress_->setFixedHeight(5);
         progress_->setStyleSheet("QProgressBar{background:#26384d;border:0;border-radius:0;} QProgressBar::chunk{background:#c5f36b;border-radius:0;}");
         root->addWidget(progress_);
+        twitchAlertLabel_ = new QLabel;
+        twitchAlertLabel_->setAlignment(Qt::AlignCenter);
+        twitchAlertLabel_->setStyleSheet("background:#c5f36b;color:#141a12;padding:9px;font-weight:800;letter-spacing:1px;");
+        twitchAlertLabel_->hide();
+        root->addWidget(twitchAlertLabel_);
+        twitchAlertTimer_.setSingleShot(true);
+        connect(&twitchAlertTimer_, &QTimer::timeout, this, [this] { twitchAlertLabel_->hide(); });
 
         auto* meta = new QHBoxLayout;
         heartsLabel_ = new QLabel;
@@ -759,16 +863,14 @@ public:
         clearButton_->setObjectName("primary");
         pauseButton_ = new QPushButton("Ⅱ  FULL PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
-        loseButton_ = new QPushButton("♥  LOSE A HEART");
         quitButton_ = new QPushButton("QUIT RUN");
         actions->addWidget(clearButton_, 2);
         actions->addWidget(pauseButton_);
-        actions->addWidget(loseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
         auto* help = new QLabel(mode_ == RunMode::SoftcoreMedals
             ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries."
-            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or controller RT to fast-forward. Clear a level to move on, or lose a heart to retry it.");
+            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or controller RT to fast-forward. Clear a level to move on. Timed Tetris failures consume a life and advance to the next seeded game.");
         help->setWordWrap(true);
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
@@ -788,7 +890,6 @@ public:
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
-        connect(loseButton_, &QPushButton::clicked, this, [this] { loseHeart(); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
         connect(&clearSoundPlayer_, &QMediaPlayer::errorOccurred, this,
@@ -826,7 +927,12 @@ public:
                     return;
                 }
                 const auto& stage = stages_.at(stage_);
-                if (games_.at(stage.gameIndex).title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
+                if (games_.at(stage.gameIndex).title == "Tetris") {
+                    clearButton_->setVisible(true);
+                    clearButton_->setEnabled(true);
+                    clearButton_->setText("ADVANCE · TETRIS BRIDGE UNAVAILABLE");
+                    statusLabel_->setText("Tetris challenge bridge unavailable · rebuild this native game; manual advance is enabled");
+                } else if (games_.at(stage.gameIndex).title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
                     statusLabel_->setText(QString("Ghosts ’n Goblins · stage %1 selected automatically")
                         .arg(ghostsStageName(stage.gameLevel)));
                 } else if (games_.at(stage.gameIndex).title == "Metroid" && stage.gameLevel >= 0) {
@@ -851,7 +957,7 @@ public:
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
-                if (experimentalAutoAdvance_) {
+                if (experimentalAutoAdvance_ && games_.at(stage.gameIndex).title != "Tetris") {
                     const QString title = qs(games_.at(stage.gameIndex).title);
                     const bool hasRamDetector =
                         (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
@@ -876,6 +982,23 @@ public:
             pollSuperMarioBrosCompletion();
             pollYoshiMode();
             pollWarioMode();
+            pollTetrisChallenge();
+        });
+        tetrisCountdownTimer_.setInterval(1000);
+        connect(&tetrisCountdownTimer_, &QTimer::timeout, this, [this] {
+            if (!tetrisChallengeMonitoring_ || !tetrisTimerStarted_ || paused_ || tetrisGameOverPending_) return;
+            if (tetrisSecondsRemaining_ > 0) --tetrisSecondsRemaining_;
+            updateRunTimerDisplay();
+            sendTetrisOverlay(true);
+            if (tetrisSecondsRemaining_ <= 0) handleTetrisTimeout();
+        });
+        tetrisGameOverTimer_.setSingleShot(true);
+        connect(&tetrisGameOverTimer_, &QTimer::timeout, this, [this] {
+            if (!tetrisGameOverPending_) return;
+            tetrisGameOverPending_ = false;
+            sendTetrisOverlay(false);
+            tetrisChallengeMonitoring_ = false;
+            loseTetrisLifeAndAdvance();
         });
         warioStartDelayTimer_.setSingleShot(true);
         connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
@@ -914,6 +1037,23 @@ public:
             }
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
+            if (mode_ == RunMode::ClassicHearts && game.title == "Tetris") {
+                tetrisChallengeMonitoring_ = true;
+                tetrisTimerStarted_ = false;
+                tetrisGameOverPending_ = false;
+                tetrisGoalReached_ = false;
+                tetrisReadPending_ = false;
+                tetrisLines_ = 0;
+                tetrisSecondsRemaining_ = tetrisTimeLimitSeconds_;
+                tetrisCountdownTimer_.stop();
+                tetrisGameOverTimer_.stop();
+                levelPollTimer_.setInterval(200);
+                levelPollTimer_.start();
+                pollTetrisChallenge();
+                statusLabel_->setText(QString("Tetris ready · clear %1 lines before the %2-second timer expires")
+                    .arg(tetrisGoalLines_).arg(tetrisTimeLimitSeconds_));
+                updateRunTimerDisplay();
+            }
             researchRamIsContra_ = game.title == "Contra" && stage.gameLevel >= 0;
             researchRamIsCastlevania_ = game.title == "Castlevania";
             researchRamMonitoring_ = experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
@@ -1009,7 +1149,7 @@ public:
             } else {
                 statusLabel_->setText("Game running · all controls remain manual");
             }
-            if (experimentalAutoAdvance_) {
+            if (experimentalAutoAdvance_ && game.title != "Tetris") {
                 resetSceneAutoAdvance();
                 if (game.console == "SNES") {
                     statusLabel_->setText(statusLabel_->text() + " · no SNES completion signal is verified; clear manually");
@@ -1054,7 +1194,11 @@ public:
                 startupConnectTimer_.start();
             } else {
                 const auto& stage = stages_.at(stage_);
-                if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
+                if (games_.at(stage.gameIndex).title == "Tetris") {
+                    clearButton_->setVisible(true);
+                    clearButton_->setText("ADVANCE · TETRIS BRIDGE UNAVAILABLE");
+                    statusLabel_->setText("Tetris challenge bridge unavailable · manual advance is enabled");
+                } else if (games_.at(stage.gameIndex).title == "Dr. Mario" && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Dr. Mario · level %1 selected; gamepad and keyboard controls remain available").arg(stage.gameLevel));
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
@@ -1092,6 +1236,13 @@ public:
                     }
                     startupConnectTimer_.stop();
                     runnerConnected_ = false;
+                    tetrisCountdownTimer_.stop();
+                    tetrisGameOverTimer_.stop();
+                    tetrisChallengeMonitoring_ = false;
+                    tetrisTimerStarted_ = false;
+                    tetrisGameOverPending_ = false;
+                    tetrisGoalReached_ = false;
+                    tetrisReadPending_ = false;
                     setRunClockActive(false);
                     if (mode_ == RunMode::SoftcoreMedals && !softcoreRunFinished_)
                         updateSoftcoreMedals(static_cast<int>(currentElapsedMs() / 1000));
@@ -1101,7 +1252,6 @@ public:
                     if (saveCheckpointRequestId_ > 0) {
                         saveCheckpointRequestId_ = 0;
                         clearButton_->setEnabled(true);
-                        loseButton_->setEnabled(true);
                         quitButton_->setEnabled(true);
                     }
                     levelPollTimer_.stop();
@@ -1138,6 +1288,37 @@ public:
     }
 
     void begin() { launchCurrent(); }
+    void showTwitchAlert(const QString& viewer, const QString& reward, const QString& action) {
+        twitchAlertLabel_->setText(QString("TWITCH REDEEM · %1 · %2 · %3")
+            .arg(viewer, reward, action == "rewind" ? QStringLiteral("REWIND") : QStringLiteral("GAME RESET")));
+        twitchAlertLabel_->show();
+        twitchAlertTimer_.start(7000);
+    }
+    bool restartCurrentGameFromTwitch() {
+        if (stage_ >= stages_.size()) return false;
+        stopGame();
+        resumeStatePath_.clear();
+        launchCurrent();
+        return process_.waitForStarted(1500);
+    }
+    bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
+        if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
+            games_.at(stages_.at(stage_).gameIndex).console != "NES" ||
+            !QSettings().value("rewind/enabled", true).toBool() || !runnerConnected_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running ||
+            rewindRequestId_ > 0) return false;
+        rewindCompletion_ = std::move(completion);
+        rewindRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "rewind"}, {"seconds", seconds}});
+        const int requestId = rewindRequestId_;
+        QTimer::singleShot(5000, this, [this, requestId] {
+            if (rewindRequestId_ != requestId) return;
+            rewindRequestId_ = 0;
+            statusLabel_->setText("Twitch rewind timed out · the reward action was not applied");
+            if (rewindCompletion_) { auto done = std::move(rewindCompletion_); done(false); }
+        });
+        statusLabel_->setText(QString("Twitch reward · rewinding up to %1 seconds…").arg(seconds));
+        return true;
+    }
 
 protected:
     void closeEvent(QCloseEvent* event) override {
@@ -1189,6 +1370,86 @@ private:
         // opt-in auto-advance detector is armed.
         warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
     }
+    void disableTetrisChallengeMonitoring(const QString& reason) {
+        tetrisChallengeMonitoring_ = false;
+        tetrisTimerStarted_ = false;
+        tetrisReadPending_ = false;
+        tetrisCountdownTimer_.stop();
+        levelPollTimer_.stop();
+        sendTetrisOverlay(false);
+        updateTetrisDisplay();
+        clearButton_->setText("ADVANCE · TETRIS BRIDGE FAILED");
+        clearButton_->setVisible(true);
+        clearButton_->setEnabled(true);
+        statusLabel_->setText(reason + " · bridge failure only; advance manually or rebuild the native game");
+    }
+    void pollTetrisChallenge() {
+        if (!tetrisChallengeMonitoring_ || tetrisReadPending_ || tetrisGameOverPending_ || tetrisGoalReached_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running)
+            return;
+        tetrisReadPending_ = true;
+        // Nintendo Tetris: $0048 is play phase; $0050-$0051 are packed-BCD
+        // cumulative lines. Read through $0051 so phase and line count align.
+        tetrisReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0048}, {"len", 0x0A}});
+        const int requestId = tetrisReadRequestId_;
+        QTimer::singleShot(1500, this, [this, requestId] {
+            if (tetrisChallengeMonitoring_ && tetrisReadPending_ && tetrisReadRequestId_ == requestId)
+                disableTetrisChallengeMonitoring("Tetris RAM monitor timed out");
+        });
+    }
+    void sendTetrisOverlay(bool active) {
+        if (startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        sendDebugRequest(QJsonObject{{"cmd", "tetris_overlay"}, {"active", active},
+            {"seconds", tetrisSecondsRemaining_}, {"lines", tetrisLines_}, {"goal", tetrisGoalLines_}});
+    }
+    void updateTetrisDisplay() {
+        const int minutes = std::max(0, tetrisSecondsRemaining_) / 60;
+        const int seconds = std::max(0, tetrisSecondsRemaining_) % 60;
+        const QString time = QString("%1:%2").arg(minutes, 2, 10, QChar('0')).arg(seconds, 2, 10, QChar('0'));
+        timeLabel_->setText((tetrisTimerStarted_ ? time : QStringLiteral("READY")) +
+            QString(" · LINES %1/%2").arg(tetrisLines_).arg(tetrisGoalLines_));
+    }
+    void confirmTetrisGoal() {
+        if (tetrisGoalReached_ || !tetrisTimerStarted_) return;
+        tetrisGoalReached_ = true;
+        tetrisChallengeMonitoring_ = false;
+        tetrisCountdownTimer_.stop();
+        levelPollTimer_.stop();
+        gameSignalTriggered_ = true;
+        updateTetrisDisplay();
+        sendTetrisOverlay(true);
+        statusLabel_->setText(QString("Tetris · line goal reached (%1/%2) · advancing shortly")
+            .arg(tetrisLines_).arg(tetrisGoalLines_));
+        pauseButton_->setEnabled(false);
+        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+        const auto completedStage = stage_;
+        QTimer::singleShot(1200, this, [this, completedStage] {
+            if (stage_ == completedStage && tetrisGoalReached_) completeClearStage();
+        });
+    }
+    void startTetrisGameOver(bool forceGameOver) {
+        if (!tetrisTimerStarted_ || tetrisGameOverPending_ || tetrisGoalReached_) return;
+        tetrisGameOverPending_ = true;
+        tetrisChallengeMonitoring_ = false;
+        tetrisCountdownTimer_.stop();
+        levelPollTimer_.stop();
+        gameSignalTriggered_ = true;
+        if (forceGameOver) {
+            // Nintendo Tetris phase $0A runs the native Game Over curtain;
+            // $0058=$F0 starts the curtain above the playfield.
+            sendCheat("POKE 0048 0A");
+            sendCheat("POKE 0058 F0");
+            tetrisSecondsRemaining_ = 0;
+        }
+        sendTetrisOverlay(true);
+        updateTetrisDisplay();
+        statusLabel_->setText(forceGameOver
+            ? "Tetris time expired · native Game Over screen · life loss in 3 seconds"
+            : "Tetris Game Over · life loss and next seeded game in 3 seconds");
+        pauseButton_->setEnabled(false);
+        tetrisGameOverTimer_.start(3000);
+    }
+    void handleTetrisTimeout() { startTetrisGameOver(true); }
     void pollResearchRamCompletion() {
         if (!researchRamMonitoring_ || researchRamReadPending_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
@@ -1208,7 +1469,6 @@ private:
         statusLabel_->setText(message + " · showing clear briefly before advancing");
         clearButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
-        loseButton_->setEnabled(false);
         playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
         const auto completedStage = stage_;
         QTimer::singleShot(600, this, [this, completedStage] {
@@ -1295,7 +1555,6 @@ private:
         statusLabel_->setText("Experimental detector: transition confirmed · showing it briefly before advancing");
         clearButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
-        loseButton_->setEnabled(false);
         playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
         const auto completedStage = stage_;
         QTimer::singleShot(500, this, [this, completedStage] {
@@ -1326,12 +1585,60 @@ private:
                 }
                 continue;
             }
+            if (responseId == rewindRequestId_ && rewindRequestId_ > 0) {
+                rewindRequestId_ = 0;
+                const bool applied = response.value("ok").toBool();
+                if (applied)
+                    statusLabel_->setText("Twitch rewind applied · game resumed from the selected history point");
+                else
+                    statusLabel_->setText("Twitch rewind unavailable · " + response.value("err").toString());
+                if (rewindCompletion_) { auto done = std::move(rewindCompletion_); done(applied); }
+                continue;
+            }
+            if (tetrisReadPending_ && responseId == tetrisReadRequestId_) {
+                tetrisReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    disableTetrisChallengeMonitoring("Tetris RAM monitor unavailable");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x0A * 2) {
+                    disableTetrisChallengeMonitoring("Tetris RAM response was incomplete");
+                    continue;
+                }
+                bool phaseOk = false, lowOk = false, highOk = false;
+                const int phase = memory.mid(0, 2).toInt(&phaseOk, 16);
+                const int low = memory.mid(0x08 * 2, 2).toInt(&lowOk, 16);
+                const int high = memory.mid(0x09 * 2, 2).toInt(&highOk, 16);
+                const auto lineCount = lowOk && highOk
+                    ? rr::decodeTetrisLineCount(static_cast<std::uint8_t>(low), static_cast<std::uint8_t>(high))
+                    : std::optional<int>{};
+                if (!phaseOk || !lineCount) continue;
+                tetrisLines_ = *lineCount;
+                if (!tetrisTimerStarted_ && phase == 0x01) {
+                    tetrisTimerStarted_ = true;
+                    tetrisSecondsRemaining_ = tetrisTimeLimitSeconds_;
+                    tetrisCountdownTimer_.start();
+                    statusLabel_->setText("Tetris challenge started · clear the line goal before time runs out");
+                }
+                if (tetrisTimerStarted_) {
+                    updateTetrisDisplay();
+                    sendTetrisOverlay(true);
+                    if (tetrisLines_ >= tetrisGoalLines_) confirmTetrisGoal();
+                    else if (phase == 0x0A) startTetrisGameOver(false);
+                }
+                continue;
+            }
             if (responseId == pendingPauseRequestId_ && pendingPauseRequestId_ > 0) {
                 pendingPauseRequestId_ = 0;
                 pauseButton_->setEnabled(true);
                 if (response.value("ok").toBool()) {
                     paused_ = pendingPauseDesired_;
                     setRunClockActive(!paused_ && process_.state() == QProcess::Running);
+                    if (tetrisTimerStarted_ && !tetrisGameOverPending_ && !tetrisGoalReached_) {
+                        if (paused_) tetrisCountdownTimer_.stop();
+                        else if (tetrisSecondsRemaining_ > 0) tetrisCountdownTimer_.start();
+                    }
                     pauseButton_->setText(paused_ ? "▶  RESUME GAME" : "Ⅱ  FULL PAUSE");
                     statusLabel_->setText(paused_ ? "Game fully paused · timer stopped" : "Game resumed");
                 } else statusLabel_->setText("Runner pause command unavailable · rebuild this native game");
@@ -1356,19 +1663,17 @@ private:
                 if (!response.value("ok").toBool()) {
                     clearButton_->setEnabled(true);
                     pauseButton_->setEnabled(true);
-                    loseButton_->setEnabled(true);
                     quitButton_->setEnabled(true);
                     statusLabel_->setText("Checkpoint save failed · " + response.value("err").toString());
                 } else {
                     QString error;
-                    if (writeRunCheckpoint(games_, goal_, startingLives_, lives_, seed_, runSettings_, stage_,
+                    if (writeRunCheckpoint(games_, goal_, startingLives_, lives_, seed_, runSettings_, stage_, levelsCleared_,
                                            blindMode_, currentElapsedMs(), pendingCheckpointStatePath_, error)) {
                         statusLabel_->setText("Level checkpoint saved · advancing");
                         completeClearStage();
                     } else {
                         clearButton_->setEnabled(true);
                         pauseButton_->setEnabled(true);
-                        loseButton_->setEnabled(true);
                         quitButton_->setEnabled(true);
                         statusLabel_->setText(error);
                     }
@@ -1430,7 +1735,6 @@ private:
                     statusLabel_->setText("Pac-Man · maze cleared · showing the clear for 1 second");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
-                    loseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                     const auto completedStage = stage_;
                     QTimer::singleShot(1000, this, [this, completedStage] {
@@ -1469,7 +1773,6 @@ private:
                     statusLabel_->setText("Super Mario Bros. · level-clear RAM transition confirmed · showing it briefly");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
-                    loseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                     const auto completedStage = stage_;
                     QTimer::singleShot(500, this, [this, completedStage] {
@@ -1577,7 +1880,6 @@ private:
                 statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · showing it for 1.5 seconds");
                 clearButton_->setEnabled(false);
                 pauseButton_->setEnabled(false);
-                loseButton_->setEnabled(false);
                 playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                 const auto completedStage = stage_;
                 QTimer::singleShot(1500, this, [this, completedStage] {
@@ -1671,6 +1973,10 @@ private:
     }
     void updateRunTimerDisplay() {
         const qint64 totalSeconds = std::max<qint64>(0, currentElapsedMs() / 1000);
+        if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) {
+            updateTetrisDisplay();
+            return;
+        }
         auto formatTime = [](qint64 seconds) {
             const qint64 hours = seconds / 3600;
             const qint64 minutes = (seconds / 60) % 60;
@@ -1721,7 +2027,6 @@ private:
         playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
         clearButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
-        loseButton_->setEnabled(false);
         quitButton_->setText("DONE");
         titleLabel_->setText("GOLD MEDAL!");
         const auto& game = games_.at(stages_.at(stage_).gameIndex);
@@ -1756,9 +2061,13 @@ private:
             subtitleLabel_->setText(QString("Survive for %1 minutes to earn Gold · Bronze and Silver unlock along the way")
                 .arg(survivalTargetSeconds_ / 60));
         } else {
-            titleLabel_->setText(QString("LEVEL %1 <span style='color:#c5f36b'>/ %2</span> — %3")
-                .arg(static_cast<int>(stage_ + 1), 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')).arg(qs(game.title).toHtmlEscaped()));
+            titleLabel_->setText(QString("CLEAR %1 <span style='color:#c5f36b'>/ %2</span> · ATTEMPT %3 — %4")
+                .arg(levelsCleared_ + 1, 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0'))
+                .arg(static_cast<int>(stage_ + 1)).arg(qs(game.title).toHtmlEscaped()));
         }
+        const bool isTetrisChallenge = mode_ == RunMode::ClassicHearts && game.title == "Tetris";
+        clearButton_->setText("✳   NEXT GAME · LEVEL CLEARED   ↗");
+        clearButton_->setVisible(mode_ != RunMode::SoftcoreMedals && !isTetrisChallenge);
         if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Pac-Man") {
             subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
@@ -1786,9 +2095,8 @@ private:
                 .arg(qs(game.console), QString::number(stage.gameLevel + 1),
                      QString::number(game.difficulty), QString::number(stage.pressure)));
         } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Tetris") {
-            subtitleLabel_->setText(QString("%1 · starting speed level %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel),
-                     QString::number(game.difficulty), QString::number(stage.pressure)));
+            subtitleLabel_->setText(QString("NES · speed %1 · clear %2 lines in %3 seconds · timer/goal appear in-game")
+                .arg(stage.gameLevel).arg(tetrisGoalLines_).arg(tetrisTimeLimitSeconds_));
         } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Lemmings") {
             subtitleLabel_->setText(QString("Planned Lemmings level %1 · startup password/state injection is not implemented")
                 .arg(stage.gameLevel + 1));
@@ -1805,7 +2113,7 @@ private:
             progress_->setValue(std::min(survivalTargetSeconds_, static_cast<int>(currentElapsedMs() / 1000)));
         } else {
             progress_->setRange(0, goal_);
-            progress_->setValue(static_cast<int>(stage_));
+            progress_->setValue(std::clamp(levelsCleared_, 0, goal_));
         }
         QString hearts;
         for (int i = 0; i < startingLives_; ++i) hearts += i < lives_ ? "♥ " : "♡ ";
@@ -1825,6 +2133,15 @@ private:
             statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
             return;
         }
+        tetrisCountdownTimer_.stop();
+        tetrisGameOverTimer_.stop();
+        tetrisChallengeMonitoring_ = false;
+        tetrisTimerStarted_ = false;
+        tetrisGameOverPending_ = false;
+        tetrisGoalReached_ = false;
+        tetrisReadPending_ = false;
+        tetrisLines_ = 0;
+        tetrisSecondsRemaining_ = tetrisTimeLimitSeconds_;
         expectedExit_ = false;
         runnerConnected_ = false;
         paused_ = false;
@@ -1873,6 +2190,18 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
+        if (game.console == "NES") {
+            const QSettings settings;
+            const bool rewindEnabled = settings.value("rewind/enabled", true).toBool();
+            const int rewindSeconds = std::clamp(settings.value("rewind/seconds", 10).toInt(), 1, 60);
+            QString runnerConfig;
+            QString configError;
+            if (!prepareRunnerConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds, runnerConfig, configError)) {
+                statusLabel_->setText(configError);
+                return;
+            }
+            arguments << "--config" << runnerConfig;
+        }
         if ((game.title == "Donkey Kong Classics" || game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
              game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
              game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins (USA)" || game.title == "Contra" || game.title == "Tetris" ||
@@ -1899,6 +2228,14 @@ private:
     }
     void stopGame() {
         setRunClockActive(false);
+        if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
+        tetrisCountdownTimer_.stop();
+        tetrisGameOverTimer_.stop();
+        tetrisChallengeMonitoring_ = false;
+        tetrisTimerStarted_ = false;
+        tetrisGameOverPending_ = false;
+        tetrisGoalReached_ = false;
+        tetrisReadPending_ = false;
         runnerConnected_ = false;
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -1954,13 +2291,11 @@ private:
                 saveCheckpointRequestId_ = 0;
                 clearButton_->setEnabled(true);
                 pauseButton_->setEnabled(true);
-                loseButton_->setEnabled(true);
                 quitButton_->setEnabled(true);
                 statusLabel_->setText("Checkpoint request timed out · try clearing the level again");
             });
             clearButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
-            loseButton_->setEnabled(false);
             quitButton_->setEnabled(false);
             statusLabel_->setText("Saving a resumable level checkpoint…");
             return;
@@ -1973,7 +2308,8 @@ private:
     void completeClearStage() {
         stopGame();
         ++stage_;
-        if (stage_ >= stages_.size()) {
+        ++levelsCleared_;
+        if (levelsCleared_ >= goal_) {
             clearSoundPlayer_.stop();
             lostLifeSoundPlayer_.stop();
             playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
@@ -1986,61 +2322,68 @@ private:
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
-            loseButton_->setEnabled(false);
             quitButton_->setEnabled(true);
             quitButton_->setText("DONE");
             connect(quitButton_, &QPushButton::clicked, this, &QDialog::accept, Qt::UniqueConnection);
             return;
         }
+        if (stage_ >= stages_.size()) {
+            finishRunFailure("SEED EXHAUSTED", QString("Cleared %1 of %2 levels, but all seeded attempts were used.")
+                .arg(levelsCleared_).arg(goal_));
+            return;
+        }
         clearButton_->setEnabled(true);
         pauseButton_->setEnabled(true);
-        loseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
         launchCurrent();
     }
-    void loseHeart() {
-        if (mode_ == RunMode::SoftcoreMedals)
-            updateSoftcoreMedals(static_cast<int>(currentElapsedMs() / 1000));
+    void finishRunFailure(const QString& heading, const QString& detail) {
+        stopGame();
+        runDisplayTimer_.stop();
+        reopenButton_->hide();
+        titleLabel_->setText(heading);
+        subtitleLabel_->setText(detail);
+        statusLabel_->setText("Run over · restart from the launcher.");
+        clearButton_->setEnabled(false);
+        pauseButton_->setEnabled(false);
+        quitButton_->setEnabled(true);
+        quitButton_->setText("DONE");
+        connect(quitButton_, &QPushButton::clicked, this, &QDialog::accept, Qt::UniqueConnection);
+        updateDisplayAfterGameOver();
+    }
+    void loseTetrisLifeAndAdvance() {
         playCustomSound(lostLifeSoundPlayer_, lifeLostSoundPath_);
         stopGame();
         --lives_;
+        ++stage_;
         if (lives_ <= 0) {
-            reopenButton_->hide();
-            titleLabel_->setText("OUT OF HEARTS");
-            if (mode_ == RunMode::SoftcoreMedals) {
-                runDisplayTimer_.stop();
-                subtitleLabel_->setText(QString("Survived %1 · the run ended before the next medal")
-                    .arg(timeLabel_->text().section(" / ", 0, 0)));
-            } else {
-                subtitleLabel_->setText(blindMode_
-                    ? QString("You reached level %1 of %2. Blind run over.").arg(stage_ + 1).arg(goal_)
-                    : QString("You reached level %1 of %2. Seed %3").arg(stage_ + 1).arg(goal_).arg(seed_));
-            }
-            statusLabel_->setText("Run over · restart from the launcher.");
-            clearButton_->setEnabled(false);
-            pauseButton_->setEnabled(false);
-            loseButton_->setEnabled(false);
-            quitButton_->setText("DONE");
-            connect(quitButton_, &QPushButton::clicked, this, &QDialog::accept, Qt::UniqueConnection);
-            updateDisplayAfterGameOver();
+            finishRunFailure("OUT OF HEARTS", QString("Cleared %1 of %2 levels before the Tetris time limit ended the run.")
+                .arg(levelsCleared_).arg(goal_));
+            return;
+        }
+        if (stage_ >= stages_.size()) {
+            finishRunFailure("SEED EXHAUSTED", QString("Cleared %1 of %2 levels; no seeded games remain.")
+                .arg(levelsCleared_).arg(goal_));
             return;
         }
         updateDisplay();
-        statusLabel_->setText(mode_ == RunMode::SoftcoreMedals
-            ? "Heart lost · retrying the game; survival time continues."
-            : "Heart lost · retrying this level.");
+        statusLabel_->setText(QString("Tetris time expired · life lost · next seeded game (%1 lives remain).")
+            .arg(lives_));
         launchCurrent();
     }
     void updateDisplayAfterGameOver() {
         QString hearts;
         for (int i = 0; i < startingLives_; ++i) hearts += i < lives_ ? "♥ " : "♡ ";
         heartsLabel_->setText(hearts.trimmed());
+        progress_->setRange(0, goal_);
+        progress_->setValue(std::clamp(levelsCleared_, 0, goal_));
     }
 
     std::vector<rr::Game> games_;
     std::vector<rr::Stage> stages_;
     std::size_t stage_ = 0;
+    int levelsCleared_ = 0;
     int goal_ = 30;
     int startingLives_ = 3;
     int lives_ = 3;
@@ -2049,6 +2392,8 @@ private:
     rr::RunSettings runSettings_;
     RunMode mode_ = RunMode::ClassicHearts;
     int survivalTargetSeconds_ = 300;
+    int tetrisTimeLimitSeconds_ = 180;
+    int tetrisGoalLines_ = 10;
     int currentRunMedalTier_ = 0;
     bool softcoreRunFinished_ = false;
     QString levelClearedSoundPath_;
@@ -2073,6 +2418,16 @@ private:
     int pendingPauseRequestId_ = 0;
     int resumeLoadRequestId_ = 0;
     int saveCheckpointRequestId_ = 0;
+    int rewindRequestId_ = 0;
+    int tetrisReadRequestId_ = 0;
+    int tetrisLines_ = 0;
+    int tetrisSecondsRemaining_ = 180;
+    bool tetrisChallengeMonitoring_ = false;
+    bool tetrisTimerStarted_ = false;
+    bool tetrisGameOverPending_ = false;
+    bool tetrisGoalReached_ = false;
+    bool tetrisReadPending_ = false;
+    std::function<void(bool)> rewindCompletion_;
     int startupPort_ = 0;
     int startupConnectAttempts_ = 0;
     int nextDebugRequestId_ = 1;
@@ -2126,20 +2481,23 @@ private:
     QTimer yoshiStartupDelayTimer_;
     QTimer yoshiVisualReleaseTimer_;
     QTimer startupConnectTimer_;
+    QTimer tetrisCountdownTimer_;
+    QTimer tetrisGameOverTimer_;
     QTimer runDisplayTimer_;
+    QTimer twitchAlertTimer_;
     QProcess process_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;
     QLabel* heartsLabel_ = nullptr;
     QLabel* medalLabel_ = nullptr;
+    QLabel* twitchAlertLabel_ = nullptr;
     QLabel* timeLabel_ = nullptr;
     QPushButton* reopenButton_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
-    QPushButton* loseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
 };
 
@@ -2273,6 +2631,25 @@ public:
     MainWindow() {
         QCoreApplication::setOrganizationName("RetroRoulette");
         QCoreApplication::setApplicationName("RetroRoulette");
+        connect(&twitchIntegration_, &TwitchIntegration::statusChanged, this, [this](const QString& status) {
+            twitchStatus_ = status;
+            statusBar()->showMessage("Twitch · " + status, 6000);
+        });
+        connect(&twitchIntegration_, &TwitchIntegration::redemptionReceived, this,
+            [this](const QString& action, const QString& viewer, const QString& reward, const QString& redemptionId) {
+                statusBar()->showMessage(QString("Twitch · %1 redeemed %2").arg(viewer, reward), 7000);
+                if (activeRun_) activeRun_->showTwitchAlert(viewer, reward, action);
+                if (action == "rewind" && activeRun_) {
+                    const int seconds = std::clamp(QSettings().value("rewind/seconds", 10).toInt(), 1, 60);
+                    if (activeRun_->rewindCurrentGameFromTwitch(seconds, [this, redemptionId](bool applied) {
+                            twitchIntegration_.completeAction(redemptionId, "rewind", applied);
+                            if (!applied) statusBar()->showMessage("Twitch rewind could not be applied; points were refunded.", 9000);
+                        })) return;
+                }
+                bool applied = action == "reset" && activeRun_ && activeRun_->restartCurrentGameFromTwitch();
+                if (!applied) statusBar()->showMessage("Twitch action unavailable: start a supported active game first; points will be refunded.", 9000);
+                twitchIntegration_.completeAction(redemptionId, action, applied);
+            });
         setWindowTitle("Retro Roulette");
         setMinimumSize(1024, 620);
         loadLibrary();
@@ -2340,6 +2717,56 @@ private:
         styleInput(rampControl);
         rampLayout->addWidget(rampControl, 1);
         gameplayLayout->addWidget(rampRow);
+
+        auto* tetrisChallengeLabel = new QLabel("Tetris Challenge (Classic Hearts)");
+        tetrisChallengeLabel->setStyleSheet("font-weight:700;font-size:12px;margin-top:8px;");
+        gameplayLayout->addWidget(tetrisChallengeLabel);
+        auto* tetrisChallengeHelp = new QLabel("Tetris stages require the target number of lines before the clock expires. Timer and line progress are rendered over the native game. A timeout shows the game's own Game Over curtain, costs one life, then advances to the next seeded game.");
+        tetrisChallengeHelp->setWordWrap(true);
+        tetrisChallengeHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        gameplayLayout->addWidget(tetrisChallengeHelp);
+        auto* tetrisChallengeForm = new QFormLayout;
+        auto* tetrisTimeLimit = new QSpinBox;
+        tetrisTimeLimit->setRange(30, 600);
+        tetrisTimeLimit->setSuffix(" seconds");
+        tetrisTimeLimit->setValue(std::clamp(QSettings().value("tetris/timeLimitSeconds", 180).toInt(), 30, 600));
+        styleInput(tetrisTimeLimit);
+        auto* tetrisGoalLines = new QSpinBox;
+        tetrisGoalLines->setRange(1, 100);
+        tetrisGoalLines->setSuffix(" lines");
+        tetrisGoalLines->setValue(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100));
+        styleInput(tetrisGoalLines);
+        tetrisChallengeForm->addRow("Time limit", tetrisTimeLimit);
+        tetrisChallengeForm->addRow("Line goal", tetrisGoalLines);
+        gameplayLayout->addLayout(tetrisChallengeForm);
+
+        QSettings rewindSettings;
+        auto* rewindEnabledCheck = new QCheckBox("Enable rewind history for NES games");
+        rewindEnabledCheck->setChecked(rewindSettings.value("rewind/enabled", true).toBool());
+        auto* rewindHelp = new QLabel("Choose the rolling rewind window used by the native NES host and the Twitch Rewind reward. Four snapshots per second are kept. SNES hosts do not currently expose rewind controls.");
+        rewindHelp->setWordWrap(true);
+        rewindHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* rewindRow = new QHBoxLayout;
+        auto* rewindSlider = new QSlider(Qt::Horizontal);
+        rewindSlider->setRange(1, 60);
+        rewindSlider->setValue(std::clamp(rewindSettings.value("rewind/seconds", 10).toInt(), 1, 60));
+        auto* rewindValue = new QSpinBox;
+        rewindValue->setRange(1, 60);
+        rewindValue->setSuffix(" s");
+        rewindValue->setValue(rewindSlider->value());
+        styleInput(rewindValue);
+        rewindRow->addWidget(rewindSlider, 1);
+        rewindRow->addWidget(rewindValue);
+        connect(rewindSlider, &QSlider::valueChanged, rewindValue, &QSpinBox::setValue);
+        connect(rewindValue, qOverload<int>(&QSpinBox::valueChanged), rewindSlider, &QSlider::setValue);
+        connect(rewindEnabledCheck, &QCheckBox::toggled, rewindSlider, &QSlider::setEnabled);
+        connect(rewindEnabledCheck, &QCheckBox::toggled, rewindValue, &QSpinBox::setEnabled);
+        rewindSlider->setEnabled(rewindEnabledCheck->isChecked());
+        rewindValue->setEnabled(rewindEnabledCheck->isChecked());
+        gameplayLayout->addSpacing(10);
+        gameplayLayout->addWidget(rewindEnabledCheck);
+        gameplayLayout->addLayout(rewindRow);
+        gameplayLayout->addWidget(rewindHelp);
         gameplayLayout->addStretch();
         targetRow->setVisible(softcoreEnabled_);
         medalHint->setVisible(softcoreEnabled_);
@@ -2390,6 +2817,79 @@ private:
         displayLayout->addLayout(displayForm);
         displayLayout->addStretch();
         tabs->addTab(displayPage, "Display");
+
+        auto* twitchPage = new QWidget;
+        auto* twitchLayout = new QVBoxLayout(twitchPage);
+        auto* twitchHelp = new QLabel("Connect the channel owner account to create or reuse two Channel Points rewards: Reset Game and Rewind. Redemptions arrive over Twitch EventSub WebSocket. OAuth tokens remain in memory and are not saved. Register a Twitch app Client ID with redirect URL http://localhost:43870/twitch-auth/.");
+        twitchHelp->setWordWrap(true);
+        twitchHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        auto* twitchForm = new QFormLayout;
+        auto* twitchClientId = new QLineEdit(QSettings().value("twitch/clientId").toString());
+        twitchClientId->setPlaceholderText("Twitch Developer Application Client ID");
+        styleInput(twitchClientId);
+        auto* resetCost = new QSpinBox;
+        resetCost->setRange(1, 1000000);
+        resetCost->setValue(std::clamp(QSettings().value("twitch/resetCost", 1000).toInt(), 1, 1000000));
+        resetCost->setSuffix(" points");
+        styleInput(resetCost);
+        auto* rewindCost = new QSpinBox;
+        rewindCost->setRange(1, 1000000);
+        rewindCost->setValue(std::clamp(QSettings().value("twitch/rewindCost", 1000).toInt(), 1, 1000000));
+        rewindCost->setSuffix(" points");
+        styleInput(rewindCost);
+        twitchForm->addRow("Client ID", twitchClientId);
+        twitchForm->addRow("Reset Game cost", resetCost);
+        twitchForm->addRow("Rewind cost", rewindCost);
+        auto* twitchActions = new QHBoxLayout;
+        auto* twitchConnect = new QPushButton("CONNECT & CREATE REWARDS");
+        auto* twitchDisconnect = new QPushButton("DISCONNECT");
+        twitchConnect->setObjectName("secondary");
+        twitchDisconnect->setObjectName("secondary");
+        twitchActions->addWidget(twitchConnect);
+        twitchActions->addWidget(twitchDisconnect);
+        auto* twitchStatusLabel = new QLabel(twitchStatus_);
+        twitchStatusLabel->setWordWrap(true);
+        twitchStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;");
+        auto* overlayRow = new QHBoxLayout;
+        auto* overlayUrl = new QLineEdit(twitchIntegration_.overlayUrl());
+        overlayUrl->setReadOnly(true);
+        overlayUrl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        styleInput(overlayUrl);
+        auto* copyOverlay = new QPushButton("COPY OBS URL");
+        copyOverlay->setObjectName("secondary");
+        overlayRow->addWidget(overlayUrl, 1);
+        overlayRow->addWidget(copyOverlay);
+        auto* overlayHelp = new QLabel("Add this URL as an OBS Browser Source. The alert overlay is served only on this computer at localhost.");
+        overlayHelp->setWordWrap(true);
+        overlayHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        twitchLayout->addWidget(twitchHelp);
+        twitchLayout->addLayout(twitchForm);
+        twitchLayout->addLayout(twitchActions);
+        twitchLayout->addWidget(twitchStatusLabel);
+        twitchLayout->addSpacing(8);
+        twitchLayout->addWidget(new QLabel("OBS browser-source overlay"));
+        twitchLayout->addLayout(overlayRow);
+        twitchLayout->addWidget(overlayHelp);
+        twitchLayout->addStretch();
+        connect(&twitchIntegration_, &TwitchIntegration::statusChanged, twitchStatusLabel, &QLabel::setText);
+        connect(twitchConnect, &QPushButton::clicked, this, [this, twitchClientId, resetCost, rewindCost, twitchStatusLabel] {
+            QSettings settings;
+            settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
+            settings.setValue("twitch/resetCost", resetCost->value());
+            settings.setValue("twitch/rewindCost", rewindCost->value());
+            settings.sync();
+            twitchIntegration_.connectAccount(twitchClientId->text(), resetCost->value(), rewindCost->value());
+            twitchStatusLabel->setText(twitchIntegration_.status());
+        });
+        connect(twitchDisconnect, &QPushButton::clicked, this, [this, twitchStatusLabel] {
+            twitchIntegration_.disconnectAccount();
+            twitchStatusLabel->setText(twitchIntegration_.status());
+        });
+        connect(copyOverlay, &QPushButton::clicked, this, [this, overlayUrl] {
+            QApplication::clipboard()->setText(twitchIntegration_.overlayUrl());
+            statusBar()->showMessage("OBS overlay URL copied.", 4000);
+        });
+        tabs->addTab(twitchPage, "Twitch");
 
         auto* libraryPage = new QWidget;
         auto* libraryLayout = new QVBoxLayout(libraryPage);
@@ -2461,6 +2961,13 @@ private:
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
         settings.setValue("rampStyle", rampStyle_);
+        settings.setValue("rewind/enabled", rewindEnabledCheck->isChecked());
+        settings.setValue("rewind/seconds", rewindValue->value());
+        settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
+        settings.setValue("tetris/goalLines", tetrisGoalLines->value());
+        settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
+        settings.setValue("twitch/resetCost", resetCost->value());
+        settings.setValue("twitch/rewindCost", rewindCost->value());
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
@@ -3623,8 +4130,11 @@ private:
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
         QString patchedRunnerSource;
         QString patchedHostSource;
+        QString patchedRewindUiSource;
+        QString patchedUiImguiSource;
         QString runnerPatchError;
-        if (!prepareRunnerSource(buildDir, patchedRunnerSource, patchedHostSource, runnerPatchError)) {
+        if (!prepareRunnerSource(buildDir, patchedRunnerSource, patchedHostSource,
+                                 patchedRewindUiSource, patchedUiImguiSource, runnerPatchError)) {
             reportBuildError("Could not patch NESRecomp runner", runnerPatchError);
             return;
         }
@@ -3760,7 +4270,9 @@ private:
                                "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
                                "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
                                "-DRR_PATCHED_CYC_SDL=" + patchedRunnerSource,
-                               "-DRR_PATCHED_CYC_HOST=" + patchedHostSource});
+                               "-DRR_PATCHED_CYC_HOST=" + patchedHostSource,
+                               "-DRR_PATCHED_CYC_STATE_UI=" + patchedRewindUiSource,
+                               "-DRR_PATCHED_CYC_UI_IMGUI=" + patchedUiImguiSource});
         if (closeWhenDone) dialog->show();
         else dialog->exec();
     }
@@ -3938,6 +4450,7 @@ private:
         auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
                                   seed, settings, this, true);
         run->setAttribute(Qt::WA_DeleteOnClose);
+        activeRun_ = run;
         run->begin();
         run->show();
     }
@@ -3951,7 +4464,8 @@ private:
         const QJsonObject root = document.object();
         const QString statePath = root.value("statePath").toString();
         const QFileInfo stateInfo(statePath);
-        if (!document.isObject() || root.value("version").toInt() != 1 ||
+        const int checkpointVersion = root.value("version").toInt();
+        if (!document.isObject() || (checkpointVersion != 1 && checkpointVersion != 2) ||
             stateInfo.absolutePath() != QDir(appDataRoot()).absolutePath() ||
             !stateInfo.fileName().startsWith("run-checkpoint-") || !stateInfo.fileName().endsWith(".state") ||
             !stateInfo.exists()) {
@@ -3963,9 +4477,13 @@ private:
         const int lives = root.value("lives").toInt(0);
         const qint64 stage = root.value("stage").toVariant().toLongLong();
         const int ramp = root.value("rampStyle").toInt(-1);
+        const int stageCount = goal + std::max(0, startingLives - 1);
+        const int levelsCleared = checkpointVersion >= 2
+            ? root.value("levelsCleared").toInt(-1) : static_cast<int>(std::min<qint64>(stage, goal));
         const QJsonArray entries = root.value("games").toArray();
-        if (goal < 1 || goal > 10000 || stage < 0 || stage >= goal || startingLives < 1 ||
-            lives < 1 || lives > startingLives || ramp < 0 || ramp > 3 || entries.isEmpty()) {
+        if (goal < 1 || goal > 10000 || stage < 0 || stage >= stageCount || startingLives < 1 || startingLives > 9 ||
+            lives < 1 || lives > startingLives || levelsCleared < 0 || levelsCleared > goal ||
+            ramp < 0 || ramp > 3 || entries.isEmpty()) {
             QMessageBox::warning(this, "Checkpoint unavailable", "The saved run settings are invalid.");
             return;
         }
@@ -3997,8 +4515,10 @@ private:
         settings.rampStyle = static_cast<rr::RampStyle>(ramp);
         auto* run = new RunWindow(runGames, indexes, goal, startingLives, root.value("seed").toString(), settings,
             this, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
-            std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()));
+            std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()),
+            RunMode::ClassicHearts, 300, levelsCleared);
         run->setAttribute(Qt::WA_DeleteOnClose);
+        activeRun_ = run;
         run->begin();
         run->show();
     }
@@ -4035,12 +4555,16 @@ private:
             seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
         run->setAttribute(Qt::WA_DeleteOnClose);
+        activeRun_ = run;
         connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
         run->begin();
         run->show();
         seedInput_->setText(generatedSeed());
     }
 
+    TwitchIntegration twitchIntegration_;
+    QPointer<RunWindow> activeRun_;
+    QString twitchStatus_ = "Not connected";
     std::vector<rr::Game> games_;
     int goal_ = 30;
     int lives_ = 3;
