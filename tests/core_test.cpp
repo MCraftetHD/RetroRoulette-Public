@@ -3,6 +3,7 @@
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "runner_audio_patch.hpp"
+#include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
 
 #include <algorithm>
@@ -271,6 +272,20 @@ int main() {
     check(patchedWindowInput->find("return input_count > 0 && input_next < input_count;") != std::string::npos);
     check(patchedWindowInput->find("if (disk_event_count) disk_tick(frame);") != std::string::npos);
     check(!rr::patchWindowInputControllerPassthrough("different upstream source"));
+    const auto rewindUiHeader = rr::patchRunnerRewindStateUiHeader(
+        "bool cyc_state_ui_open(int rewind);\nvoid cyc_state_ui_close(void);\n");
+    check(rewindUiHeader && rewindUiHeader->find("cyc_state_ui_rewind_seconds(int seconds)") != std::string::npos);
+    const auto rewindUi = rr::patchRunnerRewindStateUi(
+        "extern \"C\" bool cyc_state_ui_open(int rewind) {\n    return true;\n}\n");
+    check(rewindUi && rewindUi->find("history[chosen].frame") != std::string::npos);
+    check(rewindUi && rewindUi->find("rbe_snap_ring_drop_after(ring, tick)") != std::string::npos);
+    const auto rewindTcp = rr::patchRunnerRewindTcp(
+        "static void tcp_setup(void)\n{\n}\n"
+        "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);\n");
+    check(rewindTcp && rewindTcp->find("cyc_tcp_register(\"rewind\"") != std::string::npos);
+    check(rewindTcp && rewindTcp->find("seconds < 1 || seconds > 60") != std::string::npos);
+    const auto overlayHeader = rr::patchRunnerTetrisOverlayUiHeader("bool cyc_state_ui_is_open(void);\n");
+    check(overlayHeader && overlayHeader->find("cyc_state_ui_tetris_overlay_active") != std::string::npos);
 #ifdef RR_SUPPORT_DIR
     // Exercise the actual pinned NESRecomp sources too, not only hand-written
     // snippets: each native game build must preserve standard SDL controller
@@ -278,9 +293,27 @@ int main() {
     const auto upstreamRunner = readSource("third_party/nesrecomp/runner/cyc/cyc_sdl.c");
     const auto upstreamHost = readSource("third_party/nesrecomp/runner/cyc/cyc_host.c");
     const auto upstreamInput = readSource("third_party/nesrecomp/runner/cyc/cyc_input.c");
+    const auto upstreamStateUi = readSource("third_party/nesrecomp/runner/cyc/cyc_state_ui.cpp");
+    const auto upstreamStateUiHeader = readSource("third_party/nesrecomp/runner/cyc/cyc_state_ui.h");
+    const auto upstreamUiImgui = readSource("third_party/nesrecomp/runner/cyc/cyc_ui_imgui.cpp");
     const auto actualRunnerPatch = rr::patchRunnerBackgroundControllerInput(upstreamRunner);
     const auto actualHostPatch = rr::patchWindowInputControllerPassthrough(upstreamHost);
+    const auto actualRewindUi = rr::patchRunnerRewindStateUi(upstreamStateUi);
+    const auto actualRewindHeader = rr::patchRunnerRewindStateUiHeader(upstreamStateUiHeader);
+    const auto actualRewindTcp = rr::patchRunnerRewindTcp(upstreamRunner);
+    const auto actualTetrisUi = actualRewindUi ? rr::patchRunnerTetrisOverlayUi(*actualRewindUi) : std::nullopt;
+    const auto actualTetrisHeader = actualRewindHeader
+        ? rr::patchRunnerTetrisOverlayUiHeader(*actualRewindHeader) : std::nullopt;
+    const auto actualTetrisImgui = rr::patchRunnerTetrisOverlayImgui(upstreamUiImgui);
+    const auto actualTetrisTcp = actualRewindTcp ? rr::patchRunnerTetrisOverlayTcp(*actualRewindTcp) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
+    check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
+    check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
+          actualTetrisImgui.has_value() && actualTetrisTcp.has_value());
+    check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
+    check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
+    check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
+    check(actualTetrisTcp->find("cyc_tcp_register(\"tetris_overlay\"") != std::string::npos);
     check(actualRunnerPatch->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
     check(actualRunnerPatch->find("if (s_hidden) SDL_SetHint") == std::string::npos);
     check(actualHostPatch->find("input_next < input_count") != std::string::npos);
@@ -536,6 +569,19 @@ int main() {
     }
 
     const std::vector<rr::Game> dkClassics{{"dk-classics", "Donkey Kong Classics", "NES", 3, "", "", ""}};
+    const auto tetrisSeed = rr::makeRun(newStageGames, {1}, 30, "tetris-life-buffer", {}, 4);
+    const auto tetrisSeedAgain = rr::makeRun(newStageGames, {1}, 30, "tetris-life-buffer", {}, 4);
+    check(tetrisSeed.size() == 34); // 30 clear goals + (5 lives - 1) retry stages.
+    for (std::size_t i = 0; i < tetrisSeed.size(); ++i) {
+        check(tetrisSeed[i].gameIndex == 1);
+        check(tetrisSeed[i].number == static_cast<int>(i + 1));
+        check(tetrisSeed[i].gameLevel == tetrisSeedAgain[i].gameLevel);
+    }
+    check(rr::decodeTetrisLineCount(0x00, 0x00) == 0);
+    check(rr::decodeTetrisLineCount(0x34, 0x00) == 34);
+    check(rr::decodeTetrisLineCount(0x99, 0x01) == 199);
+    check(!rr::decodeTetrisLineCount(0x1A, 0x00));
+
     const auto dkModes = rr::makeRun(dkClassics, {0}, 500, "dk-classics-modes");
     const auto dkModesAgain = rr::makeRun(dkClassics, {0}, 500, "dk-classics-modes");
     std::set<int> selectedDkModes;

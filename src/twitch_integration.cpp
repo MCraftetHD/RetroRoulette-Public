@@ -1,0 +1,486 @@
+#include "twitch_integration.hpp"
+
+#include <QDesktopServices>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QUrlQuery>
+#include <QUuid>
+#include <QWebSocketProtocol>
+
+namespace {
+constexpr quint16 OAuthPort = 43870;
+constexpr quint16 OverlayPort = 43871;
+QString oauthRedirectUri() { return QStringLiteral("http://localhost:%1/twitch-auth/").arg(OAuthPort); }
+QString resetRewardTitle() { return QStringLiteral("Retro Roulette: Reset Game"); }
+QString rewindRewardTitle() { return QStringLiteral("Retro Roulette: Rewind"); }
+
+const QByteArray overlayHtml = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;font-family:Arial,sans-serif;color:#fff}
+#alert{position:absolute;left:50%;top:12%;transform:translate(-50%,-20px) scale(.96);opacity:0;transition:opacity .25s,transform .25s;background:rgba(13,20,31,.94);border:2px solid #c5f36b;box-shadow:0 8px 40px #0008;padding:20px 34px;min-width:340px;text-align:center}
+#alert.show{opacity:1;transform:translate(-50%,0) scale(1)}#action{font-weight:800;font-size:25px;color:#c5f36b;letter-spacing:1px}#detail{font-size:18px;margin-top:8px;text-shadow:0 2px 4px #000}
+</style></head><body><div id="alert"><div id="action"></div><div id="detail"></div></div>
+<script>
+const box=document.getElementById('alert'), action=document.getElementById('action'), detail=document.getElementById('detail');let timer;
+const events=new EventSource('/events');events.addEventListener('alert',e=>{try{const d=JSON.parse(e.data);action.textContent=d.action==='rewind'?'TIME REWIND':'GAME RESET';detail.textContent=`${d.viewer} redeemed ${d.reward}`;box.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>box.classList.remove('show'),7000)}catch(_){}});
+</script></body></html>)HTML";
+
+QByteArray reasonForStatus(int status) {
+    switch (status) {
+    case 200: return "OK";
+    case 400: return "Bad Request";
+    case 404: return "Not Found";
+    case 500: return "Internal Server Error";
+    default: return "OK";
+    }
+}
+}
+
+TwitchIntegration::TwitchIntegration(QObject* parent)
+    : QObject(parent), network_(), oauthServer_(), overlayServer_(), reconnectTimer_(), overlayHeartbeat_() {
+    connect(&oauthServer_, &QTcpServer::newConnection, this, &TwitchIntegration::acceptOAuthConnections);
+    connect(&overlayServer_, &QTcpServer::newConnection, this, &TwitchIntegration::acceptOverlayConnections);
+    connect(&reconnectTimer_, &QTimer::timeout, this, [this] { if (authorized_ && !socket_) openEventSub(); });
+    reconnectTimer_.setSingleShot(true);
+    connect(&overlayHeartbeat_, &QTimer::timeout, this, [this] {
+        for (auto it = overlayClients_.begin(); it != overlayClients_.end();) {
+            if (!*it || (*it)->state() != QAbstractSocket::ConnectedState) it = overlayClients_.erase(it);
+            else { (*it)->write(": heartbeat\n\n"); ++it; }
+        }
+    });
+    overlayHeartbeat_.start(20000);
+    startOverlayServer();
+}
+
+QString TwitchIntegration::overlayUrl() const {
+    return overlayPort_ ? QString("http://%1:%2/overlay").arg(overlayHost_).arg(overlayPort_) : QString();
+}
+
+void TwitchIntegration::setStatus(const QString& status) {
+    if (status_ == status) return;
+    status_ = status;
+    emit statusChanged(status_);
+}
+
+void TwitchIntegration::connectAccount(const QString& clientId, int resetCost, int rewindCost) {
+    const QString trimmed = clientId.trimmed();
+    if (trimmed.isEmpty()) { setStatus("Enter a Twitch Developer Application Client ID first."); return; }
+    disconnectAccount();
+    clientId_ = trimmed;
+    resetCost_ = qBound(1, resetCost, 1000000);
+    rewindCost_ = qBound(1, rewindCost, 1000000);
+    disconnecting_ = false;
+    startAuthorization();
+}
+
+void TwitchIntegration::disconnectAccount() {
+    disconnecting_ = true;
+    authorized_ = false;
+    reconnectTimer_.stop();
+    oauthServer_.close();
+    if (socket_) { socket_->close(); socket_->deleteLater(); socket_ = nullptr; }
+    if (reconnectSocket_) { reconnectSocket_->close(); reconnectSocket_->deleteLater(); reconnectSocket_ = nullptr; }
+    accessToken_.clear(); broadcasterId_.clear(); broadcasterName_.clear();
+    resetRewardId_.clear(); rewindRewardId_.clear(); oauthState_.clear();
+    existingRewards_.clear(); seenMessageIds_.clear(); redemptionRewardIds_.clear();
+    emit connectedChanged(false);
+    setStatus("Not connected");
+}
+
+void TwitchIntegration::startAuthorization() {
+    if (!oauthServer_.listen(QHostAddress::LocalHost, OAuthPort)) {
+        setStatus(QString("Could not listen on localhost:%1 for Twitch OAuth. Close another Retro Roulette instance and retry.").arg(OAuthPort));
+        return;
+    }
+    oauthState_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QUrl authorize("https://id.twitch.tv/oauth2/authorize");
+    QUrlQuery query;
+    query.addQueryItem("client_id", clientId_);
+    query.addQueryItem("redirect_uri", oauthRedirectUri());
+    query.addQueryItem("response_type", "token");
+    query.addQueryItem("scope", "channel:manage:redemptions");
+    query.addQueryItem("state", oauthState_);
+    query.addQueryItem("force_verify", "true");
+    authorize.setQuery(query);
+    setStatus("Opening Twitch authorization in your browser…");
+    if (!QDesktopServices::openUrl(authorize))
+        setStatus("Could not open the browser. Check the registered redirect URI: " + oauthRedirectUri());
+}
+
+void TwitchIntegration::acceptOAuthConnections() {
+    while (oauthServer_.hasPendingConnections()) {
+        auto* socket = oauthServer_.nextPendingConnection();
+        if (!socket) continue;
+        oauthBuffers_.insert(socket, {});
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket] { handleOAuthSocket(socket); });
+        connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+            oauthBuffers_.remove(socket);
+            socket->deleteLater();
+        });
+    }
+}
+
+QByteArray TwitchIntegration::httpResponse(int status, const QByteArray& contentType, const QByteArray& body, bool keepAlive) {
+    QByteArray response = "HTTP/1.1 " + QByteArray::number(status) + " " + reasonForStatus(status) + "\r\n";
+    response += "Content-Type: " + contentType + "\r\n";
+    response += "Cache-Control: no-store\r\n";
+    response += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+    response += keepAlive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
+    response += body;
+    return response;
+}
+
+void TwitchIntegration::handleOAuthSocket(QTcpSocket* socket) {
+    if (!socket || !oauthBuffers_.contains(socket)) return;
+    QByteArray& buffer = oauthBuffers_[socket];
+    buffer += socket->readAll();
+    if (buffer.size() > 16384) { socket->disconnectFromHost(); return; }
+    const qsizetype headerEnd = buffer.indexOf("\r\n\r\n");
+    if (headerEnd < 0) return;
+    const QByteArray headers = buffer.left(headerEnd);
+    const auto lines = headers.split('\n');
+    if (lines.isEmpty()) { socket->disconnectFromHost(); return; }
+    const QByteArray requestLine = lines.front().trimmed();
+    const auto parts = requestLine.split(' ');
+    if (parts.size() < 2) { socket->disconnectFromHost(); return; }
+    const QByteArray method = parts[0];
+    const QByteArray target = parts[1];
+    if (method == "GET" && target.startsWith("/twitch-auth")) {
+        const QByteArray page = R"HTML(<!doctype html><meta charset="utf-8"><title>Retro Roulette Twitch</title>
+<p id="m">Completing Twitch authorization…</p><script>
+const p=new URLSearchParams(location.hash.slice(1));const data={access_token:p.get('access_token')||'',state:p.get('state')||'',error:p.get('error')||''};
+fetch('/twitch-auth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}).then(r=>r.text()).then(t=>document.getElementById('m').textContent=t).catch(()=>document.getElementById('m').textContent='Authorization could not reach Retro Roulette. Return to the app and retry.');
+</script>)HTML";
+        socket->write(httpResponse(200, "text/html; charset=utf-8", page));
+        socket->disconnectFromHost();
+        return;
+    }
+    if (method != "POST" || target != "/twitch-auth/token") {
+        socket->write(httpResponse(404, "text/plain; charset=utf-8", "Not found"));
+        socket->disconnectFromHost();
+        return;
+    }
+    qsizetype contentLength = 0;
+    for (const auto& line : lines) {
+        const QByteArray trimmed = line.trimmed();
+        if (trimmed.toLower().startsWith("content-length:")) contentLength = trimmed.mid(15).trimmed().toLongLong();
+    }
+    const qsizetype bodyStart = headerEnd + 4;
+    if (buffer.size() < bodyStart + contentLength) return;
+    const QJsonObject data = QJsonDocument::fromJson(buffer.mid(bodyStart, contentLength)).object();
+    const QString token = data.value("access_token").toString();
+    const QString state = data.value("state").toString();
+    const QString authError = data.value("error").toString();
+    const bool validState = !oauthState_.isEmpty() && state == oauthState_;
+    if (!authError.isEmpty() || token.isEmpty() || !validState) {
+        const QString why = !authError.isEmpty() ? "Twitch authorization was denied." : "Twitch authorization state did not match.";
+        socket->write(httpResponse(400, "text/plain; charset=utf-8", why.toUtf8()));
+        socket->disconnectFromHost();
+        setStatus(why);
+        return;
+    }
+    socket->write(httpResponse(200, "text/plain; charset=utf-8", "Twitch authorized. You can return to Retro Roulette."));
+    socket->disconnectFromHost();
+    oauthServer_.close();
+    finishAuthorization(token, state);
+}
+
+void TwitchIntegration::finishAuthorization(const QString& token, const QString& state) {
+    if (state != oauthState_) return;
+    accessToken_ = token;
+    oauthState_.clear();
+    setStatus("Checking Twitch authorization…");
+    validateToken();
+}
+
+void TwitchIntegration::apiRequest(const QByteArray& method, const QUrl& url, const QJsonObject& body,
+                                   std::function<void(QNetworkReply*)> completion) {
+    QNetworkRequest request(url);
+    request.setRawHeader("Client-Id", clientId_.toUtf8());
+    request.setRawHeader("Authorization", "Bearer " + accessToken_.toUtf8());
+    request.setRawHeader("Accept", "application/json");
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    QNetworkReply* reply = nullptr;
+    if (method == "GET") reply = network_.get(request);
+    else reply = network_.sendCustomRequest(request, method, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, completion = std::move(completion)]() mutable {
+        completion(reply);
+        reply->deleteLater();
+    });
+}
+
+void TwitchIntegration::validateToken() {
+    QNetworkRequest request(QUrl("https://id.twitch.tv/oauth2/validate"));
+    request.setRawHeader("Authorization", "OAuth " + accessToken_.toUtf8());
+    auto* reply = network_.get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const auto document = QJsonDocument::fromJson(reply->readAll());
+        const auto object = document.object();
+        const QString error = reply->errorString();
+        const QJsonArray scopes = object.value("scopes").toArray();
+        bool hasManageScope = false;
+        for (const auto& scope : scopes) if (scope.toString() == "channel:manage:redemptions") hasManageScope = true;
+        if (reply->error() != QNetworkReply::NoError || object.value("client_id").toString() != clientId_ ||
+            object.value("user_id").toString().isEmpty() || !hasManageScope) {
+            setStatus("Twitch token validation failed or the channel:manage:redemptions scope was not granted: " + error);
+            accessToken_.clear();
+            reply->deleteLater();
+            emit connectedChanged(false);
+            return;
+        }
+        broadcasterId_ = object.value("user_id").toString();
+        broadcasterName_ = object.value("login").toString();
+        authorized_ = true;
+        emit connectedChanged(true);
+        setStatus("Connected as @" + broadcasterName_ + " · preparing channel-point rewards…");
+        reply->deleteLater();
+        loadOrCreateRewards();
+    });
+}
+
+void TwitchIntegration::loadOrCreateRewards() {
+    QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
+    QUrlQuery query; query.addQueryItem("broadcaster_id", broadcasterId_); url.setQuery(query);
+    apiRequest("GET", url, {}, [this](QNetworkReply* reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus("Could not load channel-point rewards: " + reply->errorString());
+            return;
+        }
+        const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
+        for (const auto& value : data) {
+            const auto reward = value.toObject();
+            existingRewards_.insert(reward.value("title").toString(), reward.value("id").toString());
+        }
+        ensureReward(resetRewardTitle(), resetCost_, "reset");
+    });
+}
+
+void TwitchIntegration::ensureReward(const QString& title, int cost, const QString& action) {
+    const QString existing = existingRewards_.value(title);
+    if (!existing.isEmpty()) {
+        QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
+        QUrlQuery query;
+        query.addQueryItem("broadcaster_id", broadcasterId_);
+        query.addQueryItem("id", existing);
+        url.setQuery(query);
+        const QJsonObject body{{"cost", cost}, {"is_enabled", true}, {"is_user_input_required", false},
+                               {"should_redemptions_skip_request_queue", false}};
+        setStatus("Configuring Twitch reward: " + title + "…");
+        apiRequest("PATCH", url, body, [this, action, title, existing](QNetworkReply* reply) {
+            const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
+            if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
+                setStatus("Could not configure " + title + ": " + reply->errorString());
+                return;
+            }
+            rewardReady(action, existing);
+        });
+        return;
+    }
+    QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
+    QUrlQuery query; query.addQueryItem("broadcaster_id", broadcasterId_); url.setQuery(query);
+    QJsonObject body{{"title", title}, {"cost", cost}, {"prompt", action == "reset"
+        ? QStringLiteral("Restart the current Retro Roulette game.")
+        : QStringLiteral("Rewind the current NES game by the configured number of seconds.")},
+        {"is_enabled", true}, {"is_user_input_required", false}, {"should_redemptions_skip_request_queue", false}};
+    setStatus("Creating Twitch reward: " + title + "…");
+    apiRequest("POST", url, body, [this, action, title](QNetworkReply* reply) {
+        const auto object = QJsonDocument::fromJson(reply->readAll()).object();
+        const auto data = object.value("data").toArray();
+        if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
+            setStatus("Could not create " + title + ": " + reply->errorString());
+            return;
+        }
+        const QString id = data.first().toObject().value("id").toString();
+        existingRewards_.insert(title, id);
+        rewardReady(action, id);
+    });
+}
+
+void TwitchIntegration::rewardReady(const QString& action, const QString& rewardId) {
+    if (action == "reset") {
+        resetRewardId_ = rewardId;
+        ensureReward(rewindRewardTitle(), rewindCost_, "rewind");
+    } else {
+        rewindRewardId_ = rewardId;
+        setStatus("Channel-point rewards ready · connecting EventSub…");
+        openEventSub();
+    }
+}
+
+void TwitchIntegration::openEventSub(const QUrl& url) {
+    if (!authorized_) return;
+    const bool reconnecting = url.isValid() && !url.isEmpty();
+    if (reconnecting) {
+        if (reconnectSocket_) { reconnectSocket_->abort(); reconnectSocket_->deleteLater(); }
+        reconnectSocket_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    } else {
+        if (socket_) { socket_->abort(); socket_->deleteLater(); }
+        socket_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    }
+    QWebSocket* active = reconnecting ? reconnectSocket_ : socket_;
+    connect(active, &QWebSocket::textMessageReceived, this,
+            [this, active](const QString& text) { handleEventSubMessage(active, text); });
+    connect(active, &QWebSocket::disconnected, this, [this, active] {
+        if (active == reconnectSocket_) { reconnectSocket_ = nullptr; active->deleteLater(); return; }
+        if (active == socket_) {
+            socket_ = nullptr;
+            active->deleteLater();
+            if (authorized_ && !disconnecting_) {
+                setStatus("Twitch EventSub disconnected · reconnecting…");
+                reconnectTimer_.start(3000);
+            }
+        }
+    });
+    active->open(reconnecting ? url : QUrl("wss://eventsub.wss.twitch.tv/ws"));
+    setStatus(reconnecting ? "Following Twitch EventSub reconnect…" : "Connecting to Twitch EventSub…");
+}
+
+void TwitchIntegration::handleEventSubMessage(QWebSocket* socket, const QString& message) {
+    const QJsonObject root = QJsonDocument::fromJson(message.toUtf8()).object();
+    const QJsonObject metadata = root.value("metadata").toObject();
+    const QJsonObject payload = root.value("payload").toObject();
+    const QString type = metadata.value("message_type").toString();
+    if (type == "session_welcome") {
+        if (socket == reconnectSocket_) {
+            QWebSocket* old = socket_;
+            socket_ = reconnectSocket_;
+            reconnectSocket_ = nullptr;
+            if (old) { old->close(); old->deleteLater(); }
+            setStatus("Twitch EventSub reconnected.");
+        } else {
+            setStatus("Twitch EventSub connected · subscribing to channel-point redemptions…");
+            subscribeToRedemptions(payload.value("session").toObject().value("id").toString());
+        }
+    } else if (type == "session_reconnect") {
+        const QUrl reconnectUrl(payload.value("session").toObject().value("reconnect_url").toString());
+        if (reconnectUrl.isValid()) openEventSub(reconnectUrl);
+    } else if (type == "notification") {
+        const QString messageId = metadata.value("message_id").toString();
+        const auto subscription = payload.value("subscription").toObject();
+        if (subscription.value("type").toString() == "channel.channel_points_custom_reward_redemption.add")
+            handleRedemption(messageId, payload.value("event").toObject());
+    } else if (type == "revocation") {
+        setStatus("Twitch revoked a channel-point subscription. Reconnect your account in settings.");
+    }
+}
+
+void TwitchIntegration::subscribeToRedemptions(const QString& sessionId) {
+    if (sessionId.isEmpty() || !authorized_) return;
+    subscribedRewardIds_.clear();
+    subscribeToReward(sessionId, resetRewardId_);
+    subscribeToReward(sessionId, rewindRewardId_);
+}
+
+void TwitchIntegration::subscribeToReward(const QString& sessionId, const QString& rewardId) {
+    if (sessionId.isEmpty() || rewardId.isEmpty() || !authorized_) return;
+    QUrl url("https://api.twitch.tv/helix/eventsub/subscriptions");
+    QJsonObject body{{"type", "channel.channel_points_custom_reward_redemption.add"}, {"version", "1"},
+        {"condition", QJsonObject{{"broadcaster_user_id", broadcasterId_}, {"reward_id", rewardId}}},
+        {"transport", QJsonObject{{"method", "websocket"}, {"session_id", sessionId}}}};
+    apiRequest("POST", url, body, [this, rewardId](QNetworkReply* reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus("Could not subscribe to a Retro Roulette reward: " + reply->errorString());
+            return;
+        }
+        subscribedRewardIds_.insert(rewardId);
+        if (subscribedRewardIds_.contains(resetRewardId_) && subscribedRewardIds_.contains(rewindRewardId_))
+            setStatus("Connected to Twitch as @" + broadcasterName_ + " · Retro Roulette rewards are active.");
+    });
+}
+
+void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonObject& event) {
+    if (messageId.isEmpty() || seenMessageIds_.contains(messageId)) return;
+    seenMessageIds_.insert(messageId);
+    if (seenMessageIds_.size() > 2048) seenMessageIds_.clear();
+    const QJsonObject reward = event.value("reward").toObject();
+    const QString rewardId = reward.value("id").toString();
+    const QString title = reward.value("title").toString();
+    QString action;
+    if (rewardId == resetRewardId_) action = "reset";
+    else if (rewardId == rewindRewardId_) action = "rewind";
+    if (action.isEmpty()) return;
+    const QString redemptionId = event.value("id").toString();
+    if (!redemptionId.isEmpty()) redemptionRewardIds_.insert(redemptionId, rewardId);
+    const QString viewer = event.value("user_name").toString(event.value("user_login").toString("viewer"));
+    broadcastOverlayAlert(action, viewer, title);
+    emit redemptionReceived(action, viewer, title, redemptionId);
+}
+
+void TwitchIntegration::completeAction(const QString& redemptionId, const QString& action, bool success) {
+    if (redemptionId.isEmpty() || !authorized_) return;
+    const QString rewardId = redemptionRewardIds_.take(redemptionId);
+    if (rewardId.isEmpty()) return;
+    QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards/redemptions");
+    QUrlQuery query;
+    query.addQueryItem("broadcaster_id", broadcasterId_);
+    query.addQueryItem("reward_id", rewardId);
+    query.addQueryItem("id", redemptionId);
+    url.setQuery(query);
+    const QString status = success ? QStringLiteral("FULFILLED") : QStringLiteral("CANCELED");
+    apiRequest("PATCH", url, QJsonObject{{"status", status}}, [this, action, success](QNetworkReply* reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus(success
+                ? "Twitch action ran, but its redemption could not be fulfilled: " + reply->errorString()
+                : "Twitch action was unavailable and its reward could not be refunded: " + reply->errorString());
+        } else if (!success) {
+            setStatus("Twitch " + action + " action was unavailable; the redemption was canceled and points refunded.");
+        }
+    });
+}
+
+void TwitchIntegration::startOverlayServer() {
+    if (!overlayServer_.listen(QHostAddress::LocalHost, OverlayPort)) {
+        setStatus("OBS overlay server could not start: " + overlayServer_.errorString());
+        return;
+    }
+    overlayPort_ = overlayServer_.serverPort();
+}
+
+void TwitchIntegration::acceptOverlayConnections() {
+    while (overlayServer_.hasPendingConnections()) {
+        auto* socket = overlayServer_.nextPendingConnection();
+        if (!socket) continue;
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket] { handleOverlaySocket(socket); });
+        connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+            for (auto it = overlayClients_.begin(); it != overlayClients_.end();) {
+                if (!*it || it->data() == socket) it = overlayClients_.erase(it);
+                else ++it;
+            }
+            socket->deleteLater();
+        });
+    }
+}
+
+void TwitchIntegration::handleOverlaySocket(QTcpSocket* socket) {
+    if (!socket) return;
+    const QByteArray request = socket->readAll();
+    const QByteArray line = request.left(request.indexOf("\r\n"));
+    const auto parts = line.split(' ');
+    if (parts.size() < 2 || parts[0] != "GET") {
+        socket->write(httpResponse(400, "text/plain", "Bad request")); socket->disconnectFromHost(); return;
+    }
+    if (parts[1] == "/events") {
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\n\r\n: connected\n\n");
+        socket->flush();
+        overlayClients_.append(QPointer<QTcpSocket>(socket));
+    } else if (parts[1] == "/" || parts[1] == "/overlay") {
+        socket->write(httpResponse(200, "text/html; charset=utf-8", overlayHtml));
+        socket->disconnectFromHost();
+    } else {
+        socket->write(httpResponse(404, "text/plain; charset=utf-8", "Not found")); socket->disconnectFromHost();
+    }
+}
+
+void TwitchIntegration::broadcastOverlayAlert(const QString& action, const QString& viewer, const QString& reward) {
+    QJsonObject event{{"action", action}, {"viewer", viewer}, {"reward", reward}};
+    const QByteArray data = "event: alert\ndata: " + QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n\n";
+    for (auto it = overlayClients_.begin(); it != overlayClients_.end();) {
+        if (!*it || (*it)->state() != QAbstractSocket::ConnectedState) it = overlayClients_.erase(it);
+        else { (*it)->write(data); ++it; }
+    }
+}

@@ -4,7 +4,7 @@ This guide covers source builds for Linux and Windows, Linux-to-Windows cross-bu
 
 ## Fast path: build on your current OS
 
-Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`), and Python 3.11+ for native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
+Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`), and Python 3.11+ for native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
 
 ```sh
 git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
@@ -20,8 +20,8 @@ Install the native desktop dependencies before building. Package names can vary 
 
 | Distribution | Packages |
 | --- | --- |
-| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git python3 qt6-base-dev qtmultimedia6-dev libsdl2-dev` |
-| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git python3 qt6-qtbase-devel qt6-qtmultimedia-devel SDL2-devel` |
+| Ubuntu / Debian | `sudo apt install build-essential cmake ninja-build git python3 qt6-base-dev qtmultimedia6-dev libqt6websockets6-dev libsdl2-dev` |
+| Fedora | `sudo dnf install gcc-c++ cmake ninja-build git python3 qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qtwebsockets-devel SDL2-devel` |
 | Arch / CachyOS | `sudo pacman -S --needed base-devel cmake ninja git python qt6-base qt6-multimedia sdl2` |
 | openSUSE | `sudo zypper install gcc-c++ cmake ninja git python311 qt6-base-devel qt6-multimedia-devel libSDL2-devel` |
 
@@ -54,7 +54,7 @@ $env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_64'
 py -3.11 scripts/build.py --target native
 ```
 
-For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, and `Multimedia` modules. The launcher executable is under `build-all/windows-native/` (with a `Release/` subfolder for Visual Studio generators). See the [Windows Guide](WINDOWS_GUIDE.md) for portable deployment with `windeployqt`, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
+For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The launcher executable is under `build-all/windows-native/` (with a `Release/` subfolder for Visual Studio generators). See the [Windows Guide](WINDOWS_GUIDE.md) for portable deployment with `windeployqt`, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
 
 ## Linux-to-Windows cross-build
 
