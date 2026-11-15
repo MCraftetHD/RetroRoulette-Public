@@ -827,7 +827,8 @@ public:
                 if (experimentalAutoAdvance_) {
                     const QString title = qs(games_.at(stage.gameIndex).title);
                     const bool hasRamDetector = stage.gameLevel >= 0 &&
-                        (title == "Pac-Man" || title == "Wario’s Woods" || title == "Yoshi’s Cookie");
+                        (title == "Pac-Man" || title == "Super Mario Bros." || title == "Wario’s Woods" ||
+                         title == "Yoshi’s Cookie" || title == "Contra");
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
                         : " · screenshot detector unavailable; clear manually"));
@@ -842,7 +843,9 @@ public:
         sceneAutoAdvanceTimer_.setInterval(2500);
         connect(&sceneAutoAdvanceTimer_, &QTimer::timeout, this, [this] { requestSceneAutoAdvanceScreenshot(); });
         connect(&levelPollTimer_, &QTimer::timeout, this, [this] {
+            pollResearchRamCompletion();
             pollPacManCompletion();
+            pollSuperMarioBrosCompletion();
             pollYoshiMode();
             pollWarioMode();
         });
@@ -883,6 +886,14 @@ public:
             }
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
+            researchRamIsContra_ = game.title == "Contra" && stage.gameLevel >= 0;
+            researchRamMonitoring_ = gameSpecificAutoAdvanceActive(stage, game) && researchRamIsContra_;
+            researchRamReadPending_ = false;
+            if (researchRamMonitoring_) {
+                contraClearDetector_.reset(stage.gameLevel);
+                levelPollTimer_.setInterval(100);
+                levelPollTimer_.start();
+            }
             if (game.title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
                 statusLabel_->setText(QString("Ghosts ’n Goblins · stage %1 selected automatically")
                     .arg(ghostsStageName(stage.gameLevel)));
@@ -953,8 +964,15 @@ public:
                 statusLabel_->setText(QString("Dr. Mario · level %1 ready; gamepad and keyboard controls are active")
                     .arg(stage.gameLevel));
             } else if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
+                smbClearDetector_.reset(stage.gameLevel / 4, stage.gameLevel % 4);
+                smbCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
                 statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 ready; gamepad and keyboard controls are active")
                     .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
+                if (smbCompletionMonitoring_) {
+                    levelPollTimer_.setInterval(17);
+                    levelPollTimer_.start();
+                    pollSuperMarioBrosCompletion();
+                }
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -1061,6 +1079,9 @@ public:
                     yoshiVisualHoldActive_ = false;
                     pacmanReadPending_ = false;
                     pacmanCompletionMonitoring_ = false;
+                    researchRamReadPending_ = false;
+                    researchRamMonitoring_ = false;
+                    researchRamIsContra_ = false;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
                     warioCompletionArmed_ = false;
@@ -1112,6 +1133,13 @@ private:
         // Read them together so a title/transition zero cannot look like a clear.
         pacmanReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0068}, {"len", 3}});
     }
+    void pollSuperMarioBrosCompletion() {
+        if (!smbCompletionMonitoring_ || smbReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        smbReadPending_ = true;
+        // $075F/$0760 identify world and level; $0770 is the operation mode.
+        smbReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x075F}, {"len", 0x12}});
+    }
     void pollWarioMode() {
         if (warioReadPending_ || (!warioHoldActive_ && !warioCompletionArmed_) ||
             startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
@@ -1121,9 +1149,37 @@ private:
         // opt-in auto-advance detector is armed.
         warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
     }
+    void pollResearchRamCompletion() {
+        if (!researchRamMonitoring_ || researchRamReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        researchRamReadPending_ = true;
+        // $0018 identifies the top-level routine, $0030 the stage, and
+        // $003B the boss-defeated signal; one range keeps the sample coherent.
+        researchRamReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0018}, {"len", 0x24}});
+    }
+    void confirmResearchRamClear(const QString& message) {
+        researchRamMonitoring_ = false;
+        researchRamReadPending_ = false;
+        gameSignalTriggered_ = true;
+        sceneAdvanceTriggered_ = true;
+        levelPollTimer_.stop();
+        sceneAutoAdvanceTimer_.stop();
+        statusLabel_->setText(message + " · showing clear briefly before advancing");
+        clearButton_->setEnabled(false);
+        pauseButton_->setEnabled(false);
+        loseButton_->setEnabled(false);
+        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+        const auto completedStage = stage_;
+        QTimer::singleShot(600, this, [this, completedStage] {
+            if (stage_ == completedStage) completeClearStage();
+        });
+    }
     bool gameSpecificAutoAdvanceActive(const rr::Stage& stage, const rr::Game& game) const {
-        return experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 &&
-            (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie");
+        if (!experimentalAutoAdvance_ || mode_ == RunMode::SoftcoreMedals) return false;
+        if (stage.gameLevel >= 0 &&
+            (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
+             game.title == "Super Mario Bros." || game.title == "Contra")) return true;
+        return false;
     }
     void resetSceneAutoAdvance() {
         sceneAutoAdvanceTimer_.stop();
@@ -1278,6 +1334,25 @@ private:
                 }
                 continue;
             }
+            if (researchRamReadPending_ && responseId == researchRamReadRequestId_) {
+                researchRamReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    researchRamMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Experimental RAM completion signal unavailable · clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x24 * 2) continue;
+                bool routineOk = false, currentOk = false, bossOk = false;
+                const int routine = memory.mid(0, 2).toInt(&routineOk, 16);
+                const int current = memory.mid((0x30 - 0x18) * 2, 2).toInt(&currentOk, 16);
+                const int bossDefeated = memory.mid((0x3B - 0x18) * 2, 2).toInt(&bossOk, 16);
+                if (routineOk && currentOk && bossOk &&
+                    contraClearDetector_.observe(current, bossDefeated, routine == 0x05))
+                    confirmResearchRamClear("Contra · stage boss-clear RAM signal confirmed");
+                continue;
+            }
             if (pacmanReadPending_ && responseId == pacmanReadRequestId_) {
                 pacmanReadPending_ = false;
                 if (!response.value("ok").toBool()) {
@@ -1310,6 +1385,45 @@ private:
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                     const auto completedStage = stage_;
                     QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
+            if (smbReadPending_ && responseId == smbReadRequestId_) {
+                smbReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    smbCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Super Mario Bros. · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x12 * 2) {
+                    smbCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Super Mario Bros. · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                bool worldOk = false, levelOk = false, modeOk = false;
+                const int world = memory.mid(0, 2).toInt(&worldOk, 16);
+                const int level = memory.mid(2, 2).toInt(&levelOk, 16);
+                const int gameMode = memory.mid(0x11 * 2, 2).toInt(&modeOk, 16);
+                if (!worldOk || !levelOk || !modeOk) continue;
+                if (smbCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
+                    smbClearDetector_.observe(world, level, gameMode)) {
+                    smbCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Super Mario Bros. · level-clear RAM transition confirmed · showing it briefly");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    loseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(500, this, [this, completedStage] {
                         if (stage_ == completedStage) completeClearStage();
                     });
                 }
@@ -1411,13 +1525,13 @@ private:
                 sceneAdvanceTriggered_ = true;
                 sceneAutoAdvanceTimer_.stop();
                 levelPollTimer_.stop();
-                statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · showing it briefly");
+                statusLabel_->setText("Yoshi’s Cookie · stage clear confirmed · showing it for 1.5 seconds");
                 clearButton_->setEnabled(false);
                 pauseButton_->setEnabled(false);
                 loseButton_->setEnabled(false);
                 playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                 const auto completedStage = stage_;
-                QTimer::singleShot(500, this, [this, completedStage] {
+                QTimer::singleShot(1500, this, [this, completedStage] {
                     if (stage_ == completedStage) completeClearStage();
                 });
                 continue;
@@ -1684,6 +1798,9 @@ private:
         pacmanReadPending_ = false;
         pacmanCompletionMonitoring_ = false;
         pacmanClearDetector_.reset(-1);
+        smbReadPending_ = false;
+        smbCompletionMonitoring_ = false;
+        smbClearDetector_.reset(-1, -1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -1746,6 +1863,9 @@ private:
         pacmanReadPending_ = false;
         pacmanCompletionMonitoring_ = false;
         pacmanClearDetector_.reset(-1);
+        smbReadPending_ = false;
+        smbCompletionMonitoring_ = false;
+        smbClearDetector_.reset(-1, -1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -1904,6 +2024,10 @@ private:
     bool pacmanReadPending_ = false;
     bool pacmanCompletionMonitoring_ = false;
     rr::PacManClearDetector pacmanClearDetector_;
+    int smbReadRequestId_ = 0;
+    bool smbReadPending_ = false;
+    bool smbCompletionMonitoring_ = false;
+    rr::SuperMarioBrosClearDetector smbClearDetector_;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
@@ -1911,6 +2035,12 @@ private:
     int warioExpectedRound_ = -1;
     int warioStartPhase_ = 0;
     rr::WarioRoundClearDetector warioClearDetector_;
+    int researchRamReadRequestId_ = 0;
+    bool researchRamReadPending_ = false;
+    bool researchRamMonitoring_ = false;
+    bool researchRamIsContra_ = false;
+    rr::ContraClearDetector contraClearDetector_;
+    rr::KirbyStageClearDetector kirbyClearDetector_;
     bool gameSignalTriggered_ = false;
     bool experimentalAutoAdvance_ = false;
     bool sceneScreenshotPending_ = false;
@@ -2224,8 +2354,8 @@ private:
         auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
         auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Wario’s Woods, and Yoshi’s Cookie use game-specific RAM signals; other games use a generic screen-change heuristic.");
-        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Wario’s Woods advances promptly after the next round starts, and Yoshi’s Cookie advances after its stage-clear state. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, and Contra use game-specific RAM signals; other games use a generic screen-change heuristic.");
+        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Super Mario Bros. after the next world/level loads (or its final victory mode), Wario’s Woods promptly after the next round starts, and Yoshi’s Cookie after its stage-clear state. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         autoAdvanceHelp->setWordWrap(true);
         autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         nativeBuildModeHelp->setWordWrap(true);
