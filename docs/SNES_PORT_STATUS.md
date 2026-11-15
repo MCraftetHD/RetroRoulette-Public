@@ -1,57 +1,60 @@
-# SNES port status: Donkey Kong Country and Super Mario World
+# SNES support status
 
-## Compatibility findings
+Retro Roulette now recognizes the three exact SNES images below and has a
+separate SNESRecomp build path. This is an experimental generic frame-driver
+integration: it creates a project from the imported ROM, generates C in
+per-user application data, and builds the framework's standalone native host.
+It does not reuse another revision's title-specific CFGs or patches. A
+successful compile is not proof of a playable title.
 
-The two repository ROMs are valid SNES images, but neither is the ROM revision
-used by the existing title-specific recomp projects:
+## Catalogued ROMs
 
-| Title / file | Detected mapping and region | SHA-256 | Result |
+| Title / file | Probe result | SHA-1 | SHA-256 |
 |---|---|---|---|
-| Donkey Kong Country (Europe) (En,Fr,De) (Rev 1).sfc | HiROM, EUR, 4 MiB, checksum valid | `8cbfe275d60187fc4453c3251f28399344b4642d40c3fa4ebed9c637806d0337` | Not the USA v1.0 ROM required by DKC1Recomp (`fa8cacf5bbfc39ee6bbaa557adf89133d60d42f6cf9e1db30d5a36a469f74d15`). |
-| Super Mario World (Europe) (Rev 1).sfc | LoROM, EUR, 512 KiB, checksum valid | `5cc54b1e5c8d3c7701a5e20514145c3b36f15f26fe0a4fe6d2e43677e4b4eda9` | Not the USA ROM required by SuperMarioWorldRecomp (`0838e531fe22c077528febe14cb3ff7c492f1f5fa8de354192bdff7137c27f5b`). |
+| Donkey Kong Country (USA) (Rev 2).sfc | HiROM, USA, 4 MiB, valid checksum | `cd606e77ab2034438e06891cd2d067dad69b4d1a` | `628147468c3539283197f58f03b94df49758a332831857481ea9cc31645f0527` |
+| Super Mario World (USA).sfc | LoROM, USA, 512 KiB, valid checksum | `6b47bb75d16514b6a476aa0c73a683a2a4c18765` | `0838e531fe22c077528febe14cb3ff7c492f1f5fa8de354192bdff7137c27f5b` |
+| Super Metroid (USA, Europe) (En,Ja) (Virtual Console, Classic Mini, Switch Online).sfc | LoROM, header region JPN, 3 MiB, valid checksum | `754bfab196c40799a74a79d2bf51dbb850163334` | `5b211848140d0981cb373a8419aa84889b5ddab2fd340ef946b2c594924df417` |
 
-SNESRecomp's ROM probe recognizes both images and reports valid checksums. That
-only establishes cartridge-image structure; it does **not** establish that a
-title-specific generated project, its analysis data, patches, or executable
-will work with either revision. The existing projects are USA-targeted, and
-must not be silently run against these European images. No generated SNES game
-or playable build is included yet.
+The SMW hash matches the USA image required by the existing
+SuperMarioWorldRecomp project's identity. The DKC project currently pins
+headerless DKC USA v1.0 (`fa8cacf5bbfc39ee6bbaa557adf89133d60d42f6cf9e1db30d5a36a469f74d15`),
+not the supplied Rev 2 image. The Super Metroid project pins the original
+3 MiB image (`12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72`),
+not the supplied VC/Classic Mini/Switch Online dump. The launcher therefore
+uses ROM-specific generic generation for all three rather than passing any
+mismatched image into those title-specific project CFGs.
 
-The framework is pinned as the `third_party/snesrecomp` submodule at
-`80a41241e39bfffd384506fbe7ca65b386e03050`. This is framework groundwork, not
-an enabled launcher backend.
+## Build flow
 
-## Launcher/build integration plan
+- Import accepts `.sfc`/`.smc` as well as the existing NES extensions. Catalog
+  lookup is exact by file size and SHA-1; title and console metadata come from
+  that entry, never the filename.
+- The **Build Native** and **Decompile Only** actions call
+  `scripts/build_snes.py`. The helper copies the pinned framework into a
+  writable per-game app-data cache (SNESRecomp builds its Rust analyzer there),
+  uses the project wizard without submodule cloning, scaffolds under app data,
+  checks that the project's SHA-256 identity matches the imported ROM, then
+  runs ROM-specific generation and (for a build) CMake.
+- Imported ROMs are not altered. Project config, ROM-derived generated C,
+  CMake outputs, and executables remain in app data. The install payload
+  includes the pinned SNESRecomp sources, code generator, and project wizard,
+  but no ROM images or generated title code.
+- The host is a separate native window/process. Roulette start selection,
+  debugger/RAM monitoring, save-state checkpoints, and a pause bridge are not
+  integrated; players start/select levels, pause, and acknowledge clears
+  manually. SNES auto-completion is not registered. In particular, ordinary
+  room/door/overworld transitions must not be treated as clears.
+- First-time SNES generation needs Python 3, Git, Bash (Git Bash on Windows),
+  Rust/Cargo, and the CMake/native compiler/SDL toolchain. SNESRecomp's native
+  analysis engine is Rust-based and is built during generation when needed.
 
-The launcher currently has an NES-specific path throughout ROM identification,
-ROM caching/patching, source generation, build commands, and runner launch. Do
-not classify an SNES file as playable merely because the framework can probe
-it. Add SNES as a distinct backend with explicit title/revision identities:
+## Qualification still required
 
-1. **Catalog and identity:** add exact file-size plus cryptographic-hash entries
-   for each verified supported revision. Keep NES iNES parsing/patching and
-   SNES `.sfc` probing separate. Preserve original user-owned ROMs; never ship
-   ROM contents in generated builds.
-2. **Title project inputs:** provide a pinned, auditable analysis/configuration
-   set for each exact ROM revision. First generate code in an isolated workspace
-   and compare boot, menu, first-level, input, graphics, audio, and save behavior
-   against a trusted reference. Resolve any code/data address or analysis drift
-   before labeling that revision playable. Do not reuse USA analysis data just
-   because mapping and nominal ROM size agree.
-3. **Native build backend:** give each backend its own CMake configure/build
-   recipe, build fingerprint, runtime executable discovery, and launch adapter.
-   Keep SNES generated output, CMake caches, and downloaded dependencies in
-   app-data/build directories, not in the repository. Continue building NES
-   titles exactly as before.
-4. **Completion signals:** derive game-specific level/run completion from
-   verified title behavior and RAM-map evidence. Keep speculative RAM signals
-   opt-in; ordinary transitions must not count as clears. Test with real runs,
-   not just addresses from a map.
-5. **Acceptance:** both European ROMs must import by exact identity, build from a
-   clean machine state, launch from the library, accept controls, render and
-   play audio, persist saves, and pass repeatable in-game smoke tests before
-   being shown as natively playable.
-
-The two supplied memory-map references are useful inputs for the later
-completion-detection stage, but do not substitute for confirming addresses and
-state transitions against the exact ROM revision.
+For each exact ROM revision, verify a clean generation and build, cold boot,
+title/menu and start flow, controls, first level/room, rendering, audio, SRAM,
+stability, and the whole campaign against a trusted reference. Then test any
+per-game RAM-map candidate across starts, deaths, transitions, and clears
+before enabling automatic completion. The user-provided SNES and SMW memory-map
+references have not yet been validated against runtime behavior here. Until
+those checks are complete, the library's SNES builds are experimental and
+manual clear acknowledgement is the supported roulette behavior.

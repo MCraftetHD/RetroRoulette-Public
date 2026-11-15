@@ -1,8 +1,8 @@
 # Retro Roulette
 
-Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp is included as a pinned Git submodule. This private development checkout contains 23 exact test ROMs under `ROMs/` and the repository root; public builds and packages must not distribute ROM images.
+Retro Roulette is a native Qt 6/C++ desktop launcher for Linux and Windows. The launcher can be built natively on either OS; Linux can also cross-compile a portable Windows x64 build with MinGW-w64 and vcpkg. NESRecomp and SNESRecomp are included as pinned Git submodules. This private development checkout contains exact test ROM images under `ROMs/` and the repository root; public builds and packages must not distribute ROM images.
 
-The app imports only legally obtained, exact ROM revisions in its built-in hash catalog. Build products and imported ROMs stay in per-user application data. NESRecomp is beta static-recompilation software: a catalog match does not guarantee a complete playthrough.
+The app imports only exact ROM revisions in its built-in hash catalog. Build products, imported ROMs, and generated game code stay in per-user application data. NESRecomp and SNESRecomp are beta static-recompilation frameworks: a catalog match or successful native build does not guarantee a complete playthrough.
 
 ## Build from source
 
@@ -20,10 +20,10 @@ python3 scripts/build.py --target native
 
 1. Obtain a ROM you are legally allowed to use and choose **Add ROMs**. The launcher checks file size plus the full SHA-1 against the built-in catalog. Unknown, modified, and unlisted revisions are rejected before being copied.
 2. A verified match is assigned its catalog title and fixed 1–5-star normal-difficulty indicator. The player cannot edit this rating or the matched title.
-3. Use **Decompile Only** to generate and open the game-specific C output, or choose **Build Native** beside the game to create a runnable native executable. The launcher configures `third_party/nesrecomp/runner/cyc/project`, passes the verified local ROM as `NESRECOMP_ROM` (or a private derived copy for game-specific startup/header compatibility), builds into a per-game app-data folder, and remembers the resulting native executable. The next build of that game is a rebuild.
-4. After a successful build, select the game and spin up a roulette run. The game runs as a native process; the always-on-top Retro Roulette panel tracks the round and global hearts.
+3. Use **Decompile Only** to generate and open game-specific C, or choose **Build Native** beside the game. NES titles use NESRecomp's cycle project. SNES titles get an isolated project scaffolded under the per-user app-data build directory; SNESRecomp generates code from the exact imported image, then CMake builds its standalone native host. Imported ROMs are not changed and generated code is not stored in the repository.
+4. After a successful build, select the game and start a roulette run. The native game runs in its own process alongside the always-on-top Retro Roulette panel. For SNES builds, start/select levels and pause in the game's own window; acknowledge clears manually in Retro Roulette. SNES RAM completion, roulette checkpoint/resume, and title-specific randomized level starts are not integrated yet.
 
-The first build requires CMake, Python 3.11+, a C/C++ compiler and SDL2 development files. If SDL2 is missing, NESRecomp can fall back to a headless build; Retro Roulette detects that and asks you to install SDL2 rather than treating it as a playable game. Unsupported mapper/board, malformed images, and other code-generation/build errors are shown in the build log.
+NES first-build requirements are CMake, Python 3.11+, a C/C++ compiler, and SDL2 development files. SNES first-builds additionally need Git, Bash (Git Bash on Windows), Rust/Cargo, and SDL build dependencies; SNESRecomp's Rust analyzer must compile during first-time generation. Its pinned source is copied to a writable per-game cache under app data for generation and CMake, leaving the installed framework untouched. Its generic beam-aligned frame-driver project is an experimental porting baseline, not a claim of title-specific playability: boot/gameplay must be qualified per ROM revision. Toolchain, unsupported hardware, and code-generation/build errors appear in the build log.
 
 ### Verbose launch diagnostics (Linux)
 
@@ -41,7 +41,7 @@ Native game windows use NESRecomp’s SDL GameController layer. SDL-mapped contr
 
 ## Supported ROM catalog and reference ratings
 
-This test catalog contains **only the 23 exact ROM files already in this repository**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are calculated directly from the checked-in test files and mirrored in `src/rom_catalog.cpp`.
+This test catalog contains **25 exact ROM fingerprints**. The launcher checks exact file size and full-file SHA-1; renamed files do not bypass the check, and an alternate dump, modified image, or unlisted game is rejected. These fingerprints are mirrored in `src/rom_catalog.cpp`.
 
 The difficulty stars are fixed normal-game reference indicators, not player settings. Each imported game also has an editable relative selection weight; the stars do not influence how frequently the planner selects it.
 
@@ -69,6 +69,9 @@ The difficulty stars are fixed normal-game reference indicators, not player sett
 | Ninja Gaiden | ★★★★☆ | `Ninja Gaiden (U) [a2].nes` |
 | Teenage Mutant Ninja Turtles | ★★★★☆ | `Teenage Mutant Ninja Turtles (U).nes` |
 | Tetris | ★★☆☆☆ | `Tetris (U) [!].nes` |
+| Donkey Kong Country (USA Rev 2) | ★★★★☆ | `Donkey Kong Country (USA) (Rev 2).sfc` |
+| Super Mario World (USA) | ★★☆☆☆ | `Super Mario World (USA).sfc` |
+| Super Metroid (USA/Europe VC image) | ★★★★★ | `Super Metroid (USA, Europe) (En,Ja) (Virtual Console, Classic Mini, Switch Online).sfc` |
 
 | Game | Bytes | SHA-1 checked by launcher | NESRecomp mapper |
 | --- | ---: | --- | ---: |
@@ -95,7 +98,17 @@ The difficulty stars are fixed normal-game reference indicators, not player sett
 | Teenage Mutant Ninja Turtles (USA) | 262160 | `6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb` | 1 (MMC1) |
 | Tetris (USA) | 49168 | `a99f922e9da20b2a27e4398348505d2e9d15271b` | 1 (MMC1) |
 
-Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. Donkey Kong Classics is catalogued by its original hash; its obsolete `DiskDude!` iNES header tail is cleared in a private derived file, and its damaged mapper field is repaired to mapper 3 (CNROM), required for the cartridge's four CHR banks. The imported original is never modified. The Library tools settings include a clearly marked **Experimental** section: sequential (default) or simultaneous (up to two games at once) native builds, plus opt-in auto-advance. It uses game-specific RAM signals for Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, Contra, and Castlevania. Other titles retain the experimental stable-scene-change fallback, which can confuse room/menu/death transitions with completion; it remains off by default. The per-game evidence review and known limitations are recorded below. Public releases must remove the private test ROM files; CMake installs only the launcher and NESRecomp source, not the ROMs.
+The SNES entries are also exact full-file fingerprints; mapping and checksum data were confirmed with the pinned SNESRecomp ROM probe.
+
+| Game / catalog revision | Bytes | SHA-1 checked by launcher | SNES mapping |
+| --- | ---: | --- | --- |
+| Donkey Kong Country (USA Rev 2) | 4194304 | `cd606e77ab2034438e06891cd2d067dad69b4d1a` | HiROM |
+| Super Mario World (USA) | 524288 | `6b47bb75d16514b6a476aa0c73a683a2a4c18765` | LoROM |
+| Super Metroid (USA/Europe Virtual Console image) | 3145728 | `754bfab196c40799a74a79d2bf51dbb850163334` | LoROM; header region code is JPN |
+
+SNES builds are generated independently from each imported ROM, so different revisions never share generated C. The DKC source project currently documents a different USA revision, and the Super Metroid project expects a different base-ROM hash; this launcher does not reuse their revision-specific CFGs or patches. The checked-in SMW USA image matches the upstream project's documented USA digest, but this launcher currently builds the generic SNESRecomp frame-driver scaffold rather than that project's enhanced runtime. All three SNES builds need title-level visual/gameplay qualification. The SNES roulette runner does not yet have RAM monitoring, startup level selection, checkpoint/resume, or a pause bridge; clear detection is manual. These are implementation limits, not implied support claims from valid ROM headers.
+
+Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. Donkey Kong Classics is catalogued by its original hash; its obsolete `DiskDude!` iNES header tail is cleared in a private derived file, and its damaged mapper field is repaired to mapper 3 (CNROM), required for the cartridge's four CHR banks. The imported original is never modified. The Library tools settings include a clearly marked **Experimental** section: sequential (default) or simultaneous (up to two games at once) native builds, plus opt-in auto-advance. It uses game-specific RAM signals for Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, Contra, and Castlevania. Other titles retain the experimental stable-scene-change fallback, which can confuse room/menu/death transitions with completion; it remains off by default. The per-game evidence review and known limitations are recorded below. Public releases must remove the private test ROM files; CMake installs the launcher and pinned recompilation sources/tools, not the ROM images.
 
 ## Roulette rules
 
@@ -140,7 +153,13 @@ The inventory below covers every supported ROM entry in the current catalog. RAM
 | Ninja Gaiden (USA alternate 2) | `$006D/$006E` identify stage/room and `$0011` is described as stage-end loop control, but a stable value/transition suitable for this exact alternate ROM was not established. Deferred. [Data Crystal RAM map](https://datacrystal.tcrf.net/wiki/Ninja_Gaiden_(NES)/RAM_map). |
 | Teenage Mutant Ninja Turtles (USA) | Same family map documents `$005D` side-scrolling area, `$005E` mandatory fight, and scene `$00B5`; no safe stage-clear code was established. Deferred. [Data Crystal RAM map](https://datacrystal.tcrf.net/wiki/Teenage_Mutant_Ninja_Turtles_(NES)/RAM_map). |
 | Tetris (USA, Nintendo) | `$0048` is a play-phase state and `$004A–$004D` line-clear bookkeeping; B-Type goal check is phase 6, but a success discriminator versus ordinary phase-6 processing and A-Type finish was not established. Deferred. [Data Crystal RAM map](https://datacrystal.tcrf.net/wiki/Tetris_(NES,_Nintendo)/RAM_map), [mechanics analysis](https://meatfighter.com/nintendotetrisai/). |
-- Library filters cover genre, console, publisher, series, release-year range, minimum reference stars, native-build status, and run-pool state. Genre tags include sidescroller, platformer, beat ’em up, metroidvania, action-adventure, RPG, adventure, puzzle, and puzzle-adventure, plus arcade/action/maze/strategy. Filters only change row visibility; **USE** checkboxes decide run inclusion, and the tri-state **SELECT ALL** checkbox toggles every installed game (including filtered-out rows) at once. Run-pool checkbox choices are saved. Sorting is a separate control: reorder the complete library by title, publisher, console, series, release year, stars, run weight, or build status, ascending or descending. Sorting never hides games or changes roulette selection order. The 22 currently supported NES ROMs match the racing/sports/boxing/arcade/action/maze/platformer/side-scroller/puzzle/strategy/beat ’em up/run-and-gun/adventure tags; the other genre filters will be empty until matching games are catalogued. Release years mean first NES/Famicom release year; stars are reference difficulty, not roulette odds. The current build targets NES; other consoles are future work.
+| Donkey Kong Country (USA Rev 2) | No SNES RAM completion detector or per-level randomized start is integrated; do not treat map transitions as clears. Manual acknowledgement only. |
+| Super Mario World (USA) | No SNES RAM completion detector or per-level randomized start is integrated; castles, exits, and overworld transitions need title-specific validation before automation. Manual acknowledgement only. |
+| Super Metroid (USA/Europe VC image) | No SNES RAM completion detector or randomized start is integrated; room/door transitions are routine gameplay. Manual acknowledgement only. |
+| Donkey Kong Country (USA Rev 2) | No SNES RAM completion detector or per-level randomized start is integrated; do not treat map transitions as clears. Manual acknowledgement only. |
+| Super Mario World (USA) | No SNES RAM completion detector or per-level randomized start is integrated; castles, exits, and overworld transitions need title-specific validation before automation. Manual acknowledgement only. |
+| Super Metroid (USA/Europe VC image) | No SNES RAM completion detector or randomized start is integrated; room/door transitions are routine gameplay. Manual acknowledgement only. |
+- Library filters cover genre, console, publisher, series, release-year range, minimum reference stars, native-build status, and run-pool state. Genre tags include sidescroller, platformer, beat ’em up, metroidvania, action-adventure, RPG, adventure, puzzle, and puzzle-adventure, plus arcade/action/maze/strategy. Filters only change row visibility; **USE** checkboxes decide run inclusion, and the tri-state **SELECT ALL** checkbox toggles every installed game (including filtered-out rows) at once. Run-pool checkbox choices are saved. Sorting is a separate control: reorder the complete library by title, publisher, console, series, release year, stars, run weight, or build status, ascending or descending. Sorting never hides games or changes roulette selection order. The 22 supported NES ROMs match the racing/sports/boxing/arcade/action/maze/platformer/side-scroller/puzzle/strategy/beat ’em up/run-and-gun/adventure tags; three SNES entries add action/platformer/adventure. Release years mean the first console release year; stars are reference difficulty, not roulette odds. SNES builds are an experimental generic SNESRecomp path with manual clears and no roulette controls/checkpoints.
 - ROMs, built executables, and settings are kept in per-user app-data directories.
 
 ## Manual game issue reports

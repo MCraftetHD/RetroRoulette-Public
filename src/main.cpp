@@ -96,6 +96,21 @@ QString nesrecompRoot() {
     }
     return {};
 }
+QString snesrecompRoot() {
+    QStringList candidates;
+#ifdef RR_SNESRECOMP_SOURCE_DIR
+    candidates << QString::fromUtf8(RR_SNESRECOMP_SOURCE_DIR);
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + "/snesrecomp";
+    candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/snesrecomp");
+    for (const auto& candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/runner/runner.cmake") &&
+            QFileInfo::exists(candidate + "/tools/new_project/setup_project.sh"))
+            return QDir::cleanPath(candidate);
+    }
+    return {};
+}
 QString supportRoot() {
     QStringList candidates;
 #ifdef RR_SUPPORT_DIR
@@ -136,6 +151,13 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
 QString buildFlavorFor(const rr::Game& game) {
+    if (game.console == "SNES") {
+#ifdef RR_SNESRECOMP_REF
+        return QStringLiteral("snesrecomp-" RR_SNESRECOMP_REF "-generic-frame-v1");
+#else
+        return QStringLiteral("snesrecomp-80a41241-generic-frame-v1");
+#endif
+    }
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
     if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v3");
@@ -989,7 +1011,9 @@ public:
             }
             if (experimentalAutoAdvance_) {
                 resetSceneAutoAdvance();
-                if (gameSpecificAutoAdvanceActive(stage, game)) {
+                if (game.console == "SNES") {
+                    statusLabel_->setText(statusLabel_->text() + " · no SNES completion signal is verified; clear manually");
+                } else if (gameSpecificAutoAdvanceActive(stage, game)) {
                     statusLabel_->setText(statusLabel_->text() + " · Experimental game-specific RAM clear detection");
                 } else {
                     sceneAutoAdvanceTimer_.start();
@@ -1035,6 +1059,11 @@ public:
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
+                else if (games_.at(stage.gameIndex).console == "SNES") {
+                    statusLabel_->setText("SNES game running · use its own controls and pause menu; acknowledge level clears manually");
+                    if (experimentalAutoAdvance_)
+                        statusLabel_->setText(statusLabel_->text() + " · no verified SNES detector is available");
+                }
                 else
                     statusLabel_->setText("Native game running");
             }
@@ -1800,7 +1829,10 @@ private:
         runnerConnected_ = false;
         paused_ = false;
         pauseButton_->setText("Ⅱ  FULL PAUSE");
-        pauseButton_->setEnabled(true);
+        pauseButton_->setEnabled(game.console != "SNES");
+        pauseButton_->setToolTip(game.console == "SNES"
+            ? "Use the SNES game's own pause control; this standalone host has no Roulette pause bridge."
+            : "Freeze emulation and audio until resumed.");
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -1833,7 +1865,7 @@ private:
         gameSignalTriggered_ = false;
         nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
-        debugConnectionEnabled_ = startupPort_ > 0;
+        debugConnectionEnabled_ = game.console != "SNES" && startupPort_ > 0;
         QString runtimeRom;
         QString runtimeRomError;
         if (!prepareRuntimeRom(game, runtimeRom, runtimeRomError)) {
@@ -1907,6 +1939,8 @@ private:
     }
     void clearStage() {
         if (saveCheckpointRequestId_ > 0) return;
+        const bool snesGame = stage_ < stages_.size() &&
+            games_.at(stages_.at(stage_).gameIndex).console == "SNES";
         sceneAdvanceTriggered_ = true;
         sceneAutoAdvanceTimer_.stop();
         playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -1931,7 +1965,9 @@ private:
             statusLabel_->setText("Saving a resumable level checkpoint…");
             return;
         }
-        statusLabel_->setText("Runner unavailable · advancing without a saved state");
+        statusLabel_->setText(snesGame
+            ? "SNES clear manually acknowledged · no Roulette checkpoint is available"
+            : "Runner unavailable · advancing without a saved state");
         completeClearStage();
     }
     void completeClearStage() {
@@ -2366,7 +2402,7 @@ private:
         auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
         hideMissingHelp->setWordWrap(true);
         hideMissingHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping: D-pad or left stick, A for NES A, X for NES B, Start, and Back for Select. Input remains active while the game is behind the always-on-top run panel.");
+        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. NES: D-pad or left stick, controller A for NES A, X for NES B, Start, Back for Select. SNES: the standalone SNESRecomp host reads the SNES pad mapping. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
         controllerHelp->setWordWrap(true);
         controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         libraryLayout->addWidget(buildAvailabilityHelp);
@@ -2477,7 +2513,7 @@ private:
             rr::Game game;
             game.id = ss(id);
             game.title = catalog->gameTitle;
-            game.console = "NES";
+            game.console = catalog->console;
             game.difficulty = catalog->difficulty;
             game.publisher = catalog->publisher;
             game.series = catalog->series;
@@ -2546,7 +2582,7 @@ private:
         eyebrow->setStyleSheet("color:#c5f36b;font:9px sans-serif;letter-spacing:1.5px;");
         auto* headline = new QLabel("YOUR GAMES. YOUR GAUNTLET.");
         headline->setStyleSheet("font-size:24px;font-weight:800;letter-spacing:-.5px;color:#f4f1e9;");
-        auto* intro = new QLabel("Add supported NES cartridges, explore decompilation or native builds, then choose a shared-heart course or timed survival challenge.");
+        auto* intro = new QLabel("Add supported NES and SNES cartridges, explore ROM-specific recompilation, then choose a shared-heart course or timed survival challenge.");
         intro->setWordWrap(true);
         intro->setMaximumWidth(720);
         intro->setStyleSheet("color:#a0a3aa;font-size:10px;");
@@ -2574,7 +2610,7 @@ private:
         auto* libraryHead = new QHBoxLayout;
         auto* libraryText = new QVBoxLayout;
         auto* libraryTitle = new QLabel("YOUR CARTRIDGES"); libraryTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
-        auto* libraryHint = new QLabel("Add supported NES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
+        auto* libraryHint = new QLabel("Add supported NES or SNES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
         libraryText->addWidget(libraryTitle); libraryText->addWidget(libraryHint);
         libraryHead->addLayout(libraryText); libraryHead->addStretch();
         buildAllNativeButton_ = new QPushButton("BUILD ALL NATIVE");
@@ -2873,7 +2909,7 @@ private:
             series << qs(game.series);
         }
         for (const auto& rom : rr::supportedRoms()) {
-            consoles << QStringLiteral("NES");
+            consoles << qs(rom.console);
             publishers << qs(rom.publisher);
             series << qs(rom.series);
         }
@@ -2916,7 +2952,7 @@ private:
                     return qs(row.game->title);
                 }
                 if (field == "publisher") return qs(row.missing->publisher);
-                if (field == "console") return QStringLiteral("NES");
+                if (field == "console") return qs(row.missing->console);
                 if (field == "series") return qs(row.missing->series);
                 return qs(row.missing->gameTitle);
             };
@@ -2965,7 +3001,7 @@ private:
                 };
                 table_->setItem(row, 0, disabledItem(QStringLiteral("—")));
                 table_->setItem(row, 1, disabledItem(title));
-                table_->setItem(row, 2, disabledItem(QStringLiteral("NES")));
+                table_->setItem(row, 2, disabledItem(qs(catalog.console)));
                 table_->setItem(row, 3, disabledItem(QString(catalog.difficulty, QChar(0x2605))));
                 table_->setItem(row, 4, disabledItem(QStringLiteral("—")));
                 auto* unavailable = new QLabel("IMPORT ROM TO PLAY");
@@ -2990,7 +3026,7 @@ private:
                      game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("date n/a")));
             QStringList tags;
             for (const auto& genre : game.genres) tags << qs(genre);
-            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst NES/Famicom release: %4\nGenres: %5\nROM: %6")
+            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst release: %4\nGenres: %5\nROM: %6")
                 .arg(qs(game.title), qs(game.publisher), qs(game.series),
                      game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("Unknown"),
                      tags.join(", "), qs(game.romPath)));
@@ -3032,7 +3068,9 @@ private:
             native->setMinimumWidth(142);
             native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             native->setEnabled(true);
-            native->setToolTip("Generate C with NESRecomp and compile a native SDL game executable.");
+            native->setToolTip(game.console == "SNES"
+                ? "Scaffold a ROM-specific SNESRecomp project in app data, generate C, and compile its native game host."
+                : "Generate C with NESRecomp and compile a native SDL game executable.");
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
             auto* more = new QToolButton;
             more->setText("⋯");
@@ -3046,7 +3084,9 @@ private:
             connect(reportIssue, &QAction::triggered, this, [this, id = game.id] { reportGameIssue(id); });
             buildMenu->addSeparator();
             auto* decompile = buildMenu->addAction("DECOMPILE ONLY");
-            decompile->setToolTip("Generate the game-specific C source with NESRecomp, without compiling an executable.");
+            decompile->setToolTip(game.console == "SNES"
+                ? "Generate ROM-specific C with SNESRecomp in app data without compiling an executable."
+                : "Generate the game-specific C source with NESRecomp, without compiling an executable.");
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
             more->setMenu(buildMenu);
             buildLayout->addWidget(native);
@@ -3120,7 +3160,7 @@ private:
             const auto* missing = game ? nullptr : findCatalogRom(rowId);
             if (!game && !missing) continue;
             ++represented;
-            const QString rowConsole = game ? qs(game->console) : QStringLiteral("NES");
+            const QString rowConsole = game ? qs(game->console) : qs(missing->console);
             const QString rowPublisher = game ? qs(game->publisher) : qs(missing->publisher);
             const QString rowSeries = game ? qs(game->series) : qs(missing->series);
             const int year = game ? game->releaseYear : missing->releaseYear;
@@ -3168,8 +3208,8 @@ private:
         return it == catalog.end() ? nullptr : &*it;
     }
     void importRoms() {
-        const auto paths = QFileDialog::getOpenFileNames(this, "Import NES ROMs", QDir::homePath(),
-            "NES ROMs (*.nes *.unf *.unif);;All files (*)");
+        const auto paths = QFileDialog::getOpenFileNames(this, "Import supported ROMs", QDir::homePath(),
+            "Supported cartridge images (*.nes *.unf *.unif *.sfc *.smc);;NES ROMs (*.nes *.unf *.unif);;SNES ROMs (*.sfc *.smc);;All files (*)");
         if (paths.isEmpty()) return;
         const QString romDirectory = appDataRoot() + "/roms";
         QDir().mkpath(romDirectory);
@@ -3193,7 +3233,7 @@ private:
             rr::Game game;
             game.id = ss(id);
             game.title = catalog->gameTitle;
-            game.console = "NES";
+            game.console = catalog->console;
             game.difficulty = catalog->difficulty;
             game.publisher = catalog->publisher;
             game.series = catalog->series;
@@ -3392,6 +3432,155 @@ private:
         dialog->show();
     }
 
+    void buildNativeSnes(const std::string& id, bool decompileOnly, bool closeWhenDone) {
+        auto* game = findGame(id);
+        if (!game) return;
+        const QString gameTitle = qs(game->title);
+        const QString appSupport = supportRoot();
+        const QString framework = snesrecompRoot();
+        const QString helper = appSupport + "/scripts/build_snes.py";
+        if (appSupport.isEmpty() || !QFileInfo::exists(helper) || framework.isEmpty()) {
+            QMessageBox::critical(this, "SNES build support missing",
+                "Retro Roulette's pinned SNESRecomp sources or build helper could not be found. Reinstall or rebuild the application.");
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": SNES build support missing.");
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            }
+            return;
+        }
+        QString python = QStandardPaths::findExecutable("python3");
+        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
+        if (python.isEmpty()) {
+            QMessageBox::critical(this, "Python 3 is required",
+                "SNESRecomp needs Python 3 to generate native code from this ROM.");
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": Python 3 was not found.");
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            }
+            return;
+        }
+        const QString buildFlavor = buildFlavorFor(*game);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
+        if (!QDir().mkpath(buildDir)) {
+            const QString message = "The private native-build directory could not be created.";
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": " + message);
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            } else {
+                QMessageBox::critical(this, "Could not prepare SNES build", message);
+            }
+            return;
+        }
+        const QString resultPath = buildDir + "/retro-roulette-build-result.json";
+        QFile::remove(resultPath);
+
+        auto* dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(decompileOnly ? "SNESRecomp · Generate C" : "SNESRecomp · Native build");
+        dialog->resize(720, 480);
+        auto* layout = new QVBoxLayout(dialog);
+        auto* heading = new QLabel((decompileOnly ? "Generating SNES code for " : "Building a native SNES game for ") + gameTitle);
+        heading->setStyleSheet("font-weight:700;font-size:14px;");
+        auto* explanation = new QLabel(
+            "SNESRecomp creates a ROM-specific project under application data and generates code from your exact catalogued image. "
+            "The first build needs Python 3, Git, Bash (Git Bash on Windows), CMake, a C/C++ toolchain, Rust/Cargo, and SDL build dependencies. "
+            "This generic frame-driver build is an experimental starting point; it does not provide roulette level selection, RAM completion detection, or save-state checkpoints.");
+        explanation->setWordWrap(true);
+        explanation->setStyleSheet("color:#a6aab0;font-size:10px;");
+        auto* outputView = new QPlainTextEdit;
+        outputView->setReadOnly(true);
+        outputView->setStyleSheet("background:#111b29;color:#b5dc83;font:10px monospace;border:1px solid #31465d;");
+        auto* close = new QPushButton("CLOSE");
+        close->setEnabled(false);
+        layout->addWidget(heading); layout->addWidget(explanation); layout->addWidget(outputView, 1); layout->addWidget(close, 0, Qt::AlignRight);
+        auto finishDialog = [dialog, close, closeWhenDone] {
+            close->setEnabled(true);
+            if (closeWhenDone) QTimer::singleShot(350, dialog, &QDialog::accept);
+        };
+        auto* process = new QProcess(dialog);
+        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] {
+            outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
+        });
+        connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] {
+            outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
+        });
+        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            const QString message = "Could not start Python 3 for the SNESRecomp build.";
+            outputView->appendPlainText(message);
+            if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
+            finishDialog();
+        });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
+            [this, process, outputView, finishDialog, closeWhenDone, gameTitle, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
+                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardOutput()));
+                outputView->appendPlainText(QString::fromLocal8Bit(process->readAllStandardError()));
+                const bool ok = status == QProcess::NormalExit && code == 0;
+                QFile resultFile(resultPath);
+                QJsonObject result;
+                if (ok && resultFile.open(QIODevice::ReadOnly))
+                    result = QJsonDocument::fromJson(resultFile.readAll()).object();
+                if (!ok || result.isEmpty()) {
+                    const QString message = QString("SNESRecomp failed (exit %1). See the build output for missing tools or generation errors.").arg(code);
+                    outputView->appendPlainText("\n" + message);
+                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
+                    finishDialog();
+                    return;
+                }
+                if (decompileOnly) {
+                    const QString generated = result.value("generated").toString();
+                    outputView->appendPlainText("\nGeneration complete: " + generated);
+                    if (!generated.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(generated));
+                    finishDialog();
+                    return;
+                }
+                const QString executable = result.value("executable").toString();
+                auto* builtGame = findGame(gameId);
+                if (executable.isEmpty() || !QFileInfo::exists(executable) || !builtGame) {
+                    const QString message = "Build finished but the SNES game executable could not be found.";
+                    outputView->appendPlainText("\n" + message);
+                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
+                    finishDialog();
+                    return;
+                }
+                builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                saveLibrary(); refreshTable();
+                outputView->appendPlainText("\nNative SNES build complete. Gameplay still needs title-specific qualification; clear levels manually.");
+                finishDialog();
+            });
+        connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+        if (closeWhenDone) {
+            auto completionSent = std::make_shared<bool>(false);
+            connect(dialog, &QDialog::finished, this, [this, completionSent](int) {
+                if (*completionSent) return;
+                *completionSent = true;
+                completeBuildAllJob();
+            });
+        }
+        connect(dialog, &QDialog::rejected, process, [process] {
+            if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
+        });
+        QStringList arguments{
+            helper,
+            "--rom", qs(game->romPath),
+            "--projects-root", buildDir,
+            "--framework-root", framework,
+            "--framework-cache", buildDir + "/framework",
+#ifdef RR_SNESRECOMP_REF
+            "--framework-ref", QStringLiteral(RR_SNESRECOMP_REF),
+#else
+            "--framework-ref", "80a41241e39bfffd384506fbe7ca65b386e03050",
+#endif
+            "--display-name", gameTitle,
+            "--result", resultPath,
+        };
+        if (decompileOnly) arguments << "--generate-only";
+        process->start(python, arguments);
+        if (closeWhenDone) dialog->show();
+        else dialog->exec();
+    }
+
     void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
         auto* game = findGame(id);
         if (!game) return;
@@ -3406,6 +3595,10 @@ private:
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
         if (!verifiedRom || romHashes->sha256.left(16).toStdString() != game->id) {
             reportBuildError("ROM hash check failed", "This file no longer matches the catalogued ROM revision. Remove it and import an exact supported ROM dump.");
+            return;
+        }
+        if (game->console == "SNES") {
+            buildNativeSnes(id, decompileOnly, closeWhenDone);
             return;
         }
         const QString project = nesrecompRoot() + "/runner/cyc/project";

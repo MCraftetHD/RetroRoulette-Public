@@ -362,17 +362,27 @@ int main() {
         check(rr::findSupportedRom(fingerprint.first, fingerprint.second) != nullptr);
     check(rr::findSupportedRom(131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698")->gameTitle == "Ghosts’n Goblins (USA)");
     check(rr::findSupportedRom(131088, "166a5b1344b17f98b6b18794094f745f8a7435b8")->gameTitle == "Metroid (USA)");
+    const auto* dkcSnes = rr::findSupportedRom(4194304, "cd606e77ab2034438e06891cd2d067dad69b4d1a");
+    check(dkcSnes && dkcSnes->gameTitle == "Donkey Kong Country" && dkcSnes->console == "SNES");
+    const auto* smwSnes = rr::findSupportedRom(524288, "6b47bb75d16514b6a476aa0c73a683a2a4c18765");
+    check(smwSnes && smwSnes->gameTitle == "Super Mario World" && smwSnes->console == "SNES");
+    const auto* superMetroidSnes = rr::findSupportedRom(3145728, "754bfab196c40799a74a79d2bf51dbb850163334");
+    check(superMetroidSnes && superMetroidSnes->gameTitle == "Super Metroid" && superMetroidSnes->console == "SNES");
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
+    std::size_t snesCatalogEntries = 0;
     for (const auto& rom : rr::supportedRoms()) {
+        check(rom.console == "NES" || rom.console == "SNES");
+        if (rom.console == "SNES") ++snesCatalogEntries;
         check(rom.sha1.size() == 40 && rom.fileSize > 16 && rom.difficulty >= 1 && rom.difficulty <= 5);
         check(!rom.publisher.empty() && !rom.series.empty() && rom.releaseYear >= 1980 && !rom.genres.empty());
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 22);
-    check(catalogTitles.size() == 22);
+    check(rr::supportedRoms().size() == 25);
+    check(catalogTitles.size() == 25);
+    check(snesCatalogEntries == 3);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
