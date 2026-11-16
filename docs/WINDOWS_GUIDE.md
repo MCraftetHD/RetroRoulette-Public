@@ -9,11 +9,17 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 | You have the Linux-built MinGW ZIP | Extract the whole ZIP folder and run its top-level `retro-roulette.exe`. Qt does not need to be installed separately. |
 | Someone has already given you an MSVC `dist/bin` folder | Windows 10/11 x64; unzip it and run `retro-roulette.exe`. Qt does not need to be installed separately. |
 | You need to compile the launcher yourself | Visual Studio 2022 C++ tools, Qt 6 MSVC x64, Git, CMake, and Python 3.11+. Follow the setup below. |
-| You want to build a game's native runner | Install CMake 3.21+ and Visual Studio 2022 C++ tools; SNES builds additionally require Python 3.11+, Git for Windows/Git Bash, and Rust/Cargo. Run Retro Roulette from Developer PowerShell so the compiler is available. A native runner is compiled locally from a legally obtained ROM. |
+| You want to build a game's native runner | Import your ROM, click **BUILD NATIVE**, and follow the new PowerShell window. It installs required tools and starts the build; SNES builds also install Git for Windows/Git Bash and Rust. |
 
-The portable launcher runs without a Qt installation, but **Build Native** is a separate, optional developer build that compiles a game runner from a ROM stored on the user's PC. The launcher checks for required tools and provides official download links when they're missing; install them once, restart Retro Roulette, then click **BUILD NATIVE** again. These large, separately licensed toolchains are not bundled in the portable ZIP. There is currently no conventional Windows installer in this repository. The `dist/bin` path below is how an MSVC developer creates a portable launcher folder; it contains neither ROMs nor prebuilt game runners.
+The portable launcher runs without a Qt installation. **BUILD NATIVE** opens its own PowerShell window, installs missing build tools with Windows Package Manager, then relaunches Retro Roulette in the Visual Studio compiler environment and starts the requested build. **BUILD ALL NATIVE** does the same for every installed game. The first setup can take a while and Windows may ask you to approve the Visual Studio installer; later builds reuse the installed tools. These large toolchains are not bundled in the portable ZIP. There is currently no conventional Windows installer in this repository.
 
-## 1. One-time Windows prerequisites
+## One-click native builds
+
+On a packaged Windows launcher, import your ROMs and click **BUILD NATIVE** (or **BUILD ALL NATIVE**). A separate PowerShell window checks and installs CMake, Python, and Visual Studio C++ Build Tools; for SNES libraries it also installs Git for Windows/Git Bash and Rust. It then starts the launcher with the Visual Studio developer environment already configured and runs the selected build queue. You do not need to start Retro Roulette from PowerShell yourself.
+
+The first install downloads the Visual Studio C++ workload and can take several minutes, using multiple gigabytes of disk space. Windows may show a UAC approval prompt for that installer. Keep the PowerShell and build-progress windows open until they report completion. The script uses `winget`; if it is missing, install/update **App Installer** from [aka.ms/getwinget](https://aka.ms/getwinget), then retry. Existing suitable tools are reused and not reinstalled.
+
+## 1. One-time Windows prerequisites for building the launcher from source
 
 Use **64-bit Windows 10 or 11** and install:
 
@@ -110,7 +116,7 @@ A `.rrseed` file lets another player use the same seed, eligible game pool/order
 
 - **`cl.exe` not found:** close the terminal and reopen **Developer PowerShell for VS 2022**; a regular PowerShell does not set the compiler environment.
 - **Qt6 not found:** verify that `$qtRoot` names the `msvc2022_64` kit and pass `-DQt6_DIR="$qtRoot/lib/cmake/Qt6"` during configure.
-- **CMake, Python, or compiler not found during Build Native:** start Retro Roulette from a terminal/environment where those tools are on `PATH`, install the missing tool, then retry **BUILD NATIVE**.
+- **Native-build setup stopped because a tool is missing:** install/update Windows **App Installer** so `winget` is available, approve the Visual Studio UAC prompt, then click **BUILD NATIVE** again. The PowerShell window lists official download links if an automatic install fails.
 - **SDL2/headless warning:** the game runner needs the Windows SDL2 files provided by the initialized NESRecomp submodule. Re-run `git submodule update --init --recursive` from the repository root.
 - **ROM rejected:** only the exact size and SHA-1 revisions in the [supported ROM fingerprint reference](ROM_CATALOG.md) are accepted. The app cannot accept a renamed, modified, or alternate-region dump.
 - **Blind seed says a game is missing:** import its exact ROM. If the ROM is present but a build is missing or stale, choose **BUILD NATIVE** for that game and open the seed again.
