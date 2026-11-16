@@ -17,6 +17,9 @@ if [[ ! -x "$mingw_cxx" ]] && ! command -v "$mingw_cxx" >/dev/null 2>&1; then
     echo "Missing MinGW compiler '$mingw_cxx'; install mingw-w64 or set MINGW_CXX." >&2
     exit 1
 fi
+mingw_cxx="$(command -v "$mingw_cxx")"
+mingw_target="$("$mingw_cxx" -dumpmachine)"
+mingw_runtime_dir="${MINGW_RUNTIME_DIR:-/usr/$mingw_target/bin}"
 if [[ ! -f "$build_dir/retro-roulette.exe" ]]; then
     echo "No Windows executable found at $build_dir/retro-roulette.exe; run the cross-build first." >&2
     exit 1
@@ -58,7 +61,14 @@ EOF
 for runtime_dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
     runtime_path="$("$mingw_cxx" -print-file-name="$runtime_dll")"
     if [[ "$runtime_path" == "$runtime_dll" || ! -f "$runtime_path" ]]; then
-        echo "Could not locate MinGW runtime $runtime_dll using $mingw_cxx." >&2
+        runtime_path="$mingw_runtime_dir/$runtime_dll"
+    fi
+    if [[ ! -f "$runtime_path" && -f "$vcpkg_prefix/bin/$runtime_dll" ]]; then
+        runtime_path="$vcpkg_prefix/bin/$runtime_dll"
+    fi
+    if [[ ! -f "$runtime_path" ]]; then
+        echo "Could not locate MinGW runtime $runtime_dll; checked compiler lookup, $mingw_runtime_dir, and $vcpkg_prefix/bin." >&2
+        echo "Set MINGW_RUNTIME_DIR to the directory containing the MinGW runtime DLLs." >&2
         exit 1
     fi
     cp -f "$runtime_path" "$package/bin/"
