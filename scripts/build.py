@@ -116,9 +116,17 @@ def install_linux_deps(target: str) -> None:
 
 
 def check_submodules() -> None:
-    project = ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt"
-    if not project.is_file():
-        fail("NESRecomp submodule is missing. Run: git submodule update --init --recursive")
+    required = {
+        "NESRecomp": ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt",
+        "NESRecomp recomp-net": ROOT / "third_party" / "nesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
+        "NESRecomp rbengine": ROOT / "third_party" / "nesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
+        "SNESRecomp": ROOT / "third_party" / "snesrecomp" / "runner" / "runner.cmake",
+        "SNESRecomp recomp-net": ROOT / "third_party" / "snesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
+        "SNESRecomp rbengine": ROOT / "third_party" / "snesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
+    }
+    missing = [name for name, marker in required.items() if not marker.is_file()]
+    if missing:
+        fail(f"Required recompilation submodule(s) missing: {', '.join(missing)}. Run: git submodule update --init --recursive")
 
 
 def build_native(build_dir: Path, qt_root: str | None) -> None:

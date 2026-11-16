@@ -12,7 +12,7 @@ cd retro-roulette
 python3 scripts/build.py --target native
 ```
 
-For an existing checkout, run `git submodule update --init --recursive` first for all bundled game-build support. The launcher requires NESRecomp; SNESRecomp is optional at configure time, so a missing SNES submodule produces a warning and disables SNES native builds without blocking the launcher. To enable it later, run `git submodule update --init --recursive third_party/snesrecomp` and reconfigure. The launcher and core tests are built; tests run automatically. On Windows, use **Developer PowerShell for Visual Studio 2022** with the MSVC x64 workload and a matching Qt 6 MSVC kit on `CMAKE_PREFIX_PATH` (or pass `--qt-root`). See [Windows source-build steps](WINDOWS_GUIDE.md) for the Qt installer setup.
+For an existing checkout, run `git submodule update --init --recursive` first. Both NESRecomp and SNESRecomp are required for launcher builds and packaging, so a missing submodule stops configuration instead of silently omitting a console's native-build support. The launcher and core tests are built; tests run automatically. On Windows, use **Developer PowerShell for Visual Studio 2022** with the MSVC x64 workload and a matching Qt 6 MSVC kit on `CMAKE_PREFIX_PATH` (or pass `--qt-root`). See [Windows source-build steps](WINDOWS_GUIDE.md) for the Qt installer setup.
 
 ### Linux prerequisites by distribution
 

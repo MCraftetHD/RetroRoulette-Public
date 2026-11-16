@@ -13,16 +13,18 @@ set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
 # Keep in sync with the checked-in SNESRecomp submodule gitlink. The runtime
 # writes Rust analyzer/build artifacts into an app-data copy keyed by this pin.
 set(RR_SNESRECOMP_REF "80a41241e39bfffd384506fbe7ca65b386e03050")
-if(EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
-  set(RR_HAVE_SNESRECOMP ON)
-else()
-  # SNESRecomp is optional at launcher build time; users can still use the
-  # existing NES catalog and initialize this submodule later for SNES builds.
-  set(RR_HAVE_SNESRECOMP OFF)
-  message(WARNING "SNESRecomp source is missing; SNES build support will be unavailable. Run 'git submodule update --init --recursive third_party/snesrecomp' and reconfigure to enable it.")
+if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
+  message(FATAL_ERROR "SNESRecomp source is required. Clone with --recurse-submodules or run: git submodule update --init --recursive")
 endif()
-if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt")
-  message(FATAL_ERROR "NESRecomp source is missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
+set(RR_HAVE_SNESRECOMP ON)
+if(NOT EXISTS "${NESRECOMP_SOURCE_DIR}/runner/cyc/project/CMakeLists.txt" OR
+   NOT EXISTS "${NESRECOMP_SOURCE_DIR}/lib/recomp-net/CMakeLists.txt" OR
+   NOT EXISTS "${NESRECOMP_SOURCE_DIR}/lib/retcomm-rbengine/CMakeLists.txt")
+  message(FATAL_ERROR "NESRecomp sources or recursive dependencies are missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
+endif()
+if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/lib/recomp-net/CMakeLists.txt" OR
+   NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/lib/retcomm-rbengine/CMakeLists.txt")
+  message(FATAL_ERROR "SNESRecomp recursive dependencies are missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
 endif()
 
 add_executable(retro-roulette
@@ -54,12 +56,10 @@ target_compile_definitions(retro-roulette PRIVATE
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"
   RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
-if(RR_HAVE_SNESRECOMP)
-  target_compile_definitions(retro-roulette PRIVATE
-    RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
-    RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
-  )
-endif()
+target_compile_definitions(retro-roulette PRIVATE
+  RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
+  RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
+)
 
 if(MSVC)
   target_compile_options(retro-roulette PRIVATE /W4 /permissive- /utf-8)
