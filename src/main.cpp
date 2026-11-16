@@ -37,6 +37,9 @@
 #include <QList>
 #include <QMainWindow>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QStyleOptionButton>
 #include <QMessageBox>
 #include <QMutex>
 #include <QMutexLocker>
@@ -45,6 +48,7 @@
 #include <QProcess>
 #include <QProgressBar>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QScrollArea>
@@ -88,14 +92,19 @@
 namespace {
 QMutex diagnosticLogMutex;
 QFile diagnosticLogFile;
+bool diagnosticFileLogging = false;
 bool verboseLogging = false;
 
 void writeDiagnosticOutput(const QByteArray& bytes, const char* channel, bool errorStream = false) {
-    if (!verboseLogging || bytes.isEmpty()) return;
+    if ((!diagnosticFileLogging && !verboseLogging) || bytes.isEmpty()) return;
     QMutexLocker locker(&diagnosticLogMutex);
-    FILE* console = errorStream ? stderr : stdout;
-    std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), console);
-    std::fflush(console);
+    if (verboseLogging) {
+        FILE* console = errorStream ? stderr : stdout;
+        if (console) {
+            std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), console);
+            std::fflush(console);
+        }
+    }
     if (diagnosticLogFile.isOpen()) {
         QByteArray prefix("[");
         prefix += QDateTime::currentDateTime().toString(Qt::ISODateWithMs).toUtf8();
@@ -119,10 +128,14 @@ void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& contex
     const bool errorStream = type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg;
     writeDiagnosticOutput(bytes, "Qt", errorStream);
 }
-void initializeDiagnosticLogging(bool enabled) {
-    verboseLogging = enabled;
-    if (!verboseLogging) return;
-    const QString path = QCoreApplication::applicationDirPath() + "/retro-roulette.log";
+void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
+    diagnosticFileLogging = enabled;
+    verboseLogging = mirrorToConsole;
+    if (!diagnosticFileLogging) return;
+    QString logDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    if (logDirectory.isEmpty()) logDirectory = QCoreApplication::applicationDirPath();
+    QDir().mkpath(logDirectory);
+    const QString path = logDirectory + "/retro-roulette.log";
     diagnosticLogFile.setFileName(path);
     if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
         std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
@@ -130,7 +143,8 @@ void initializeDiagnosticLogging(bool enabled) {
         std::fflush(stderr);
     }
     qInstallMessageHandler(diagnosticQtMessageHandler);
-    writeDiagnosticMessage(QStringLiteral("Verbose logging enabled; log file: %1").arg(path));
+    writeDiagnosticMessage(QStringLiteral("%1; log file: %2")
+        .arg(verboseLogging ? QStringLiteral("Verbose logging enabled") : QStringLiteral("Diagnostic logging enabled"), path));
 }
 QString appDataRoot() {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -737,6 +751,57 @@ int availableLocalPort() {
     reservation.close();
     return port;
 }
+QString defaultControllerMappingValue(const QString& console, const QString& action) {
+    if (console == QStringLiteral("NES")) {
+        const QHash<QString, QString> defaults{{"a", "a,b"}, {"b", "x,y"}, {"select", "back"},
+            {"start", "start"}, {"up", "dpup"}, {"down", "dpdown"}, {"left", "dpleft"}, {"right", "dpright"}};
+        return defaults.value(action);
+    }
+    const QHash<QString, QString> defaults{{"up", "DpadUp"}, {"down", "DpadDown"}, {"left", "DpadLeft"},
+        {"right", "DpadRight"}, {"select", "Back"}, {"start", "Start"}, {"a", "B"}, {"b", "A"},
+        {"x", "Y"}, {"y", "X"}, {"l", "Lb"}, {"r", "Rb"}};
+    return defaults.value(action);
+}
+QString controllerMappingValue(const QString& console, const QString& action) {
+    const QString key = QStringLiteral("controller/") + console.toLower() + QStringLiteral("/") + action;
+    return QSettings().value(key, defaultControllerMappingValue(console, action)).toString();
+}
+
+bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirectory, QString& error) {
+    if (game.console == "NES") {
+        const QString path = executableDirectory + "/keybinds.ini";
+        QSaveFile output(path);
+        if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            error = "Could not open the NES controller mapping file for writing.";
+            return false;
+        }
+        QByteArray contents = "# Retro Roulette NES gamepad bindings\n[gamepad1]\n";
+        for (const QString& action : {"a", "b", "select", "start", "up", "down", "left", "right"})
+            contents += (action + " = " + controllerMappingValue(QStringLiteral("NES"), action) + "\n").toUtf8();
+        contents += "deadzone = 16000\nanalog = true\n";
+        if (output.write(contents) != contents.size() || !output.commit()) {
+            error = "Could not save the NES controller mappings.";
+            return false;
+        }
+        return true;
+    }
+    if (game.console == "SNES") {
+        QSettings config(executableDirectory + "/config.ini", QSettings::IniFormat);
+        QStringList controls;
+        for (const QString& action : {"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"})
+            controls << controllerMappingValue(QStringLiteral("SNES"), action);
+        config.beginGroup(QStringLiteral("GamepadMap"));
+        config.setValue(QStringLiteral("Controls"), controls.join(','));
+        config.endGroup();
+        config.sync();
+        if (config.status() != QSettings::NoError) {
+            error = "Could not save the SNES controller mappings.";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirectory,
                          bool rewindEnabled, int rewindSeconds, QString& configPath, QString& error) {
     const QString directory = appDataRoot() + "/runner-config/" + qs(game.id);
@@ -2167,6 +2232,11 @@ private:
             statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
             return;
         }
+        QString mappingError;
+        if (!prepareGamepadMappings(game, binary.absolutePath(), mappingError)) {
+            statusLabel_->setText(mappingError);
+            return;
+        }
         tetrisCountdownTimer_.stop();
         tetrisGameOverTimer_.stop();
         tetrisChallengeMonitoring_ = false;
@@ -2659,6 +2729,48 @@ private:
     QLabel* statusLabel_ = nullptr;
 };
 
+class UseSelectionHeader final : public QHeaderView {
+public:
+    explicit UseSelectionHeader(QWidget* parent = nullptr) : QHeaderView(Qt::Horizontal, parent) {
+        setSectionsClickable(true);
+        setHighlightSections(false);
+        setAccessibleName(QStringLiteral("Select all visible installed games"));
+        setToolTip(QStringLiteral("Select or deselect all visible installed games."));
+    }
+    void setSelectionState(Qt::CheckState state) {
+        if (selectionState_ == state) return;
+        selectionState_ = state;
+        viewport()->update();
+    }
+    Qt::CheckState selectionState() const { return selectionState_; }
+
+    std::function<void()> toggleVisibleSelection;
+
+protected:
+    void paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const override {
+        QHeaderView::paintSection(painter, rect, logicalIndex);
+        if (logicalIndex != 0 || !rect.isValid()) return;
+        QStyleOptionButton option;
+        option.rect = QRect(rect.center().x() - 9, rect.center().y() - 9, 18, 18);
+        option.state = QStyle::State_Enabled;
+        if (selectionState_ == Qt::Checked) option.state |= QStyle::State_On;
+        else if (selectionState_ == Qt::PartiallyChecked) option.state |= QStyle::State_NoChange;
+        else option.state |= QStyle::State_Off;
+        style()->drawControl(QStyle::CE_CheckBox, &option, painter, this);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && logicalIndexAt(event->pos()) == 0) {
+            if (toggleVisibleSelection) toggleVisibleSelection();
+            event->accept();
+            return;
+        }
+        QHeaderView::mouseReleaseEvent(event);
+    }
+
+private:
+    Qt::CheckState selectionState_ = Qt::Checked;
+};
+
 class MainWindow final : public QMainWindow {
 public:
     MainWindow() {
@@ -2700,6 +2812,65 @@ private:
         if (isMaximized()) showNormal();
         resize(windowSizePreset_ == 1 ? QSize(1600, 900) : QSize(1280, 720));
     }
+    void editControllerMapping(const QString& console) {
+        const bool nes = console == QStringLiteral("NES");
+        const QString title = nes ? QStringLiteral("NES Gamepad Buttons") : QStringLiteral("SNES Gamepad Buttons");
+        QDialog dialog(this);
+        dialog.setWindowTitle(title);
+        dialog.setMinimumWidth(430);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts.");
+        description->setWordWrap(true);
+        layout->addWidget(description);
+        auto* form = new QFormLayout;
+        layout->addLayout(form);
+        const QStringList actions = nes
+            ? QStringList{"a", "b", "select", "start", "up", "down", "left", "right"}
+            : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"};
+        const QHash<QString, QString> labels{{"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"},
+            {"select", "Select"}, {"start", "Start"}, {"up", "Up"}, {"down", "Down"},
+            {"left", "Left"}, {"right", "Right"}, {"l", "L shoulder"}, {"r", "R shoulder"}};
+        QStringList displayOptions{"A (bottom)", "B (right)", "X (left)", "Y (top)", "Back / Select", "Start",
+                                  "Left shoulder", "Right shoulder", "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
+        QStringList values{"a", "b", "x", "y", "back", "start", "leftshoulder", "rightshoulder",
+                           "dpup", "dpdown", "dpleft", "dpright"};
+        if (!nes) values = {"A", "B", "X", "Y", "Back", "Start", "Lb", "Rb",
+                            "DpadUp", "DpadDown", "DpadLeft", "DpadRight"};
+        QHash<QString, QComboBox*> selectors;
+        for (const QString& action : actions) {
+            auto* selector = new QComboBox;
+            for (int i = 0; i < values.size(); ++i) selector->addItem(displayOptions.at(i), values.at(i));
+            if (nes && action == QStringLiteral("a")) selector->addItem("A + B (default)", "a,b");
+            if (nes && action == QStringLiteral("b")) selector->addItem("X + Y (default)", "x,y");
+            const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
+            const QString current = QSettings().value(key, controllerMappingValue(console, action)).toString();
+            const int index = selector->findData(current);
+            selector->setCurrentIndex(index >= 0 ? index : 0);
+            selectors.insert(action, selector);
+            form->addRow((nes ? QStringLiteral("NES ") : QStringLiteral("SNES ")) + labels.value(action), selector);
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        auto* reset = buttons->addButton("Restore defaults", QDialogButtonBox::ResetRole);
+        connect(reset, &QPushButton::clicked, &dialog, [selectors, actions, nes] {
+            const QString consoleName = nes ? QStringLiteral("NES") : QStringLiteral("SNES");
+            for (const QString& action : actions) {
+                const int index = selectors.value(action)->findData(defaultControllerMappingValue(consoleName, action));
+                if (index >= 0) selectors.value(action)->setCurrentIndex(index);
+            }
+        });
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted) return;
+        QSettings settings;
+        for (const QString& action : actions) {
+            const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
+            settings.setValue(key, selectors.value(action)->currentData().toString());
+        }
+        settings.sync();
+        statusBar()->showMessage(title + " saved. It will apply when the next game starts.", 5000);
+    }
+
     void openGeneralSettings() {
         QDialog dialog(this);
         dialog.setWindowTitle("Retro Roulette · General Settings");
@@ -2934,7 +3105,7 @@ private:
         auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
         hideMissingHelp->setWordWrap(true);
         hideMissingHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. NES: D-pad or left stick, controller A for NES A, X for NES B, Start, Back for Select. SNES: the standalone SNESRecomp host reads the SNES pad mapping. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
+        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. Set up separate NES and SNES layouts with the remapping buttons below; changes apply when the next game starts. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
         controllerHelp->setWordWrap(true);
         controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         libraryLayout->addWidget(buildAvailabilityHelp);
@@ -2966,6 +3137,21 @@ private:
         libraryLayout->addSpacing(12);
         libraryLayout->addWidget(new QLabel("Controller controls"));
         libraryLayout->addWidget(controllerHelp);
+        auto* nesRemap = new QPushButton("NES BUTTON REMAPPING…");
+        auto* snesRemap = new QPushButton("SNES BUTTON REMAPPING…");
+        nesRemap->setObjectName("secondary");
+        snesRemap->setObjectName("secondary");
+        libraryLayout->addWidget(nesRemap);
+        libraryLayout->addWidget(snesRemap);
+        connect(nesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("NES")); });
+        connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
+        auto* openLogs = new QPushButton("OPEN LOG FOLDER");
+        openLogs->setObjectName("secondary");
+        openLogs->setToolTip("Open Retro Roulette's per-user application data folder, where the Windows log is saved.");
+        libraryLayout->addWidget(openLogs);
+        connect(openLogs, &QPushButton::clicked, this, [this] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
+        });
         libraryLayout->addStretch();
         auto* libraryScroll = new QScrollArea;
         libraryScroll->setWidgetResizable(true);
@@ -3179,16 +3365,11 @@ private:
         filterTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;font-weight:700;letter-spacing:.5px;");
         filterResultsLabel_ = new QLabel("Showing all games");
         filterResultsLabel_->setStyleSheet("color:#c3ccd8;font-size:10px;");
-        selectAllGamesCheck_ = new QCheckBox("SELECT ALL");
-        selectAllGamesCheck_->setTristate(true);
-        selectAllGamesCheck_->setToolTip("Select or deselect every installed game in the roulette run pool.");
-        selectAllGamesCheck_->setStyleSheet("color:#e5e3dc;font-size:10px;font-weight:700;");
         auto* clearFilters = new QPushButton("RESET FILTERS");
         clearFilters->setObjectName("secondary");
         clearFilters->setMinimumHeight(34);
         filterHeading->addWidget(filterTitle);
         filterHeading->addStretch();
-        filterHeading->addWidget(selectAllGamesCheck_);
         filterHeading->addWidget(filterResultsLabel_);
         filterHeading->addWidget(clearFilters);
         connect(clearFilters, &QPushButton::clicked, this, [this] {
@@ -3285,16 +3466,21 @@ private:
         left->addWidget(sortPanel);
 
         table_ = new QTableWidget(0, 8);
-        table_->setHorizontalHeaderLabels({"USE", "GAME / PUBLISHER · SERIES · YEAR", "CONSOLE", "STARS · REF", "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", ""});
+        auto* useHeader = new UseSelectionHeader(table_);
+        table_->setHorizontalHeader(useHeader);
+        table_->setHorizontalHeaderLabels({"", "GAME DETAILS", "CONSOLE", "STARS · REF", "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", ""});
         table_->setColumnHidden(6, !softcoreEnabled_);
+        selectionHeader_ = useHeader;
         table_->setSortingEnabled(false);
         table_->verticalHeader()->setVisible(false);
         table_->setSelectionMode(QAbstractItemView::NoSelection);
         table_->setShowGrid(false);
         table_->setAlternatingRowColors(false);
         table_->setWordWrap(false);
-        table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
+        table_->setColumnWidth(0, 44);
         table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        table_->setColumnWidth(1, 290);
         table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
         table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::ResizeToContents);
@@ -3389,16 +3575,17 @@ private:
             yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
         for (auto* control : filterControls)
             connect(control, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
-        connect(selectAllGamesCheck_, &QCheckBox::clicked, this, [this] {
-            setAllGamesSelected(selectAllGamesCheck_->checkState() != Qt::Unchecked);
-        });
+        selectionHeader_->toggleVisibleSelection = [this] {
+            setAllGamesSelected(selectionHeader_->selectionState() != Qt::Checked);
+        };
         connect(sortByCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
         connect(sortOrderCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshTable(); });
         connect(table_, &QTableWidget::itemChanged, this, [this](QTableWidgetItem* item) {
             if (!item || item->column() != 0) return;
-            useSelection_[ss(item->data(Qt::UserRole).toString())] = item->checkState() == Qt::Checked;
+            const std::string id = ss(item->data(Qt::UserRole).toString());
+            if (!findGame(id)) return;
+            useSelection_[id] = item->checkState() == Qt::Checked;
             saveLibrary();
-            updateSelectAllGamesCheck();
             applyFilters();
         });
         refreshFilterOptions();
@@ -3556,7 +3743,7 @@ private:
                 table_->setCellWidget(row, 5, unavailable);
                 table_->setItem(row, 6, disabledItem(QStringLiteral("—")));
                 table_->setItem(row, 7, disabledItem(QStringLiteral("—")));
-                table_->setRowHeight(row, 48);
+                table_->setRowHeight(row, 56);
                 continue;
             }
             const auto& game = *entry.game;
@@ -3567,19 +3754,28 @@ private:
             use->setTextAlignment(Qt::AlignCenter);
             use->setData(Qt::UserRole, qs(game.id));
             table_->setItem(row, 0, use);
-            auto* name = new QTableWidgetItem(QString("%1  ·  %2 / %3 / %4")
-                .arg(qs(game.title), qs(game.publisher), qs(game.series),
-                     game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("date n/a")));
+            auto* name = new QTableWidgetItem(qs(game.title));
             QStringList tags;
             for (const auto& genre : game.genres) tags << qs(genre);
-            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst release: %4\nGenres: %5\nROM: %6")
-                .arg(qs(game.title), qs(game.publisher), qs(game.series),
-                     game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("Unknown"),
-                     tags.join(", "), qs(game.romPath)));
+            const QString year = game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("Unknown year");
+            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst release: %4\nGenres: %5")
+                .arg(qs(game.title), qs(game.publisher), qs(game.series), year, tags.join(", ")));
             name->setData(Qt::UserRole, qs(game.id));
             name->setForeground(QColor("#f1efe9"));
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
             table_->setItem(row, 1, name);
+            auto* nameDisplay = new QWidget;
+            auto* nameLayout = new QVBoxLayout(nameDisplay);
+            nameLayout->setContentsMargins(3, 1, 3, 1);
+            nameLayout->setSpacing(1);
+            auto* titleLabel = new QLabel(qs(game.title));
+            titleLabel->setStyleSheet("color:#f1efe9;font-size:12px;font-weight:700;");
+            auto* detailLabel = new QLabel(QString("%1  ·  %2  ·  %3").arg(qs(game.publisher), qs(game.series), year));
+            detailLabel->setStyleSheet("color:#aab5c2;font-size:10px;");
+            detailLabel->setToolTip(name->toolTip());
+            nameLayout->addWidget(titleLabel);
+            nameLayout->addWidget(detailLabel);
+            table_->setCellWidget(row, 1, nameDisplay);
             const QString rating(game.difficulty, QChar(0x2605));
             auto* difficulty = new QLabel(rating);
             difficulty->setAlignment(Qt::AlignCenter);
@@ -3653,7 +3849,7 @@ private:
             remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#e5c15b;font-size:21px;font-weight:700;padding:0;} QPushButton:hover{color:#ff7886;}");
             connect(remove, &QPushButton::clicked, this, [this, id = game.id] { removeGame(id); });
             table_->setCellWidget(row, 7, remove);
-            table_->setRowHeight(row, 48);
+            table_->setRowHeight(row, 56);
         }
         table_->blockSignals(false);
         emptyState();
@@ -3661,20 +3857,41 @@ private:
         updateSelectAllGamesCheck();
     }
     void updateSelectAllGamesCheck() {
-        if (!selectAllGamesCheck_) return;
-        const auto selectedCount = std::count_if(games_.begin(), games_.end(), [this](const rr::Game& game) {
-            const auto found = useSelection_.find(game.id);
-            return found == useSelection_.end() || found->second;
-        });
-        const QSignalBlocker blocker(selectAllGamesCheck_);
-        selectAllGamesCheck_->setEnabled(!games_.empty());
-        selectAllGamesCheck_->setCheckState(selectedCount == 0 ? Qt::Unchecked
-            : selectedCount == static_cast<int>(games_.size()) ? Qt::Checked : Qt::PartiallyChecked);
+        if (!table_ || !selectionHeader_) return;
+        int visibleInstalled = 0;
+        int selectedVisible = 0;
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            if (table_->isRowHidden(row)) continue;
+            const auto* item = table_->item(row, 0);
+            if (!item) continue;
+            const std::string id = ss(item->data(Qt::UserRole).toString());
+            if (!findGame(id)) continue;
+            ++visibleInstalled;
+            const auto found = useSelection_.find(id);
+            if (found == useSelection_.end() || found->second) ++selectedVisible;
+        }
+        const Qt::CheckState state = visibleInstalled == 0 || selectedVisible == 0 ? Qt::Unchecked
+            : selectedVisible == visibleInstalled ? Qt::Checked : Qt::PartiallyChecked;
+        selectionHeader_->setSelectionState(state);
+        selectionHeader_->setToolTip(visibleInstalled == 0
+            ? QStringLiteral("No installed games match the current filters.")
+            : QStringLiteral("Select or deselect all %1 visible installed games.").arg(visibleInstalled));
     }
     void setAllGamesSelected(bool selected) {
-        for (const auto& game : games_) useSelection_[game.id] = selected;
+        table_->blockSignals(true);
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            if (table_->isRowHidden(row)) continue;
+            auto* item = table_->item(row, 0);
+            if (!item) continue;
+            const std::string id = ss(item->data(Qt::UserRole).toString());
+            if (!findGame(id)) continue;
+            useSelection_[id] = selected;
+            item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
+        }
+        table_->blockSignals(false);
         saveLibrary();
-        refreshTable();
+        updateSelectAllGamesCheck();
+        applyFilters();
     }
     void updateFilterButton() {
         if (!filterButton_) return;
@@ -3729,6 +3946,7 @@ private:
             if (match) ++visible;
         }
         filterResultsLabel_->setText(QString("%1 of %2 visible").arg(visible).arg(represented));
+        updateSelectAllGamesCheck();
     }
     void emptyState() {
         if (!games_.empty() || !hideMissingGames_) return;
@@ -3978,6 +4196,134 @@ private:
         dialog->show();
     }
 
+    bool hasCMake321() const {
+        const QString cmake = QStandardPaths::findExecutable("cmake");
+        if (cmake.isEmpty()) return false;
+        QProcess process;
+        process.start(cmake, {"--version"});
+        if (!process.waitForStarted(2000) || !process.waitForFinished(5000)) {
+            process.kill();
+            process.waitForFinished();
+            return false;
+        }
+        const QString output = QString::fromLocal8Bit(process.readAllStandardOutput());
+        const auto match = QRegularExpression(QStringLiteral("cmake version (\\d+)\\.(\\d+)"), QRegularExpression::CaseInsensitiveOption).match(output);
+        if (!match.hasMatch()) return false;
+        const int major = match.captured(1).toInt();
+        const int minor = match.captured(2).toInt();
+        return major > 3 || (major == 3 && minor >= 21);
+    }
+    QString findPythonExecutable() const {
+        QString python = QStandardPaths::findExecutable("python3");
+        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
+        return python;
+    }
+    bool hasPython311() const {
+        const QString python = findPythonExecutable();
+        if (python.isEmpty()) return false;
+        QProcess process;
+        process.start(python, {"--version"});
+        if (!process.waitForStarted(2000) || !process.waitForFinished(5000)) {
+            process.kill();
+            process.waitForFinished();
+            return false;
+        }
+        const QString output = QString::fromLocal8Bit(process.readAllStandardOutput() + process.readAllStandardError());
+        const auto match = QRegularExpression(QStringLiteral("Python\\s+(\\d+)\\.(\\d+)")).match(output);
+        if (!match.hasMatch()) return false;
+        const int major = match.captured(1).toInt();
+        const int minor = match.captured(2).toInt();
+        return major > 3 || (major == 3 && minor >= 11);
+    }
+    bool hasVisualStudioCppToolchain() const {
+#ifdef Q_OS_WIN
+        if (!QStandardPaths::findExecutable("cl.exe").isEmpty()) return true;
+        QStringList candidates;
+        const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+        const QString programFiles = qEnvironmentVariable("ProgramFiles");
+        if (!programFilesX86.isEmpty()) candidates << QDir(programFilesX86).filePath("Microsoft Visual Studio/Installer/vswhere.exe");
+        if (!programFiles.isEmpty()) candidates << QDir(programFiles).filePath("Microsoft Visual Studio/Installer/vswhere.exe");
+        const QString onPath = QStandardPaths::findExecutable("vswhere.exe");
+        if (!onPath.isEmpty()) candidates.prepend(onPath);
+        for (const auto& vswhere : candidates) {
+            if (!QFileInfo::exists(vswhere)) continue;
+            QProcess process;
+            process.start(vswhere, {"-latest", "-products", "*", "-requires",
+                                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"});
+            if (process.waitForStarted(2000) && process.waitForFinished(5000) && process.exitCode() == 0 &&
+                !process.readAllStandardOutput().trimmed().isEmpty()) return true;
+        }
+        return false;
+#else
+        return true;
+#endif
+    }
+    bool hasGitBash() const {
+#ifdef Q_OS_WIN
+        const QString explicitBash = qEnvironmentVariable("BASH");
+        if (!explicitBash.isEmpty() && QFileInfo::exists(explicitBash)) return true;
+        if (!QStandardPaths::findExecutable("bash.exe").isEmpty() ||
+            !QStandardPaths::findExecutable("bash").isEmpty()) return true;
+        QStringList roots{qEnvironmentVariable("ProgramFiles"), qEnvironmentVariable("ProgramFiles(x86)")};
+        for (const auto& root : roots) {
+            if (root.isEmpty()) continue;
+            if (QFileInfo::exists(QDir(root).filePath("Git/bin/bash.exe")) ||
+                QFileInfo::exists(QDir(root).filePath("Git/usr/bin/bash.exe"))) return true;
+        }
+        return false;
+#else
+        return true;
+#endif
+    }
+    QStringList missingWindowsBuildToolLinks(bool includeSnes) const {
+        QStringList missing;
+        if (!hasCMake321())
+            missing << "<li><a href=\"https://cmake.org/download/\">CMake 3.21 or newer</a> (add it to PATH during setup).</li>";
+        if (!hasVisualStudioCppToolchain())
+            missing << "<li><a href=\"https://visualstudio.microsoft.com/visual-cpp-build-tools/\">Visual Studio 2022 Build Tools</a> (select <b>Desktop development with C++</b> and a Windows SDK).</li>";
+        if (includeSnes) {
+            if (!hasPython311())
+                missing << "<li><a href=\"https://www.python.org/downloads/windows/\">Python 3.11 or newer</a> (enable PATH in its installer).</li>";
+            const bool hasGit = !QStandardPaths::findExecutable("git.exe").isEmpty() ||
+                !QStandardPaths::findExecutable("git").isEmpty();
+            if (!hasGit)
+                missing << "<li><a href=\"https://git-scm.com/download/win\">Git for Windows</a> (includes Git Bash).</li>";
+            else if (!hasGitBash())
+                missing << "<li><a href=\"https://git-scm.com/download/win\">Git Bash</a> (included with Git for Windows).</li>";
+            const bool hasCargo = !QStandardPaths::findExecutable("cargo.exe").isEmpty() ||
+                !QStandardPaths::findExecutable("cargo").isEmpty();
+            const bool hasRustc = !QStandardPaths::findExecutable("rustc.exe").isEmpty() ||
+                !QStandardPaths::findExecutable("rustc").isEmpty();
+            if (!hasCargo || !hasRustc)
+                missing << "<li><a href=\"https://rustup.rs/\">Rustup</a> (install the stable Rust toolchain, including Cargo and rustc).</li>";
+        }
+        return missing;
+    }
+    void showWindowsBuildToolsDialog(const QStringList& missing) {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Build tools required");
+        dialog.resize(560, 330);
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* explanation = new QLabel(
+            "The launcher is ready, but native game builds compile ROM-specific code locally. The compiler toolchain is a separate, large Windows installation and is not bundled in the portable ZIP.");
+        explanation->setWordWrap(true);
+        layout->addWidget(explanation);
+        auto* list = new QLabel("<b>Install the missing tools:</b><ul>" + missing.join(QString()) + "</ul>");
+        list->setTextFormat(Qt::RichText);
+        list->setTextInteractionFlags(Qt::TextBrowserInteraction);
+        list->setOpenExternalLinks(true);
+        list->setWordWrap(true);
+        layout->addWidget(list);
+        auto* next = new QLabel("After installing them, close and reopen Retro Roulette, then click BUILD NATIVE again. For SNES builds, launch from Developer PowerShell so the Visual Studio compiler is available.");
+        next->setWordWrap(true);
+        layout->addWidget(next);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        layout->addWidget(buttons);
+        dialog.exec();
+    }
+
     void buildNativeSnes(const std::string& id, bool decompileOnly, bool closeWhenDone) {
         auto* game = findGame(id);
         if (!game) return;
@@ -4161,6 +4507,18 @@ private:
             reportBuildError("ROM hash check failed", "This file no longer matches the catalogued ROM revision. Remove it and import an exact supported ROM dump.");
             return;
         }
+#ifdef Q_OS_WIN
+        const QStringList missingTools = missingWindowsBuildToolLinks(game->console == "SNES");
+        if (!missingTools.isEmpty()) {
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": required Windows build tools are missing.");
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            } else {
+                showWindowsBuildToolsDialog(missingTools);
+            }
+            return;
+        }
+#endif
         if (game->console == "SNES") {
             buildNativeSnes(id, decompileOnly, closeWhenDone);
             return;
@@ -4175,8 +4533,7 @@ private:
         if (cmake.isEmpty()) {
 #ifdef Q_OS_WIN
             reportBuildError("CMake is required",
-                "CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload, then restart Retro Roulette from Developer PowerShell. "
-                "SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo.");
+                "CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload. SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo. Restart Retro Roulette after installing tools.");
 #else
             reportBuildError("CMake is required", "CMake was not found on PATH. Install CMake and a C++ toolchain, then retry the native build.");
 #endif
@@ -4357,17 +4714,22 @@ private:
     }
     void startBuildAllNative() {
         if (buildAllRunning_ || games_.empty()) return;
-        if (QStandardPaths::findExecutable("cmake").isEmpty()) {
 #ifdef Q_OS_WIN
-            QMessageBox::warning(this, "CMake is required",
-                "Build All cannot start because CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload, then restart Retro Roulette from Developer PowerShell. "
-                "SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo.");
-#else
-            QMessageBox::warning(this, "CMake is required",
-                "Build All cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
-#endif
+        const bool includesSnes = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
+            return game.console == "SNES";
+        });
+        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes);
+        if (!missingTools.isEmpty()) {
+            showWindowsBuildToolsDialog(missingTools);
             return;
         }
+#else
+        if (QStandardPaths::findExecutable("cmake").isEmpty()) {
+            QMessageBox::warning(this, "CMake is required",
+                "Build All cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
+            return;
+        }
+#endif
         const QString modeText = nativeBuildMode_ == 1
             ? QStringLiteral("up to two builds simultaneously (Experimental)")
             : QStringLiteral("one at a time");
@@ -4671,7 +5033,7 @@ private:
     QComboBox* sortByCombo_ = nullptr;
     QComboBox* sortOrderCombo_ = nullptr;
     QLabel* filterResultsLabel_ = nullptr;
-    QCheckBox* selectAllGamesCheck_ = nullptr;
+    UseSelectionHeader* selectionHeader_ = nullptr;
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;
     QToolButton* filterButton_ = nullptr;
@@ -4703,6 +5065,8 @@ int main(int argc, char* argv[]) {
     QApplication application(argc, argv);
     QApplication::setApplicationName("Retro Roulette");
     QApplication::setApplicationDisplayName("Retro Roulette");
+    QCoreApplication::setOrganizationName("RetroRoulette");
+    QCoreApplication::setApplicationName("RetroRoulette");
     QCommandLineParser commandLine;
     commandLine.setApplicationDescription("Retro Roulette native game launcher");
     commandLine.addHelpOption();
@@ -4711,8 +5075,13 @@ int main(int argc, char* argv[]) {
         QStringLiteral("Mirror launcher, build, and game output to the terminal and write retro-roulette.log beside the executable."));
     commandLine.addOption(verboseOption);
     commandLine.process(application);
-    initializeDiagnosticLogging(commandLine.isSet(verboseOption) ||
-                                qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1"));
+    const bool mirrorLogsToConsole = commandLine.isSet(verboseOption) ||
+        qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1");
+#ifdef Q_OS_WIN
+    initializeDiagnosticLogging(true, mirrorLogsToConsole);
+#else
+    initializeDiagnosticLogging(mirrorLogsToConsole, mirrorLogsToConsole);
+#endif
     QApplication::setStyle("Fusion");
     QFont uiFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     uiFont.setStyleHint(QFont::SansSerif);
