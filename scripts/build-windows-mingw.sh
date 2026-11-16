@@ -2,14 +2,17 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-: "${VCPKG_ROOT:?Set VCPKG_ROOT to your vcpkg checkout (for example, $HOME/vcpkg)}"
+
+fail() { echo "error: $*" >&2; exit 1; }
+
+VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"
+[[ -d "$VCPKG_ROOT" ]] || fail "vcpkg checkout not found at $VCPKG_ROOT; set VCPKG_ROOT to its location."
 VCPKG_ROOT="$(cd "$VCPKG_ROOT" && pwd)"
-build_dir="${1:-$repo_root/build-win64}"
+build_dir="${1:-${MINGW_BUILD_DIR:-$repo_root/build-win64}}"
 triplet="x64-mingw-dynamic"
 host_triplet="x64-linux-dynamic"
 mingw_cxx="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
 
-fail() { echo "error: $*" >&2; exit 1; }
 need_command() {
     command -v "$1" >/dev/null 2>&1 || fail "Missing '$1'. Install the Linux build prerequisites listed in README.md."
 }
