@@ -210,6 +210,46 @@ QString supportRoot() {
     }
     return {};
 }
+bool resetBuildDirectoryIfCMakeSourceMoved(const QString& buildDir, const QString& sourceDir,
+                                           QString& error) {
+    QFile cache(buildDir + "/CMakeCache.txt");
+    if (!cache.exists()) return true;
+    if (!cache.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        error = QString("Could not inspect the existing CMake cache: %1").arg(cache.errorString());
+        return false;
+    }
+    QString cachedSource;
+    while (!cache.atEnd()) {
+        const QByteArray line = cache.readLine();
+        constexpr char key[] = "CMAKE_HOME_DIRECTORY:INTERNAL=";
+        if (line.startsWith(key)) {
+            cachedSource = QString::fromLocal8Bit(line.mid(static_cast<qsizetype>(sizeof(key) - 1))).trimmed();
+            break;
+        }
+    }
+    if (cachedSource.isEmpty()) return true;
+    const QString normalizedCached = QDir::cleanPath(QFileInfo(cachedSource).absoluteFilePath());
+    const QString normalizedSource = QDir::cleanPath(QFileInfo(sourceDir).absoluteFilePath());
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity pathCase = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity pathCase = Qt::CaseSensitive;
+#endif
+    if (normalizedCached.compare(normalizedSource, pathCase) == 0) return true;
+    cache.close();
+
+    writeDiagnosticMessage(QString("Discarding stale native build cache: CMake source moved from %1 to %2")
+        .arg(normalizedCached, normalizedSource), "native-build");
+    if (!QDir(buildDir).removeRecursively()) {
+        error = "The native build cache belongs to a different launcher location, but its build directory could not be cleared.";
+        return false;
+    }
+    if (!QDir().mkpath(buildDir)) {
+        error = "The native build directory could not be recreated after clearing its stale CMake cache.";
+        return false;
+    }
+    return true;
+}
 QString qs(const std::string& value) { return QString::fromStdString(value); }
 std::string ss(const QString& value) { return value.toStdString(); }
 QString ghostsStageName(int index) {
@@ -4697,6 +4737,11 @@ private:
         const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavorDirectoryKey(buildFlavor);
         writeDiagnosticMessage(QString("NES native build directory: %1").arg(buildDir), "native-build");
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
+        QString staleCacheError;
+        if (!resetBuildDirectoryIfCMakeSourceMoved(buildDir, project, staleCacheError)) {
+            reportBuildError("Could not reset native build cache", staleCacheError);
+            return;
+        }
         QString patchedRunnerSource;
         QString patchedHostSource;
         QString patchedRewindUiSource;
