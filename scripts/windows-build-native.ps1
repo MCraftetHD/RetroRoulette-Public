@@ -37,6 +37,7 @@ function Refresh-ProcessPath {
         (Join-Path $env:LOCALAPPDATA 'Programs\CMake\bin'),
         (Join-Path $env:ProgramFiles 'CMake\bin'),
         (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
         (Join-Path $env:ProgramFiles 'Git\cmd'),
         (Join-Path $env:ProgramFiles 'Git\bin'),
         (Join-Path $env:ProgramFiles 'Git\usr\bin'),
@@ -78,11 +79,22 @@ function Install-WingetPackage([string]$Id, [string]$Override = '') {
 function Find-CMakeExecutable {
     $command = Get-Command 'cmake.exe' -ErrorAction SilentlyContinue
     if ($command) { return $command.Source }
+    $wingetLinks = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
     $candidates = @(
         (Join-Path $env:LOCALAPPDATA 'Programs\CMake\bin\cmake.exe'),
         (Join-Path $env:ProgramFiles 'CMake\bin\cmake.exe'),
-        (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin\cmake.exe')
+        (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin\cmake.exe'),
+        (Join-Path $wingetLinks 'cmake.exe'),
+        (Join-Path $wingetLinks 'cmake')
     )
+    $wingetPackages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (Test-Path -LiteralPath $wingetPackages) {
+        foreach ($package in @(Get-ChildItem -LiteralPath $wingetPackages -Directory -Filter 'Kitware.CMake*' -ErrorAction SilentlyContinue)) {
+            foreach ($match in @(Get-ChildItem -LiteralPath $package.FullName -File -Filter 'cmake.exe' -Recurse -ErrorAction SilentlyContinue)) {
+                $candidates += $match.FullName
+            }
+        }
+    }
     foreach ($key in @(
         'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -231,7 +243,10 @@ function Ensure-Prerequisites {
     }
 
     Refresh-ProcessPath
-    if (-not (Test-CMake321)) { throw 'CMake 3.21 or newer is still unavailable after installation.' }
+    $cmakeExecutable = Find-CMakeExecutable
+    if (-not $cmakeExecutable) { throw 'CMake was installed, but cmake.exe was not found in PATH, standard install folders, or WinGet package links.' }
+    Write-Host "Final CMake executable: $cmakeExecutable"
+    if (-not (Test-CMake321)) { throw "CMake 3.21 or newer is still unavailable at $cmakeExecutable." }
     if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable after installation.' }
     if (-not (Get-VsCppInstallation)) { throw 'Visual Studio C++ Build Tools were not detected after installation.' }
     if ($IncludeSnes -and (-not (Test-GitBash) -or
