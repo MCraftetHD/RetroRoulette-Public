@@ -156,10 +156,14 @@ def build_native(build_dir: Path, qt_root: str | None) -> None:
 def prepare_vcpkg(target: str, root_value: str | None, bootstrap: bool) -> str | None:
     if sys.platform != "linux" or target not in ("windows", "all"):
         return root_value
-    if not root_value and bootstrap:
-        root_value = str(Path.home() / "vcpkg")
+    default_root = Path.home() / "vcpkg"
+    if not root_value and ((default_root / "vcpkg").is_file() or bootstrap):
+        root_value = str(default_root)
     if not root_value:
-        fail("Set VCPKG_ROOT or pass --vcpkg-root before targeting Windows from Linux; use --bootstrap-vcpkg for a first-time setup.")
+        fail(
+            "No vcpkg checkout was found. Set VCPKG_ROOT or pass --vcpkg-root PATH "
+            "to reuse one, or use --bootstrap-vcpkg for a first-time setup (defaults to ~/vcpkg)."
+        )
     root = Path(root_value).expanduser().resolve()
     executable = root / "vcpkg"
     bootstrap_script = root / "bootstrap-vcpkg.sh"
