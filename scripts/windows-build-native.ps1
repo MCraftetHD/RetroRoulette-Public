@@ -11,6 +11,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:Winget = $null
+$script:TranscriptStarted = $false
+$logDirectory = Join-Path $env:LOCALAPPDATA 'RetroRoulette\RetroRoulette'
+try {
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+    Start-Transcript -Path (Join-Path $logDirectory 'windows-native-build.log') -Append | Out-Null
+    $script:TranscriptStarted = $true
+} catch {
+    Write-Warning "Could not start the native-build transcript: $($_.Exception.Message)"
+}
 
 function Write-Step([string]$Message) {
     Write-Host "`n==> $Message" -ForegroundColor Cyan
@@ -235,5 +244,6 @@ catch {
         Write-Host '  Rustup: https://rustup.rs/'
     }
 }
+if ($script:TranscriptStarted) { Stop-Transcript | Out-Null }
 if ($success) { [void](Read-Host 'Build complete. Press Enter to close this PowerShell window') }
 else { [void](Read-Host 'Press Enter to close this PowerShell window') }
