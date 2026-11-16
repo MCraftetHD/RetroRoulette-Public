@@ -78,6 +78,16 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -782,7 +792,7 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
             return false;
         }
         QByteArray contents = "# Retro Roulette NES gamepad bindings\n[gamepad1]\n";
-        for (const QString& action : {"a", "b", "select", "start", "up", "down", "left", "right"})
+        for (const QString action : {"a", "b", "select", "start", "up", "down", "left", "right"})
             contents += (action + " = " + controllerMappingValue(QStringLiteral("NES"), action) + "\n").toUtf8();
         contents += "deadzone = 16000\nanalog = true\n";
         if (output.write(contents) != contents.size() || !output.commit()) {
@@ -794,7 +804,7 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
     if (game.console == "SNES") {
         QSettings config(executableDirectory + "/config.ini", QSettings::IniFormat);
         QStringList controls;
-        for (const QString& action : {"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"})
+        for (const QString action : {"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"})
             controls << controllerMappingValue(QStringLiteral("SNES"), action);
         config.beginGroup(QStringLiteral("GamepadMap"));
         config.setValue(QStringLiteral("Controls"), controls.join(','));
@@ -4379,9 +4389,9 @@ private:
         setupProcess->setProcessChannelMode(QProcess::ForwardedChannels);
         setupProcess->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* createArgs) {
             // Give PowerShell the new console's standard handles, rather than QProcess pipes.
-            createArgs->flags &= ~0x08000000u; // CREATE_NO_WINDOW
-            createArgs->flags |= 0x00000010u;  // CREATE_NEW_CONSOLE
-            createArgs->startupInfo->dwFlags &= ~0x00000100u; // STARTF_USESTDHANDLES
+            createArgs->flags &= ~CREATE_NO_WINDOW;
+            createArgs->flags |= CREATE_NEW_CONSOLE;
+            createArgs->startupInfo->dwFlags &= ~STARTF_USESTDHANDLES;
         });
         connect(setupProcess, &QProcess::started, this, [this, setupProcess, powershell, script] {
             writeDiagnosticMessage(QString("Native-build setup started (pid %1); PowerShell: %2; helper: %3")
