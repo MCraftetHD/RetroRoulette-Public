@@ -262,12 +262,28 @@ function Start-NativeBuildWorker {
     if ($BuildAll) { $workerArguments += '--build-native-all' }
     else { $workerArguments += @('--build-native-game', $GameId) }
     if ($DecompileOnly) { $workerArguments += '--native-decompile-only' }
-    $quoted = ($workerArguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' '
-    $commandLine = 'call "{0}" -no_logo -arch=amd64 -host_arch=amd64 && start "" /wait "{1}" {2}' -f $VsDevCmdPath, $LauncherPath, $quoted
-    Write-Step 'Opening a separate Retro Roulette build window with the Visual Studio compiler environment'
+
+    Write-Step 'Preparing the Visual Studio compiler environment'
+    $commandLine = 'call "{0}" -no_logo -arch=amd64 -host_arch=amd64 && set' -f $VsDevCmdPath
+    $environmentLines = & $env:ComSpec /d /s /c $commandLine
+    $environmentExitCode = $LASTEXITCODE
+    if ($environmentExitCode -ne 0) {
+        throw "Visual Studio developer environment setup failed (exit code $environmentExitCode)."
+    }
+    foreach ($line in $environmentLines) {
+        $separator = $line.IndexOf('=')
+        if ($separator -le 0) { continue }
+        $name = $line.Substring(0, $separator)
+        $value = $line.Substring($separator + 1)
+        [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+
+    Write-Step 'Opening a separate Retro Roulette build window'
     Write-Host 'The original launcher will stay open. Follow the new build window until the builds finish.'
-    & $env:ComSpec /d /s /c $commandLine
-    return $LASTEXITCODE
+    $worker = Start-Process -FilePath $LauncherPath -ArgumentList $workerArguments -PassThru -Wait
+    if (-not $worker) { throw 'Windows could not start the Retro Roulette build worker.' }
+    Write-Host "Build worker exited with code $($worker.ExitCode)."
+    return $worker.ExitCode
 }
 
 $success = $false
