@@ -117,15 +117,27 @@ function Test-CMake321 {
 function Test-Python311 {
     $check = 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
     $launcher = Get-Command 'py.exe' -ErrorAction SilentlyContinue
-    if ($launcher) {
-        & $launcher.Source -3 -c $check *> $null
-        if ($LASTEXITCODE -eq 0) { return $true }
+    if ($launcher -and $launcher.Source -and $launcher.Source -notmatch '(?i)\\WindowsApps\\') {
+        try {
+            & $launcher.Source -3 -c $check *> $null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } catch {
+            Write-Host "Python launcher check failed; continuing with direct Python checks: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
     foreach ($name in @('python.exe', 'python3.exe')) {
         $command = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $command) { continue }
-        & $command.Source -c $check *> $null
-        if ($LASTEXITCODE -eq 0) { return $true }
+        if (-not $command -or -not $command.Source) { continue }
+        if ($command.Source -match '(?i)\\WindowsApps\\') {
+            Write-Host "Ignoring the Microsoft Store execution alias at $($command.Source)." -ForegroundColor Yellow
+            continue
+        }
+        try {
+            & $command.Source -c $check *> $null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } catch {
+            Write-Host "Python check for $($command.Source) failed: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
     return $false
 }
