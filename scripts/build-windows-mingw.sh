@@ -24,6 +24,7 @@ need_command ninja
 need_command python3
 need_command pkg-config
 need_command "$mingw_cxx"
+mingw_cxx="$(command -v "$mingw_cxx")"
 if ! command -v nasm >/dev/null 2>&1; then
     echo "Missing nasm: Qt Multimedia's FFmpeg dependency requires it for the MinGW build." >&2
     echo "Arch/CachyOS: sudo pacman -S --needed nasm" >&2
@@ -61,6 +62,7 @@ fi
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
     -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/toolchains/mingw.cmake" \
+    -DCMAKE_CXX_COMPILER="$mingw_cxx" \
     -DVCPKG_TARGET_TRIPLET="$triplet" \
     -DVCPKG_HOST_TRIPLET="$host_triplet" \
     -DVCPKG_OVERLAY_TRIPLETS="$VCPKG_ROOT/triplets/community" \
