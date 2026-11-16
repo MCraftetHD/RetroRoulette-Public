@@ -4333,11 +4333,22 @@ private:
     bool launchWindowsNativeBuildSetup(const QString& gameId, bool buildAll,
                                        bool includeSnes, bool decompileOnly) {
 #ifdef Q_OS_WIN
-        const QString script = supportRoot() + "/scripts/windows-build-native.ps1";
-        const QString powershell = QStandardPaths::findExecutable("powershell.exe");
-        if (powershell.isEmpty() || !QFileInfo::exists(script)) {
+        const QString support = supportRoot();
+        const QString script = support.isEmpty() ? QString() : support + "/scripts/windows-build-native.ps1";
+        QString powershell = QStandardPaths::findExecutable("powershell.exe");
+        if (powershell.isEmpty()) {
+            const QString systemPowerShell = QDir(qEnvironmentVariable("SystemRoot"))
+                .filePath("System32/WindowsPowerShell/v1.0/powershell.exe");
+            if (QFileInfo::exists(systemPowerShell)) powershell = systemPowerShell;
+        }
+        if (support.isEmpty() || !QFileInfo::exists(script)) {
             QMessageBox::critical(this, "Windows build helper unavailable",
-                "The bundled Windows build helper or PowerShell could not be found. Reinstall Retro Roulette, or follow the Windows native-build guide to install the tools manually.");
+                "The installed Windows build helper is missing from the Retro Roulette support files. Rebuild or reinstall the complete Windows package; the standalone executable alone is not sufficient.");
+            return false;
+        }
+        if (powershell.isEmpty()) {
+            QMessageBox::critical(this, "Windows PowerShell unavailable",
+                "Windows PowerShell could not be found on PATH or under the Windows system directory.");
             return false;
         }
         QStringList arguments{"-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,

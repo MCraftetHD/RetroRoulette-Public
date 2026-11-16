@@ -74,5 +74,8 @@ cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DBUILD_TESTING=OFF
 
 cmake --build "$build_dir" --parallel "${JOBS:-$(nproc)}"
+# Stage support sources/helpers beside the build-tree executable. The launcher
+# discovers these under <app-dir>/share/retro-roulette at runtime.
+cmake --install "$build_dir" --prefix "$build_dir" --component RuntimeSupport
 "$repo_root/scripts/deploy-windows-mingw.sh" "$build_dir" "$VCPKG_ROOT"
-echo "Windows x64 executable with Qt runtime: $build_dir/retro-roulette.exe"
+echo "Windows x64 executable with Qt runtime and build support: $build_dir/retro-roulette.exe"
