@@ -3465,8 +3465,11 @@ private:
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
         // Rows can switch from catalog-only to installed after a ROM import.
-        // Remove both stale items and cell widgets before reusing row indices;
-        // otherwise transparent QLabel widgets can reveal the old star text underneath.
+        // Remove old index widgets as well as items before reusing row indices;
+        // otherwise a transparent QLabel can reveal stale star text underneath.
+        for (int row = 0; row < table_->rowCount(); ++row)
+            for (int column = 0; column < table_->columnCount(); ++column)
+                if (table_->cellWidget(row, column)) table_->removeCellWidget(row, column);
         table_->clearContents();
         struct LibraryRow { const rr::Game* game; const rr::SupportedRom* missing; };
         std::vector<LibraryRow> order;
