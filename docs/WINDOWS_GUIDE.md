@@ -11,13 +11,13 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 | You need to compile the launcher yourself | Visual Studio 2022 C++ tools, Qt 6 MSVC x64, Git, CMake, and Python 3.11+. Follow the setup below. |
 | You want to build a game's native runner | Import your ROM, click **BUILD NATIVE**, and follow the new PowerShell window. It installs required tools and starts the build; SNES builds also install Git for Windows/Git Bash and Rust. |
 
-The portable launcher runs without a Qt installation. **BUILD NATIVE** opens its own PowerShell window, installs missing build tools with Windows Package Manager, then relaunches Retro Roulette in the Visual Studio compiler environment and starts the requested build. **BUILD ALL NATIVE** does the same for every installed game. The first setup can take a while and Windows may ask you to approve the Visual Studio installer; later builds reuse the installed tools. These large toolchains are not bundled in the portable ZIP. There is currently no conventional Windows installer in this repository.
+The portable launcher runs without a Qt installation. **BUILD NATIVE** opens a separate PowerShell console, installs missing build tools with Windows Package Manager, then opens a second Retro Roulette window in the Visual Studio compiler environment to run the requested build. The original launcher stays open. **BUILD ALL NATIVE** does the same for every installed game. The first setup can take a while and Windows may ask you to approve the Visual Studio installer; later builds reuse the installed tools. These large toolchains are not bundled in the portable ZIP. There is currently no conventional Windows installer in this repository.
 
 ## One-click native builds
 
-On a packaged Windows launcher, import your ROMs and click **BUILD NATIVE** (or **BUILD ALL NATIVE**). A separate PowerShell window checks and installs CMake, Python, and Visual Studio C++ Build Tools; for SNES libraries it also installs Git for Windows/Git Bash and Rust. It then starts the launcher with the Visual Studio developer environment already configured and runs the selected build queue. You do not need to start Retro Roulette from PowerShell yourself.
+On a packaged Windows launcher, import your ROMs and click **BUILD NATIVE** (or **BUILD ALL NATIVE**). The original launcher stays visible. A separate PowerShell window checks and installs CMake, Python, and Visual Studio C++ Build Tools; for SNES libraries it also installs Git for Windows/Git Bash and Rust. It then opens a second Retro Roulette window with live build progress and the Visual Studio compiler environment. You do not need to start Retro Roulette from PowerShell yourself.
 
-The first install downloads the Visual Studio C++ workload and can take several minutes, using multiple gigabytes of disk space. Windows may show a UAC approval prompt for that installer. Keep the PowerShell and build-progress windows open until they report completion. The script uses `winget`; if it is missing, install/update **App Installer** from [aka.ms/getwinget](https://aka.ms/getwinget), then retry. Existing suitable tools are reused and not reinstalled.
+The first install downloads the Visual Studio C++ workload and can take several minutes, using multiple gigabytes of disk space. Windows may show a UAC approval prompt for that installer. Keep the PowerShell and build-progress windows open until the build starts; the PowerShell window closes automatically after success and pauses on errors. The script uses `winget`; if it is missing, install/update **App Installer** from [aka.ms/getwinget](https://aka.ms/getwinget), then retry. Existing suitable tools are reused and not reinstalled.
 
 ## 1. One-time Windows prerequisites for building the launcher from source
 
@@ -106,7 +106,7 @@ Copy the entire `dist` folder (including both `bin` and `share`) to another Wind
 
 ## Windows diagnostic logs
 
-The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **General Settings → Library tools**, choose **OPEN LOG FOLDER** to open the per-user app-data directory; the current log is `retro-roulette.log`. You can also add `--verbose` when launching from a terminal to mirror output to that console.
+The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **General Settings → Library tools**, choose **OPEN LOG FOLDER** to open the per-user app-data directory (usually `%LOCALAPPDATA%\RetroRoulette\RetroRoulette`). Send both `retro-roulette.log` and `windows-native-build.log` when reporting a native-build problem; the latter is the PowerShell setup transcript. Older launcher log output is retained in `retro-roulette.log.1` when the current log exceeds 2 MB. You can also add `--verbose` when launching from a terminal to mirror output to that console.
 
 ## Blind seed files
 

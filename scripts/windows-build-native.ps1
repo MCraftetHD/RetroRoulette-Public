@@ -2,7 +2,6 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Launcher,
-    [int]$WaitForProcessId = 0,
     [string]$GameId,
     [switch]$BuildAll,
     [switch]$IncludeSnes,
@@ -13,10 +12,12 @@ $ErrorActionPreference = 'Stop'
 $script:Winget = $null
 $script:TranscriptStarted = $false
 $logDirectory = Join-Path $env:LOCALAPPDATA 'RetroRoulette\RetroRoulette'
+$script:TranscriptPath = Join-Path $logDirectory 'windows-native-build.log'
 try {
     New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-    Start-Transcript -Path (Join-Path $logDirectory 'windows-native-build.log') -Append | Out-Null
+    Start-Transcript -Path $script:TranscriptPath -Append | Out-Null
     $script:TranscriptStarted = $true
+    Write-Host "Native build setup transcript: $script:TranscriptPath"
 } catch {
     Write-Warning "Could not start the native-build transcript: $($_.Exception.Message)"
 }
@@ -191,15 +192,14 @@ function Start-NativeBuildWorker {
     else { $workerArguments += @('--build-native-game', $GameId) }
     if ($DecompileOnly) { $workerArguments += '--native-decompile-only' }
     $quoted = ($workerArguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join ' '
-    $commandLine = 'call "{0}" -no_logo -arch=amd64 -host_arch=amd64 && "{1}" {2}' -f $VsDevCmdPath, $LauncherPath, $quoted
-    Write-Step 'Starting Retro Roulette with the Visual Studio compiler environment'
-    Write-Host 'A launcher window will show live build progress. Keep it open until the builds finish.'
+    $commandLine = 'call "{0}" -no_logo -arch=amd64 -host_arch=amd64 && start "" /wait "{1}" {2}' -f $VsDevCmdPath, $LauncherPath, $quoted
+    Write-Step 'Opening a separate Retro Roulette build window with the Visual Studio compiler environment'
+    Write-Host 'The original launcher will stay open. Follow the new build window until the builds finish.'
     & $env:ComSpec /d /s /c $commandLine
     return $LASTEXITCODE
 }
 
 $success = $false
-$launcherReopened = $false
 try {
     if (-not (Test-Path -LiteralPath $Launcher)) { throw "Retro Roulette launcher not found: $Launcher" }
     if ($BuildAll -eq (-not [string]::IsNullOrWhiteSpace($GameId))) {
@@ -208,33 +208,17 @@ try {
     Write-Host 'Retro Roulette will install any missing native-build tools and then build your game(s).' -ForegroundColor Green
     Write-Host 'Visual Studio C++ tools are a large one-time download. Windows may ask you to approve their installer.' -ForegroundColor Yellow
     Ensure-Prerequisites
-    if ($WaitForProcessId -gt 0) {
-        $originalLauncher = Get-Process -Id $WaitForProcessId -ErrorAction SilentlyContinue
-        if ($originalLauncher) {
-            Write-Step 'Waiting for the original launcher to close before reopening its library'
-            Wait-Process -Id $WaitForProcessId
-        }
-    }
     $visualStudio = Get-VsCppInstallation
     if (-not $visualStudio) { throw 'Visual Studio Developer Command Prompt setup could not be located.' }
     $launcherPath = (Resolve-Path -LiteralPath $Launcher).Path
     $exitCode = Start-NativeBuildWorker -LauncherPath $launcherPath -VsDevCmdPath $visualStudio.DevCmd
-    Start-Process -FilePath $launcherPath
-    $launcherReopened = $true
-    if ($exitCode -ne 0) { throw "Retro Roulette native build did not complete successfully (exit code $exitCode). The launcher has reopened; check its per-user log for details." }
-    Write-Host "`nAll requested native builds completed successfully. Retro Roulette has reopened and is ready to use." -ForegroundColor Green
+    if ($exitCode -ne 0) { throw "Retro Roulette native build did not complete successfully (exit code $exitCode). The original launcher remains open; see the per-user build logs." }
+    Write-Host "`nAll requested native builds completed successfully. The original launcher remains open." -ForegroundColor Green
     $success = $true
 }
 catch {
     Write-Host "`nNative build setup failed: $($_.Exception.Message)" -ForegroundColor Red
-    if (-not $launcherReopened -and (Test-Path -LiteralPath $Launcher)) {
-        try {
-            Start-Process -FilePath (Resolve-Path -LiteralPath $Launcher).Path
-            Write-Host 'Retro Roulette has reopened.' -ForegroundColor Yellow
-        } catch {
-            Write-Host "Could not reopen Retro Roulette automatically: $($_.Exception.Message)" -ForegroundColor Yellow
-        }
-    }
+    Write-Host 'The original Retro Roulette launcher remains open.' -ForegroundColor Yellow
     Write-Host 'Official installers:' -ForegroundColor Yellow
     Write-Host '  CMake: https://cmake.org/download/'
     Write-Host '  Visual Studio C++ Build Tools: https://visualstudio.microsoft.com/visual-cpp-build-tools/'
@@ -245,5 +229,4 @@ catch {
     }
 }
 if ($script:TranscriptStarted) { Stop-Transcript | Out-Null }
-if ($success) { [void](Read-Host 'Build complete. Press Enter to close this PowerShell window') }
-else { [void](Read-Host 'Press Enter to close this PowerShell window') }
+if (-not $success) { [void](Read-Host 'Setup/build failed. Press Enter to close this PowerShell window') }
