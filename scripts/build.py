@@ -210,6 +210,10 @@ def main() -> None:
                         help="Qt 6 prefix for a native build (or set QT_ROOT/CMAKE_PREFIX_PATH)")
     parser.add_argument("--install-deps", action="store_true",
                         help="install supported Linux prerequisites using the detected package manager (requires sudo)")
+    parser.add_argument("--package-dir", type=Path, metavar="DIR",
+                        help="create ZIPs for the requested target(s) in this directory (with --target all, creates Linux and Windows ZIPs)")
+    parser.add_argument("--package-linux", type=Path, metavar="ZIP",
+                        help="after a Linux build, create a Linux launcher ZIP at this path (Qt runtime is system-provided)")
     parser.add_argument("--package-windows", type=Path, metavar="ZIP",
                         help="after a Linux MinGW cross-build, create a portable Windows ZIP at this path")
     args = parser.parse_args()
@@ -224,6 +228,12 @@ def main() -> None:
     if target == "all" and on_windows:
         print("Windows host detected: 'all' means the native Windows build; cross-compiling Linux requires a Linux host.")
         target = "windows"
+    if args.package_dir and (not on_linux or target not in ("linux", "windows", "all")):
+        fail("--package-dir is available on Linux after a Linux build, Windows cross-build, or --target all.")
+    if args.package_dir and (args.package_linux or args.package_windows):
+        fail("Use --package-dir or the per-platform --package-linux/--package-windows options, not both.")
+    if args.package_linux and (not on_linux or target not in ("linux", "all")):
+        fail("--package-linux is available only after a Linux build on a Linux host (target linux or all).")
     if args.package_windows and (not on_linux or target not in ("windows", "all")):
         fail("--package-windows is available only after a Linux MinGW Windows cross-build (target windows or all).")
 
@@ -235,26 +245,42 @@ def main() -> None:
 
     args.vcpkg_root = prepare_vcpkg(target, args.vcpkg_root, args.bootstrap_vcpkg)
     root = args.build_root.resolve()
+    package_linux_zip = (
+        args.package_linux.resolve() if args.package_linux else
+        args.package_dir.resolve() / "RetroRoulette-linux-x64.zip" if args.package_dir else None
+    )
+    package_windows_zip = (
+        args.package_windows.resolve() if args.package_windows else
+        args.package_dir.resolve() / "RetroRoulette-windows-x64.zip" if args.package_dir else None
+    )
     if target == "native":
         build_native(root / ("windows-native" if on_windows else "linux-native"), args.qt_root)
     elif target == "linux":
-        build_native(root / "linux", args.qt_root)
+        build_dir = root / "linux"
+        build_native(build_dir, args.qt_root)
+        if package_linux_zip:
+            run([str(ROOT / "scripts" / "package-linux.sh"), str(build_dir),
+                 str(package_linux_zip)])
     elif target == "windows":
         if on_linux:
             build_dir = root / "windows-mingw"
             build_windows_cross(build_dir, args.vcpkg_root)
-            if args.package_windows:
+            if package_windows_zip:
                 run([str(ROOT / "scripts" / "package-windows-mingw.sh"), str(build_dir),
-                     str(args.vcpkg_root), str(args.package_windows.resolve())])
+                     str(args.vcpkg_root), str(package_windows_zip)])
         else:
             build_native(root / "windows", args.qt_root)
     else:  # all on Linux: native Linux and MinGW Windows cross-build
-        build_native(root / "linux", args.qt_root)
-        build_dir = root / "windows-mingw"
-        build_windows_cross(build_dir, args.vcpkg_root)
-        if args.package_windows:
-            run([str(ROOT / "scripts" / "package-windows-mingw.sh"), str(build_dir),
-                 str(args.vcpkg_root), str(args.package_windows.resolve())])
+        linux_build_dir = root / "linux"
+        build_native(linux_build_dir, args.qt_root)
+        windows_build_dir = root / "windows-mingw"
+        build_windows_cross(windows_build_dir, args.vcpkg_root)
+        if package_linux_zip:
+            run([str(ROOT / "scripts" / "package-linux.sh"), str(linux_build_dir),
+                 str(package_linux_zip)])
+        if package_windows_zip:
+            run([str(ROOT / "scripts" / "package-windows-mingw.sh"), str(windows_build_dir),
+                 str(args.vcpkg_root), str(package_windows_zip)])
 
     print("Build complete.")
 
