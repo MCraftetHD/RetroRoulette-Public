@@ -21,6 +21,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -2803,6 +2804,36 @@ public:
         refreshTable();
     }
 
+    void startNativeBuildWorker(const QString& gameId, bool buildAll, bool decompileOnly) {
+#ifdef Q_OS_WIN
+        nativeBuildWorkerMode_ = true;
+        nativeBuildWorkerDecompileOnly_ = decompileOnly;
+        nativeBuildMode_ = 0; // Keep a one-click full-library build within ordinary memory limits.
+        buildAllIds_.clear();
+        if (buildAll) {
+            for (const auto& game : games_) buildAllIds_.push_back(game.id);
+        } else if (findGame(ss(gameId))) {
+            buildAllIds_.push_back(ss(gameId));
+        }
+        if (buildAllIds_.empty()) {
+            qCritical().noquote() << (buildAll ? "No installed games are available to build."
+                                               : "The requested game is no longer installed in the library.");
+            QCoreApplication::exit(1);
+            return;
+        }
+        buildAllFailures_.clear();
+        buildAllIndex_ = 0;
+        buildAllActive_ = 0;
+        buildAllRunning_ = true;
+        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(false);
+        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+#else
+        Q_UNUSED(gameId);
+        Q_UNUSED(buildAll);
+        Q_UNUSED(decompileOnly);
+#endif
+    }
+
 private:
     void applyWindowPreset() {
         if (windowSizePreset_ == 2) {
@@ -4299,6 +4330,39 @@ private:
         }
         return missing;
     }
+    bool launchWindowsNativeBuildSetup(const QString& gameId, bool buildAll,
+                                       bool includeSnes, bool decompileOnly) {
+#ifdef Q_OS_WIN
+        const QString script = supportRoot() + "/scripts/windows-build-native.ps1";
+        const QString powershell = QStandardPaths::findExecutable("powershell.exe");
+        if (powershell.isEmpty() || !QFileInfo::exists(script)) {
+            QMessageBox::critical(this, "Windows build helper unavailable",
+                "The bundled Windows build helper or PowerShell could not be found. Reinstall Retro Roulette, or follow the Windows native-build guide to install the tools manually.");
+            return false;
+        }
+        QStringList arguments{"-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                              "-Launcher", QCoreApplication::applicationFilePath(),
+                              "-WaitForProcessId", QString::number(QCoreApplication::applicationPid())};
+        if (buildAll) arguments << "-BuildAll";
+        else arguments << "-GameId" << gameId;
+        if (includeSnes) arguments << "-IncludeSnes";
+        if (decompileOnly) arguments << "-DecompileOnly";
+        if (!QProcess::startDetached(powershell, arguments)) {
+            QMessageBox::critical(this, "Could not open PowerShell",
+                "Retro Roulette could not open the Windows build window. Check that Windows PowerShell is available and retry.");
+            return false;
+        }
+        statusBar()->showMessage("PowerShell is preparing the native build. Follow the new window and approve any Windows installer prompt.", 10000);
+        QTimer::singleShot(250, this, [this] { close(); });
+        return true;
+#else
+        Q_UNUSED(gameId);
+        Q_UNUSED(buildAll);
+        Q_UNUSED(includeSnes);
+        Q_UNUSED(decompileOnly);
+        return false;
+#endif
+    }
     void showWindowsBuildToolsDialog(const QStringList& missing) {
         QDialog dialog(this);
         dialog.setWindowTitle("Build tools required");
@@ -4508,10 +4572,14 @@ private:
             return;
         }
 #ifdef Q_OS_WIN
+        if (!nativeBuildWorkerMode_) {
+            launchWindowsNativeBuildSetup(qs(game->id), false, game->console == "SNES", decompileOnly);
+            return;
+        }
         const QStringList missingTools = missingWindowsBuildToolLinks(game->console == "SNES");
         if (!missingTools.isEmpty()) {
             if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": required Windows build tools are missing.");
+                buildAllFailures_.append(gameTitle + ": required Windows build tools are still missing.");
                 QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
             } else {
                 showWindowsBuildToolsDialog(missingTools);
@@ -4718,6 +4786,10 @@ private:
         const bool includesSnes = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
             return game.console == "SNES";
         });
+        if (!nativeBuildWorkerMode_) {
+            launchWindowsNativeBuildSetup(QString(), true, includesSnes, false);
+            return;
+        }
         const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes);
         if (!missingTools.isEmpty()) {
             showWindowsBuildToolsDialog(missingTools);
@@ -4760,16 +4832,22 @@ private:
             const auto id = buildAllIds_[buildAllIndex_++];
             if (!findGame(id)) continue;
             ++buildAllActive_;
-            buildNative(id, false, true);
+            buildNative(id, nativeBuildWorkerDecompileOnly_, true);
         }
         if (buildAllIndex_ < buildAllIds_.size() || buildAllActive_ > 0) return;
         buildAllRunning_ = false;
         buildAllIds_.clear();
         if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(!games_.empty());
         const QString summary = buildAllFailures_.isEmpty()
-            ? QStringLiteral("Finished building every game in the library.")
-            : QStringLiteral("Finished attempting every game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
+            ? QStringLiteral("Finished building every requested game.")
+            : QStringLiteral("Finished attempting every requested game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
+        const bool workerFailed = !buildAllFailures_.isEmpty();
         buildAllFailures_.clear();
+        if (nativeBuildWorkerMode_) {
+            qInfo().noquote() << summary;
+            QCoreApplication::exit(workerFailed ? 1 : 0);
+            return;
+        }
         QMessageBox::information(this, "Build all complete", summary);
     }
     void removeGame(const std::string& id) {
@@ -5043,6 +5121,8 @@ private:
     std::size_t buildAllIndex_ = 0;
     std::size_t buildAllActive_ = 0;
     bool buildAllRunning_ = false;
+    bool nativeBuildWorkerMode_ = false;
+    bool nativeBuildWorkerDecompileOnly_ = false;
     std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;
@@ -5072,8 +5152,20 @@ int main(int argc, char* argv[]) {
     commandLine.addHelpOption();
     const QCommandLineOption verboseOption(
         QStringList{QStringLiteral("verbose"), QStringLiteral("log-console")},
-        QStringLiteral("Mirror launcher, build, and game output to the terminal and write retro-roulette.log beside the executable."));
+        QStringLiteral("Mirror launcher, build, and game output to the terminal and write retro-roulette.log in per-user app data."));
+    const QCommandLineOption nativeBuildWorkerOption(QStringLiteral("native-build-worker"),
+        QStringLiteral("Internal: run a native-build workflow after the Windows setup script."));
+    const QCommandLineOption nativeBuildAllOption(QStringLiteral("build-native-all"),
+        QStringLiteral("Internal: build all installed games."));
+    const QCommandLineOption nativeBuildGameOption(QStringLiteral("build-native-game"),
+        QStringLiteral("Internal: build one installed game by library ID."), QStringLiteral("game-id"));
+    const QCommandLineOption nativeDecompileOnlyOption(QStringLiteral("native-decompile-only"),
+        QStringLiteral("Internal: generate C without compiling a native executable."));
     commandLine.addOption(verboseOption);
+    commandLine.addOption(nativeBuildWorkerOption);
+    commandLine.addOption(nativeBuildAllOption);
+    commandLine.addOption(nativeBuildGameOption);
+    commandLine.addOption(nativeDecompileOnlyOption);
     commandLine.process(application);
     const bool mirrorLogsToConsole = commandLine.isSet(verboseOption) ||
         qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1");
@@ -5103,5 +5195,19 @@ int main(int argc, char* argv[]) {
         "QToolTip{background:#26384d;color:#fff;border:1px solid #425a73;padding:6px;}"));
     MainWindow window;
     window.show();
+    if (commandLine.isSet(nativeBuildWorkerOption)) {
+        const bool buildAll = commandLine.isSet(nativeBuildAllOption);
+        const QString gameId = commandLine.value(nativeBuildGameOption);
+        const bool decompileOnly = commandLine.isSet(nativeDecompileOnlyOption);
+        const bool invalidRequest = buildAll == !gameId.isEmpty();
+        QTimer::singleShot(0, &window, [&window, buildAll, gameId, decompileOnly, invalidRequest] {
+            if (invalidRequest) {
+                qCritical() << "Invalid internal native-build request; specify exactly one of --build-native-all or --build-native-game.";
+                QCoreApplication::exit(2);
+                return;
+            }
+            window.startNativeBuildWorker(gameId, buildAll, decompileOnly);
+        });
+    }
     return application.exec();
 }

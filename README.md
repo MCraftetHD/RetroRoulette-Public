@@ -9,7 +9,7 @@ Retro Roulette is a Qt 6 desktop app for creating randomized NES and SNES game c
 3. Open Retro Roulette, choose **Add ROMs**, and import a supported exact dump. The app verifies it by content hash; filenames do not affect recognition.
 4. Choose **Build Native** for the imported game, set its run weight if desired, then start a run. Native compilation uses your local compiler toolchain.
 
-Windows users can follow the [Windows guide](docs/WINDOWS_GUIDE.md); the launcher provides download links when native-build prerequisites are missing. On Windows, diagnostic logs are written automatically under the app's per-user data folder; open **General Settings → Library tools → Open log folder** to find them.
+Windows users can click **BUILD NATIVE** or **BUILD ALL NATIVE** without opening the launcher from a terminal: a dedicated PowerShell window installs missing tools and starts the compiler-ready build workflow. See the [Windows guide](docs/WINDOWS_GUIDE.md) for first-install details. On Windows, diagnostic logs are written automatically under the app's per-user data folder; open **General Settings → Library tools → Open log folder** to find them.
 
 ## Supported games
 

@@ -103,4 +103,4 @@ if(RR_HAVE_SNESRECOMP)
     PATTERN "target" EXCLUDE
   )
 endif()
-install(FILES scripts/build_snes.py DESTINATION share/retro-roulette/scripts)
+install(FILES scripts/build_snes.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts)
