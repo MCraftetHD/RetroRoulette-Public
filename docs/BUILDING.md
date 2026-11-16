@@ -39,7 +39,7 @@ python3 scripts/build.py --target native --install-deps
 # Linux native build (default target)
 python3 scripts/build.py
 
-# Linux native build plus Windows x64 cross-build
+# Linux native build plus Windows x64 cross-build (uses ~/vcpkg if already bootstrapped)
 python3 scripts/build.py --target all
 
 # Windows x64 only: native MSVC build on Windows;
@@ -76,7 +76,7 @@ python3 scripts/build.py --target all --install-deps --bootstrap-vcpkg \
   --package-windows release/RetroRoulette-windows-x64.zip
 ```
 
-The vcpkg checkout defaults to `~/vcpkg`; set `VCPKG_ROOT` or pass `--vcpkg-root PATH` to reuse a different checkout. For a Windows cross-build alone, run `bash scripts/build-windows-mingw.sh`. The script defaults to `~/vcpkg` and `build-win64/`; override those with `VCPKG_ROOT` and `MINGW_BUILD_DIR`, or pass a build directory as its first argument. It checks the MinGW compiler, community triplet, and host-side autotools before invoking vcpkg. Its CMake configure explicitly selects the MinGW C++ compiler for the application and chain-loads vcpkg's MinGW toolchain for cross-build configuration, rather than allowing CMake to fall back to the Linux host compiler. `scripts/package-windows-mingw.sh <build-dir> <vcpkg-root> <output-zip>` can package an existing cross-build. It collects MinGW runtime DLLs from the compiler lookup, `/usr/<compiler-target>/bin`, or `MINGW_RUNTIME_DIR`. The ZIP has `retro-roulette.exe` and its runtime DLLs/plugins at the archive root, plus the `share/` build support; extract the whole folder before launching. It contains no ROMs. MinGW builds are not MSVC builds; native game runners on Windows require the MSVC tools described in the [Windows Guide](WINDOWS_GUIDE.md).
+When targeting Windows from Linux, the common builder automatically uses an existing `~/vcpkg` checkout. For a checkout elsewhere, set `VCPKG_ROOT` or pass `--vcpkg-root PATH`, for example `VCPKG_ROOT="$HOME/vcpkg" python3 scripts/build.py --target all`. If vcpkg is not installed yet, add `--bootstrap-vcpkg` (which clones and bootstraps it under `~/vcpkg`). For a Windows cross-build alone, run `bash scripts/build-windows-mingw.sh`. The script defaults to `~/vcpkg` and `build-win64/`; override those with `VCPKG_ROOT` and `MINGW_BUILD_DIR`, or pass a build directory as its first argument. It checks the MinGW compiler, community triplet, and host-side autotools before invoking vcpkg. Its CMake configure explicitly selects the MinGW C++ compiler for the application and chain-loads vcpkg's MinGW toolchain for cross-build configuration, rather than allowing CMake to fall back to the Linux host compiler. `scripts/package-windows-mingw.sh <build-dir> <vcpkg-root> <output-zip>` can package an existing cross-build. It collects MinGW runtime DLLs from the compiler lookup, `/usr/<compiler-target>/bin`, or `MINGW_RUNTIME_DIR`. The ZIP has `retro-roulette.exe` and its runtime DLLs/plugins at the archive root, plus the `share/` build support; extract the whole folder before launching. It contains no ROMs. MinGW builds are not MSVC builds; native game runners on Windows require the MSVC tools described in the [Windows Guide](WINDOWS_GUIDE.md).
 
 ## Development tests
 
