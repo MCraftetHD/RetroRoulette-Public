@@ -74,4 +74,5 @@ cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DBUILD_TESTING=OFF
 
 cmake --build "$build_dir" --parallel "${JOBS:-$(nproc)}"
-echo "Windows x64 executable: $build_dir/retro-roulette.exe"
+"$repo_root/scripts/deploy-windows-mingw.sh" "$build_dir" "$VCPKG_ROOT"
+echo "Windows x64 executable with Qt runtime: $build_dir/retro-roulette.exe"
