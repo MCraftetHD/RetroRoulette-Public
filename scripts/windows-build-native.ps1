@@ -34,7 +34,9 @@ function Refresh-ProcessPath {
         (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\Scripts'),
         (Join-Path $env:ProgramFiles 'Python313'),
         (Join-Path $env:ProgramFiles 'Python313\Scripts'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\CMake\bin'),
         (Join-Path $env:ProgramFiles 'CMake\bin'),
+        (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin'),
         (Join-Path $env:ProgramFiles 'Git\cmd'),
         (Join-Path $env:ProgramFiles 'Git\bin'),
         (Join-Path $env:ProgramFiles 'Git\usr\bin'),
@@ -59,15 +61,53 @@ function Install-WingetPackage([string]$Id, [string]$Override = '') {
     $arguments = @('install', '--exact', '--id', $Id, '--silent', '--accept-source-agreements', '--accept-package-agreements')
     if ($Override) { $arguments += @('--override', $Override) }
     & $script:Winget @arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "winget could not install $Id (exit code $LASTEXITCODE). Approve any Windows/UAC prompt, or use the official links in the Windows guide and retry."
+    $exitCode = $LASTEXITCODE
+    if ($exitCode -eq -1978335189) {
+        # 0x8A15002B: winget found an installed package but no newer version.
+        # Retry with --force because the installed app may be unregistered on PATH.
+        Write-Host "$Id is registered as installed, but winget found no upgrade; retrying as a repair/reinstall." -ForegroundColor Yellow
+        $forceArguments = @($arguments) + @('--force')
+        & $script:Winget @forceArguments
+        $exitCode = $LASTEXITCODE
+    }
+    if ($exitCode -ne 0) {
+        throw "winget could not install $Id (exit code $exitCode). Approve any Windows/UAC prompt, or use the official links in the Windows guide and retry."
     }
 }
 
-function Test-CMake321 {
+function Find-CMakeExecutable {
     $command = Get-Command 'cmake.exe' -ErrorAction SilentlyContinue
-    if (-not $command) { return $false }
-    $text = & $command.Source --version 2>$null | Select-Object -First 1
+    if ($command) { return $command.Source }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\CMake\bin\cmake.exe'),
+        (Join-Path $env:ProgramFiles 'CMake\bin\cmake.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin\cmake.exe')
+    )
+    foreach ($key in @(
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )) {
+        foreach ($entry in @(Get-ItemProperty -Path $key -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match '^CMake( |$)' })) {
+            $installLocation = [string]$entry.InstallLocation
+            if ($installLocation) {
+                $candidates += (Join-Path $installLocation 'bin\cmake.exe')
+                $candidates += (Join-Path $installLocation 'cmake.exe')
+            }
+        }
+    }
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    return $null
+}
+
+function Test-CMake321 {
+    $cmake = Find-CMakeExecutable
+    if (-not $cmake) { return $false }
+    $cmakeDirectory = Split-Path -Parent $cmake
+    if (($env:Path -split ';') -notcontains $cmakeDirectory) { $env:Path = "$cmakeDirectory;$env:Path" }
+    $text = & $cmake --version 2>$null | Select-Object -First 1
     if ($text -notmatch 'cmake version (\d+)\.(\d+)') { return $false }
     $major = [int]$Matches[1]
     $minor = [int]$Matches[2]
@@ -151,7 +191,11 @@ function Ensure-Prerequisites {
     $script:Winget = Get-Winget
     Refresh-ProcessPath
 
-    if (-not (Test-CMake321)) { Install-WingetPackage 'Kitware.CMake' }
+    if (-not (Test-CMake321)) {
+        Install-WingetPackage 'Kitware.CMake'
+    } else {
+        Write-Host "Using CMake at $(Find-CMakeExecutable)"
+    }
     Refresh-ProcessPath
     if (-not (Test-Python311)) { Install-WingetPackage 'Python.Python.3.13' }
     Refresh-ProcessPath
