@@ -44,6 +44,11 @@ add_executable(retro-roulette
   src/shared_seed.hpp
 )
 target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::WebSockets)
+if(WIN32)
+  # Build a GUI-subsystem executable so launching it from Explorer does not
+  # open a blank console window behind the Qt launcher.
+  set_target_properties(retro-roulette PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 target_compile_definitions(retro-roulette PRIVATE
   RR_VERSION="${PROJECT_VERSION}"
   RR_NESRECOMP_SOURCE_DIR="${NESRECOMP_SOURCE_DIR}"

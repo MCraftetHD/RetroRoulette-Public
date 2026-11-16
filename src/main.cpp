@@ -144,6 +144,7 @@ QString nesrecompRoot() {
 #endif
     const QString appDir = QCoreApplication::applicationDirPath();
     candidates << appDir + "/nesrecomp";
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette/nesrecomp");
     candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/nesrecomp");
     for (const auto& candidate : candidates) {
         if (QFileInfo::exists(candidate + "/runner/cyc/project/CMakeLists.txt")) return QDir::cleanPath(candidate);
@@ -157,6 +158,7 @@ QString snesrecompRoot() {
 #endif
     const QString appDir = QCoreApplication::applicationDirPath();
     candidates << appDir + "/snesrecomp";
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette/snesrecomp");
     candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/snesrecomp");
     for (const auto& candidate : candidates) {
         if (QFileInfo::exists(candidate + "/runner/runner.cmake") &&
@@ -171,6 +173,7 @@ QString supportRoot() {
     candidates << QString::fromUtf8(RR_SUPPORT_DIR);
 #endif
     const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette");
     candidates << QDir::cleanPath(appDir + "/../share/retro-roulette");
     for (const auto& candidate : candidates) {
         if (QFileInfo::exists(candidate + "/cmake/retro_roulette_runner_audio.cmake")) return QDir::cleanPath(candidate);
@@ -3461,6 +3464,13 @@ private:
             buildAllNativeButton_->setEnabled(!games_.empty() && !buildAllRunning_);
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
+        // Rows can switch from catalog-only to installed after a ROM import.
+        // Remove old index widgets as well as items before reusing row indices;
+        // otherwise a transparent QLabel can reveal stale star text underneath.
+        for (int row = 0; row < table_->rowCount(); ++row)
+            for (int column = 0; column < table_->columnCount(); ++column)
+                if (table_->cellWidget(row, column)) table_->removeCellWidget(row, column);
+        table_->clearContents();
         struct LibraryRow { const rr::Game* game; const rr::SupportedRom* missing; };
         std::vector<LibraryRow> order;
         order.reserve(games_.size() + rr::supportedRoms().size());
@@ -4069,7 +4079,13 @@ private:
                 if (ok && resultFile.open(QIODevice::ReadOnly))
                     result = QJsonDocument::fromJson(resultFile.readAll()).object();
                 if (!ok || result.isEmpty()) {
-                    const QString message = QString("SNESRecomp failed (exit %1). See the build output for missing tools or generation errors.").arg(code);
+#ifdef Q_OS_WIN
+                    const QString message = code == 9009
+                        ? QStringLiteral("SNESRecomp could not find a required Windows command (exit 9009). Check the output above; install CMake, Python 3.11+, Git for Windows/Git Bash, Rust/Cargo, and the Visual Studio C++ workload, then relaunch from Developer PowerShell.")
+                        : QString("SNESRecomp failed (exit %1). Check the output above for a missing tool or generation error.").arg(code);
+#else
+                    const QString message = QString("SNESRecomp failed (exit %1). Check the output above for a missing tool or generation error.").arg(code);
+#endif
                     outputView->appendPlainText("\n" + message);
                     if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
                     finishDialog();
@@ -4157,7 +4173,13 @@ private:
         }
         const QString cmake = QStandardPaths::findExecutable("cmake");
         if (cmake.isEmpty()) {
-            reportBuildError("CMake is required", "Install CMake to compile a native game from this ROM.");
+#ifdef Q_OS_WIN
+            reportBuildError("CMake is required",
+                "CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload, then restart Retro Roulette from Developer PowerShell. "
+                "SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo.");
+#else
+            reportBuildError("CMake is required", "CMake was not found on PATH. Install CMake and a C++ toolchain, then retry the native build.");
+#endif
             return;
         }
         QString buildRomPath;
@@ -4335,6 +4357,17 @@ private:
     }
     void startBuildAllNative() {
         if (buildAllRunning_ || games_.empty()) return;
+        if (QStandardPaths::findExecutable("cmake").isEmpty()) {
+#ifdef Q_OS_WIN
+            QMessageBox::warning(this, "CMake is required",
+                "Build All cannot start because CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload, then restart Retro Roulette from Developer PowerShell. "
+                "SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo.");
+#else
+            QMessageBox::warning(this, "CMake is required",
+                "Build All cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
+#endif
+            return;
+        }
         const QString modeText = nativeBuildMode_ == 1
             ? QStringLiteral("up to two builds simultaneously (Experimental)")
             : QStringLiteral("one at a time");
