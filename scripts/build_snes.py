@@ -49,7 +49,14 @@ def run(command: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None
 def find_bash() -> str:
     candidates = [os.environ.get("BASH", ""), shutil.which("bash") or "", shutil.which("bash.exe") or ""]
     if os.name == "nt":
-        for root in (os.environ.get("ProgramFiles", "C:/Program Files"), os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")):
+        roots = [
+            os.environ.get("ProgramFiles", "C:/Program Files"),
+            os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"),
+        ]
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            roots.append(str(pathlib.Path(local_app_data) / "Programs"))
+        for root in roots:
             candidates.extend((
                 str(pathlib.Path(root) / "Git" / "bin" / "bash.exe"),
                 str(pathlib.Path(root) / "Git" / "usr" / "bin" / "bash.exe"),

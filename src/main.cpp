@@ -4361,6 +4361,8 @@ private:
         if (!QStandardPaths::findExecutable("bash.exe").isEmpty() ||
             !QStandardPaths::findExecutable("bash").isEmpty()) return true;
         QStringList roots{qEnvironmentVariable("ProgramFiles"), qEnvironmentVariable("ProgramFiles(x86)")};
+        const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+        if (!localAppData.isEmpty()) roots << QDir(localAppData).filePath("Programs");
         for (const auto& root : roots) {
             if (root.isEmpty()) continue;
             if (QFileInfo::exists(QDir(root).filePath("Git/bin/bash.exe")) ||
