@@ -16,6 +16,7 @@ need_command() {
 
 [[ "$(uname -s)" == Linux ]] || fail "This script cross-compiles Windows on a Linux host. On Windows, use scripts/build.py --target native."
 [[ -x "$VCPKG_ROOT/vcpkg" ]] || fail "vcpkg executable not found at $VCPKG_ROOT/vcpkg; bootstrap vcpkg first."
+[[ -f "$VCPKG_ROOT/scripts/toolchains/mingw.cmake" ]] || fail "vcpkg MinGW toolchain is missing at $VCPKG_ROOT/scripts/toolchains/mingw.cmake. Update or repair the vcpkg checkout."
 [[ -f "$VCPKG_ROOT/triplets/community/$triplet.cmake" ]] || fail "vcpkg community triplet $triplet.cmake is missing under $VCPKG_ROOT/triplets/community. Update vcpkg or initialize its community triplets."
 
 need_command cmake
@@ -59,6 +60,7 @@ fi
 
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+    -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/toolchains/mingw.cmake" \
     -DVCPKG_TARGET_TRIPLET="$triplet" \
     -DVCPKG_HOST_TRIPLET="$host_triplet" \
     -DVCPKG_OVERLAY_TRIPLETS="$VCPKG_ROOT/triplets/community" \
