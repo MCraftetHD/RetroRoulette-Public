@@ -258,6 +258,10 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
 }
+QString buildFlavorDirectoryKey(const QString& buildFlavor) {
+    // Keep deeply nested MSBuild intermediates below Windows' legacy MAX_PATH limit.
+    return QString::fromLatin1(QCryptographicHash::hash(buildFlavor.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
     QFile source(sourcePath);
@@ -4487,7 +4491,8 @@ private:
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavorDirectoryKey(buildFlavor);
+        writeDiagnosticMessage(QString("SNES native build directory: %1").arg(buildDir), "native-build");
         if (!QDir().mkpath(buildDir)) {
             const QString message = "The private native-build directory could not be created.";
             if (closeWhenDone && buildAllRunning_) {
@@ -4689,7 +4694,8 @@ private:
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavor;
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavorDirectoryKey(buildFlavor);
+        writeDiagnosticMessage(QString("NES native build directory: %1").arg(buildDir), "native-build");
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
         QString patchedRunnerSource;
         QString patchedHostSource;
