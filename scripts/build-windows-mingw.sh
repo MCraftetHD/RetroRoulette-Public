@@ -6,6 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VCPKG_ROOT="$(cd "$VCPKG_ROOT" && pwd)"
 build_dir="${1:-$repo_root/build-win64}"
 triplet="x64-mingw-dynamic"
+host_triplet="x64-linux-dynamic"
 mingw_cxx="${MINGW_CXX:-x86_64-w64-mingw32-g++}"
 
 fail() { echo "error: $*" >&2; exit 1; }
@@ -31,8 +32,10 @@ if ! command -v nasm >/dev/null 2>&1; then
     exit 1
 fi
 
-# vcpkg builds host-side Qt tools (including gperf) for x64-linux as well as
-# the Windows target. These autotools are host prerequisites, not MinGW ports.
+# Qt Declarative only adds qmltime when Qt is built with shared libraries.
+# Use a dynamic Linux host triplet so the host Qt package contains qmltime as
+# well as other host-side tools; x64-linux defaults to static libraries.
+# These autotools are host prerequisites, not MinGW ports.
 missing_tools=()
 for tool in autoconf automake autoreconf libtoolize; do
     command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
@@ -47,17 +50,17 @@ if ((${#missing_tools[@]})); then
 fi
 
 # Include the special [core] feature to suppress qtbase's default feature set.
-# Its Windows-only windeployqt feature must not be propagated to x64-linux
-# host dependencies; the package script deploys the Windows runtime manually.
+# Its Windows-only windeployqt feature must not be propagated to Linux host
+# dependencies; the package script deploys the Windows runtime manually.
 "$VCPKG_ROOT/vcpkg" install 'qtbase[core,widgets,network]' qtmultimedia qtwebsockets \
     --triplet "$triplet" \
-    --host-triplet x64-linux \
+    --host-triplet "$host_triplet" \
     --overlay-triplets "$VCPKG_ROOT/triplets/community"
 
 cmake -S "$repo_root" -B "$build_dir" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
     -DVCPKG_TARGET_TRIPLET="$triplet" \
-    -DVCPKG_HOST_TRIPLET=x64-linux \
+    -DVCPKG_HOST_TRIPLET="$host_triplet" \
     -DVCPKG_OVERLAY_TRIPLETS="$VCPKG_ROOT/triplets/community" \
     -DVCPKG_APPLOCAL_DEPS=OFF \
     -DCMAKE_BUILD_TYPE=Release \
