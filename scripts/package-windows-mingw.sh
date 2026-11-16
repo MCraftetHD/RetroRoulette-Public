@@ -74,6 +74,10 @@ for runtime_dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
     cp -f "$runtime_path" "$package/bin/"
 done
 
+# Put the launcher and its runtime dependencies at the archive root for easy launch.
+cp -a "$package/bin/." "$package/"
+rm -rf "$package/bin"
+
 cp -f "$repo_root/README.md" "$package/README.md"
 cp -f "$repo_root/docs/WINDOWS_GUIDE.md" "$package/WINDOWS_GUIDE.md"
 
