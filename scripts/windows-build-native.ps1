@@ -41,6 +41,9 @@ function Refresh-ProcessPath {
         (Join-Path $env:ProgramFiles 'Git\cmd'),
         (Join-Path $env:ProgramFiles 'Git\bin'),
         (Join-Path $env:ProgramFiles 'Git\usr\bin'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Git\usr\bin'),
         (Join-Path $env:USERPROFILE '.cargo\bin')
     )
     $validExtra = @($extra | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
@@ -276,6 +279,35 @@ function Start-NativeBuildWorker {
         $name = $line.Substring(0, $separator)
         $value = $line.Substring($separator + 1)
         [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    }
+
+    # VsDevCmd can rebuild PATH; restore the per-user Git and Rust locations
+    # explicitly so the worker's Qt checks and SNES Python build see them too.
+    $toolPathEntries = @()
+    $gitRoots = @()
+    if ($env:ProgramFiles) { $gitRoots += (Join-Path $env:ProgramFiles 'Git') }
+    if (${env:ProgramFiles(x86)}) { $gitRoots += (Join-Path ${env:ProgramFiles(x86)} 'Git') }
+    if ($env:LOCALAPPDATA) { $gitRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Git') }
+    foreach ($gitRoot in $gitRoots) {
+        foreach ($suffix in @('cmd', 'bin', 'usr\bin')) {
+            $candidate = Join-Path $gitRoot $suffix
+            if (Test-Path -LiteralPath $candidate) { $toolPathEntries += $candidate }
+        }
+    }
+    if ($env:USERPROFILE) {
+        $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+        if (Test-Path -LiteralPath $cargoBin) { $toolPathEntries += $cargoBin }
+    }
+    $workerPathEntries = @($toolPathEntries + @($env:Path -split ';' | Where-Object { $_ }))
+    $env:Path = ($workerPathEntries | Select-Object -Unique) -join ';'
+    if ($IncludeSnes) {
+        foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe')) {
+            $tool = Get-Command $toolName -ErrorAction SilentlyContinue
+            if (-not $tool) {
+                throw "The build-worker PATH does not contain $toolName after preparing the Visual Studio environment. Install the missing Git for Windows or Rust tool, then retry."
+            }
+            Write-Host ('SNES build worker tool {0}: {1}' -f $toolName, $tool.Source)
+        }
     }
 
     Write-Step 'Opening a separate Retro Roulette build window'
