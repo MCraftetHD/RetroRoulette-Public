@@ -137,8 +137,13 @@ void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
     if (logDirectory.isEmpty()) logDirectory = QCoreApplication::applicationDirPath();
     QDir().mkpath(logDirectory);
     const QString path = logDirectory + "/retro-roulette.log";
+    const QString previousPath = path + ".1";
+    if (QFileInfo::exists(path) && QFileInfo(path).size() > 2 * 1024 * 1024) {
+        QFile::remove(previousPath);
+        QFile::rename(path, previousPath);
+    }
     diagnosticLogFile.setFileName(path);
-    if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
         std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
                      path.toLocal8Bit().constData(), diagnosticLogFile.errorString().toLocal8Bit().constData());
         std::fflush(stderr);
@@ -4358,11 +4363,22 @@ private:
         else arguments << "-GameId" << gameId;
         if (includeSnes) arguments << "-IncludeSnes";
         if (decompileOnly) arguments << "-DecompileOnly";
-        if (!QProcess::startDetached(powershell, arguments)) {
+        QProcess setupProcess;
+        setupProcess.setProgram(powershell);
+        setupProcess.setArguments(arguments);
+        setupProcess.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* createArgs) {
+            // Explicitly show a console for PowerShell when launched from our GUI-subsystem app.
+            createArgs->flags &= ~0x08000000u; // CREATE_NO_WINDOW
+            createArgs->flags |= 0x00000010u;  // CREATE_NEW_CONSOLE
+        });
+        qInfo().noquote() << "Starting native-build setup with" << powershell << "and helper" << script;
+        qint64 setupProcessId = 0;
+        if (!setupProcess.startDetached(&setupProcessId)) {
             QMessageBox::critical(this, "Could not open PowerShell",
                 "Retro Roulette could not open the Windows build window. Check that Windows PowerShell is available and retry.");
             return false;
         }
+        qInfo() << "Windows native-build PowerShell process started with PID" << setupProcessId;
         statusBar()->showMessage("PowerShell is preparing the native build. Follow the new window and approve any Windows installer prompt.", 10000);
         QTimer::singleShot(250, this, [this] { close(); });
         return true;
