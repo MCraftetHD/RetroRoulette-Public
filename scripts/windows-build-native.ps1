@@ -280,10 +280,20 @@ function Start-NativeBuildWorker {
 
     Write-Step 'Opening a separate Retro Roulette build window'
     Write-Host 'The original launcher will stay open. Follow the new build window until the builds finish.'
-    $worker = Start-Process -FilePath $LauncherPath -ArgumentList $workerArguments -PassThru -Wait
+    $worker = Start-Process -FilePath $LauncherPath -ArgumentList $workerArguments -PassThru
     if (-not $worker) { throw 'Windows could not start the Retro Roulette build worker.' }
-    Write-Host "Build worker exited with code $($worker.ExitCode)."
-    return $worker.ExitCode
+    try {
+        # Start-Process -Wait waits for the entire descendant process tree. MSBuild
+        # may leave reusable worker nodes alive after CMake and the launcher have
+        # finished, so wait only for the launcher worker PID instead.
+        $worker.WaitForExit()
+        $worker.Refresh()
+        $workerExitCode = $worker.ExitCode
+    } finally {
+        $worker.Dispose()
+    }
+    Write-Host "Build worker exited with code $workerExitCode."
+    return $workerExitCode
 }
 
 $success = $false
