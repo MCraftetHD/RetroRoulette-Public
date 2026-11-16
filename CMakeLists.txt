@@ -80,18 +80,17 @@ install(FILES cmake/retro_roulette_runner_audio.cmake DESTINATION share/retro-ro
 # Ship the pinned NES and SNES framework source/toolchain code, not cartridge
 # images. The launcher needs these sources when a player builds from their own
 # exact ROM. Preserve upstream licenses and source notices.
-install(DIRECTORY "${NESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/nesrecomp
+install(DIRECTORY "${NESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/nesrecomp COMPONENT RuntimeSupport
   PATTERN ".git" EXCLUDE
   PATTERN ".github" EXCLUDE
   PATTERN "docs" EXCLUDE
   PATTERN "tests" EXCLUDE
-  COMPONENT RuntimeSupport
 )
 # SNES projects are scaffolded in app data from the user's exact verified ROM.
 # Ship the pinned framework and project wizard, but not its git metadata,
 # large validation fixtures, docs, or tests.
 if(RR_HAVE_SNESRECOMP)
-  install(DIRECTORY "${SNESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/snesrecomp
+  install(DIRECTORY "${SNESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/snesrecomp COMPONENT RuntimeSupport
     PATTERN ".git" EXCLUDE
     PATTERN ".github" EXCLUDE
     PATTERN "docs" EXCLUDE
@@ -102,7 +101,6 @@ if(RR_HAVE_SNESRECOMP)
     PATTERN "__pycache__" EXCLUDE
     PATTERN "*.pyc" EXCLUDE
     PATTERN "target" EXCLUDE
-    COMPONENT RuntimeSupport
   )
 endif()
 install(FILES scripts/build_snes.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
