@@ -4310,9 +4310,24 @@ private:
         return major > 3 || (major == 3 && minor >= 21);
     }
     QString findPythonExecutable() const {
-        QString python = QStandardPaths::findExecutable("python3");
-        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
-        return python;
+#ifdef Q_OS_WIN
+        const QStringList names{"python.exe", "python3.exe", "python", "python3"};
+#else
+        const QStringList names{"python3", "python"};
+#endif
+        for (const auto& name : names) {
+            const QString python = QStandardPaths::findExecutable(name);
+            if (python.isEmpty()) continue;
+#ifdef Q_OS_WIN
+            if (python.contains(QStringLiteral("/WindowsApps/"), Qt::CaseInsensitive) ||
+                python.contains(QStringLiteral("\\WindowsApps\\"), Qt::CaseInsensitive)) {
+                writeDiagnosticMessage(QString("Ignoring Microsoft Store Python alias: %1").arg(python), "native-build");
+                continue;
+            }
+#endif
+            return python;
+        }
+        return {};
     }
     bool hasPython311() const {
         const QString python = findPythonExecutable();
@@ -4521,8 +4536,7 @@ private:
             }
             return;
         }
-        QString python = QStandardPaths::findExecutable("python3");
-        if (python.isEmpty()) python = QStandardPaths::findExecutable("python");
+        const QString python = findPythonExecutable();
         if (python.isEmpty()) {
             QMessageBox::critical(this, "Python 3 is required",
                 "SNESRecomp needs Python 3 to generate native code from this ROM.");
@@ -4700,6 +4714,10 @@ private:
         }
         const QStringList missingTools = missingWindowsBuildToolLinks(game->console == "SNES");
         if (!missingTools.isEmpty()) {
+            QStringList missingSummary = missingTools;
+            for (auto& item : missingSummary) item.remove(QRegularExpression(QStringLiteral("<[^>]*>")));
+            writeDiagnosticMessage(QString("Native worker cannot resolve required tools: %1")
+                .arg(missingSummary.join("; ")), "native-build", true);
             if (closeWhenDone && buildAllRunning_) {
                 buildAllFailures_.append(gameTitle + ": required Windows build tools are still missing.");
                 QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });

@@ -10,6 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:Winget = $null
+$script:PythonExecutable = $null
 $script:TranscriptStarted = $false
 $logDirectory = Join-Path $env:LOCALAPPDATA 'RetroRoulette\RetroRoulette'
 $script:TranscriptPath = Join-Path $logDirectory 'windows-native-build.log'
@@ -130,12 +131,16 @@ function Test-CMake321 {
 }
 
 function Test-Python311 {
-    $check = 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
+    $script:PythonExecutable = $null
+    $check = 'import sys; print(sys.executable); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
     $launcher = Get-Command 'py.exe' -ErrorAction SilentlyContinue
     if ($launcher -and $launcher.Source -and $launcher.Source -notmatch '(?i)\\WindowsApps\\') {
         try {
-            & $launcher.Source -3 -c $check *> $null
-            if ($LASTEXITCODE -eq 0) { return $true }
+            $pythonPath = & $launcher.Source -3 -c $check 2>$null
+            if ($LASTEXITCODE -eq 0 -and $pythonPath) {
+                $script:PythonExecutable = ([string]($pythonPath | Select-Object -Last 1)).Trim()
+                return $true
+            }
         } catch {
             Write-Host "Python launcher check failed; continuing with direct Python checks: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -148,8 +153,11 @@ function Test-Python311 {
             continue
         }
         try {
-            & $command.Source -c $check *> $null
-            if ($LASTEXITCODE -eq 0) { return $true }
+            $pythonPath = & $command.Source -c $check 2>$null
+            if ($LASTEXITCODE -eq 0 -and $pythonPath) {
+                $script:PythonExecutable = ([string]($pythonPath | Select-Object -Last 1)).Trim()
+                return $true
+            }
         } catch {
             Write-Host "Python check for $($command.Source) failed: $($_.Exception.Message)" -ForegroundColor Yellow
         }
@@ -288,6 +296,12 @@ function Start-NativeBuildWorker {
     if ($env:ProgramFiles) { $gitRoots += (Join-Path $env:ProgramFiles 'Git') }
     if (${env:ProgramFiles(x86)}) { $gitRoots += (Join-Path ${env:ProgramFiles(x86)} 'Git') }
     if ($env:LOCALAPPDATA) { $gitRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Git') }
+    $pythonRoots = @()
+    if ($env:LOCALAPPDATA) { $pythonRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313') }
+    if ($env:ProgramFiles) { $pythonRoots += (Join-Path $env:ProgramFiles 'Python313') }
+    foreach ($pythonRoot in $pythonRoots) {
+        if (Test-Path -LiteralPath $pythonRoot) { $toolPathEntries += $pythonRoot }
+    }
     foreach ($gitRoot in $gitRoots) {
         foreach ($suffix in @('cmd', 'bin', 'usr\bin')) {
             $candidate = Join-Path $gitRoot $suffix
@@ -298,10 +312,14 @@ function Start-NativeBuildWorker {
         $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
         if (Test-Path -LiteralPath $cargoBin) { $toolPathEntries += $cargoBin }
     }
+    if ($script:PythonExecutable -and (Test-Path -LiteralPath $script:PythonExecutable)) {
+        $pythonBin = Split-Path -Parent $script:PythonExecutable
+        if ($pythonBin) { $toolPathEntries += $pythonBin }
+    }
     $workerPathEntries = @($toolPathEntries + @($env:Path -split ';' | Where-Object { $_ }))
     $env:Path = ($workerPathEntries | Select-Object -Unique) -join ';'
     if ($IncludeSnes) {
-        foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe')) {
+        foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe', 'python.exe')) {
             $tool = Get-Command $toolName -ErrorAction SilentlyContinue
             if (-not $tool) {
                 throw "The build-worker PATH does not contain $toolName after preparing the Visual Studio environment. Install the missing Git for Windows or Rust tool, then retry."
