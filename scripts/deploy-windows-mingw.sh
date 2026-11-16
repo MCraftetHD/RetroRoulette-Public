@@ -46,7 +46,16 @@ fi
 find "$vcpkg_prefix/bin" -maxdepth 1 -type f -iname '*.dll' -exec cp -f '{}' "$build_dir/" \;
 rm -rf "$build_dir/plugins"
 mkdir -p "$build_dir/plugins"
-cp -a "$plugin_root/." "$build_dir/plugins/"
+# Keep only Qt plugin families used by this Widgets launcher. Copying the
+# entire vcpkg plugin tree also ships design-time, SQL, QML, and other plugins
+# that this application never loads; those add archive size and AV scan work
+# at launch. Multimedia is required for user-provided sound previews/playback.
+for plugin_family in platforms multimedia imageformats iconengines tls networkinformation; do
+    if [[ -d "$plugin_root/$plugin_family" ]]; then
+        mkdir -p "$build_dir/plugins/$plugin_family"
+        cp -a "$plugin_root/$plugin_family/." "$build_dir/plugins/$plugin_family/"
+    fi
+done
 cat > "$build_dir/qt.conf" <<'EOF'
 [Paths]
 Prefix=.

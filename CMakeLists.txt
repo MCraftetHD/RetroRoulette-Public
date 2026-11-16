@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.13.8 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.13.9 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -85,6 +85,7 @@ install(DIRECTORY "${NESRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/ne
   PATTERN ".github" EXCLUDE
   PATTERN "docs" EXCLUDE
   PATTERN "tests" EXCLUDE
+  PATTERN "x86" EXCLUDE
 )
 # SNES projects are scaffolded in app data from the user's exact verified ROM.
 # Ship the pinned framework and project wizard, but not its git metadata,
@@ -101,6 +102,7 @@ if(RR_HAVE_SNESRECOMP)
     PATTERN "__pycache__" EXCLUDE
     PATTERN "*.pyc" EXCLUDE
     PATTERN "target" EXCLUDE
+    PATTERN "x86" EXCLUDE
   )
 endif()
 install(FILES scripts/build_snes.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
