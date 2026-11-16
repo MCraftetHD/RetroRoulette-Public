@@ -2811,6 +2811,9 @@ public:
 
     void startNativeBuildWorker(const QString& gameId, bool buildAll, bool decompileOnly) {
 #ifdef Q_OS_WIN
+        writeDiagnosticMessage(buildAll
+            ? QStringLiteral("Native build worker initializing a full-library queue")
+            : QString("Native build worker initializing game %1").arg(gameId), "native-build");
         nativeBuildWorkerMode_ = true;
         nativeBuildWorkerDecompileOnly_ = decompileOnly;
         nativeBuildMode_ = 0; // Keep a one-click full-library build within ordinary memory limits.
@@ -2821,11 +2824,14 @@ public:
             buildAllIds_.push_back(ss(gameId));
         }
         if (buildAllIds_.empty()) {
+            writeDiagnosticMessage(buildAll ? "Native build worker found no installed games."
+                                            : "Native build worker could not find the requested game.", "native-build", true);
             qCritical().noquote() << (buildAll ? "No installed games are available to build."
                                                : "The requested game is no longer installed in the library.");
             QCoreApplication::exit(1);
             return;
         }
+        writeDiagnosticMessage(QString("Native build queue contains %1 game(s)").arg(buildAllIds_.size()), "native-build");
         buildAllFailures_.clear();
         buildAllIndex_ = 0;
         buildAllActive_ = 0;
@@ -4356,31 +4362,59 @@ private:
                 "Windows PowerShell could not be found on PATH or under the Windows system directory.");
             return false;
         }
+        if (nativeBuildSetupProcess_ && nativeBuildSetupProcess_->state() != QProcess::NotRunning) {
+            statusBar()->showMessage("A native build is already running in its separate build window.", 10000);
+            return true;
+        }
         QStringList arguments{"-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
-                              "-Launcher", QCoreApplication::applicationFilePath(),
-                              "-WaitForProcessId", QString::number(QCoreApplication::applicationPid())};
+                              "-Launcher", QCoreApplication::applicationFilePath()};
         if (buildAll) arguments << "-BuildAll";
         else arguments << "-GameId" << gameId;
         if (includeSnes) arguments << "-IncludeSnes";
         if (decompileOnly) arguments << "-DecompileOnly";
-        QProcess setupProcess;
-        setupProcess.setProgram(powershell);
-        setupProcess.setArguments(arguments);
-        setupProcess.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* createArgs) {
-            // Explicitly show a console for PowerShell when launched from our GUI-subsystem app.
+        auto* setupProcess = new QProcess(this);
+        nativeBuildSetupProcess_ = setupProcess;
+        setupProcess->setProgram(powershell);
+        setupProcess->setArguments(arguments);
+        setupProcess->setProcessChannelMode(QProcess::ForwardedChannels);
+        setupProcess->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* createArgs) {
+            // Give PowerShell the new console's standard handles, rather than QProcess pipes.
             createArgs->flags &= ~0x08000000u; // CREATE_NO_WINDOW
             createArgs->flags |= 0x00000010u;  // CREATE_NEW_CONSOLE
+            createArgs->startupInfo->dwFlags &= ~0x00000100u; // STARTF_USESTDHANDLES
         });
-        qInfo().noquote() << "Starting native-build setup with" << powershell << "and helper" << script;
-        qint64 setupProcessId = 0;
-        if (!setupProcess.startDetached(&setupProcessId)) {
+        connect(setupProcess, &QProcess::started, this, [this, setupProcess, powershell, script] {
+            writeDiagnosticMessage(QString("Native-build setup started (pid %1); PowerShell: %2; helper: %3")
+                .arg(setupProcess->processId()).arg(powershell, script), "native-build");
+        });
+        connect(setupProcess, &QProcess::errorOccurred, this, [this, setupProcess](QProcess::ProcessError error) {
+            writeDiagnosticMessage(QString("PowerShell setup process error %1: %2")
+                .arg(static_cast<int>(error)).arg(setupProcess->errorString()), "native-build", true);
+            if (error != QProcess::FailedToStart) return;
+            if (nativeBuildSetupProcess_ == setupProcess) nativeBuildSetupProcess_.clear();
             QMessageBox::critical(this, "Could not open PowerShell",
                 "Retro Roulette could not open the Windows build window. Check that Windows PowerShell is available and retry.");
-            return false;
-        }
-        qInfo() << "Windows native-build PowerShell process started with PID" << setupProcessId;
-        statusBar()->showMessage("PowerShell is preparing the native build. Follow the new window and approve any Windows installer prompt.", 10000);
-        QTimer::singleShot(250, this, [this] { close(); });
+            setupProcess->deleteLater();
+        });
+        connect(setupProcess, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this, setupProcess](int exitCode, QProcess::ExitStatus exitStatus) {
+            writeDiagnosticMessage(QString("PowerShell native-build workflow finished: %1, exit code %2")
+                .arg(exitStatus == QProcess::NormalExit ? QStringLiteral("normal exit") : QStringLiteral("crashed"))
+                .arg(exitCode), "native-build", exitStatus != QProcess::NormalExit || exitCode != 0);
+            if (nativeBuildSetupProcess_ == setupProcess) nativeBuildSetupProcess_.clear();
+            games_.clear();
+            useSelection_.clear();
+            loadLibrary();
+            refreshTable();
+            statusBar()->showMessage(exitStatus == QProcess::NormalExit && exitCode == 0
+                ? "Native build workflow finished. The library has been refreshed."
+                : "Native build workflow failed. See the native-build transcript in AppData.", 15000);
+            setupProcess->deleteLater();
+        });
+        writeDiagnosticMessage(QString("Launching native build: %1")
+            .arg(buildAll ? QStringLiteral("all games") : gameId), "native-build");
+        setupProcess->start();
+        statusBar()->showMessage("Native build setup is opening in a separate PowerShell window. Retro Roulette will remain open.", 10000);
         return true;
 #else
         Q_UNUSED(gameId);
@@ -4584,8 +4618,12 @@ private:
 
     void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
         auto* game = findGame(id);
-        if (!game) return;
+        if (!game) {
+            writeDiagnosticMessage(QString("Native build skipped: game id %1 is absent from the worker library.").arg(qs(id)), "native-build", true);
+            return;
+        }
         const QString gameTitle = qs(game->title);
+        writeDiagnosticMessage(QString("Preparing native build for %1 (%2)").arg(gameTitle, qs(game->id)), "native-build");
         auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
             if (closeWhenDone && buildAllRunning_) {
                 buildAllFailures_.append(gameTitle + ": " + message);
@@ -5121,6 +5159,7 @@ private:
 
     TwitchIntegration twitchIntegration_;
     QPointer<RunWindow> activeRun_;
+    QPointer<QProcess> nativeBuildSetupProcess_;
     QString twitchStatus_ = "Not connected";
     std::vector<rr::Game> games_;
     int goal_ = 30;
