@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-53"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-54"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1394,13 +1394,7 @@ GUEST_HEARTBEAT_HELPER = r"""/* Retro Roulette: bounded guest heartbeat (RR_VERB
 static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
 static int s_rr_beat_on = -1;
 
-static void rr_smw_step(void);
 static void rr_beat_frame(void) {
-  /* The launcher's hosted-game flow -- level injection, the lives clamp and the
-   * load hold -- is a feature, not a diagnostic: it ran only when RR_VERBOSE was
-   * set, which is why a normal run never saw any of it. One environment read
-   * per field is not a reason for that, so the step comes first. */
-  rr_smw_step();
   if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
   if (!s_rr_beat_on) return;
   if (++s_rr_beat_frames < 60u) return;
@@ -1489,22 +1483,21 @@ static bool s_wai_halted;
     )
 
 
-def patch_framework_present_hold(framework: pathlib.Path) -> None:
-    """Hold the presented picture across a level load.
+def patch_framework_smw_host(framework: pathlib.Path) -> None:
+    """Hosted Super Mario World: level injection, lives, and a still picture.
 
-    The hosted SMW flow starts a level by rewriting the level tables and forcing
-    $0100 = $0F from inside a running level. The guest then tears the old level
-    down and builds the new one a field at a time -- VRAM, CGRAM and the intro's
-    palette ramp -- and those fields are what a player sees as the background
-    flickering before the level settles. Keeping the *simulation* exact and the
-    *picture* still is the fix: the frame loop keeps running, and only the pixels
-    uploaded are the last complete frame, until rr_smw_present_hold() reports the
-    guest is back in a play mode with the screen lit.
+    One module with one entry point. The previous shape had this scattered
+    across two other patches and four blocks of file-scope state: level
+    injection, the lives counter and the load hold each carried their own
+    statics, the game addresses were bare hex, and the call sat inside the
+    heartbeat's verbose gate, so a run without logging did none of it. The
+    module below is a small guest-state machine -- environment once, then one
+    named function per concern, all driven by rr_smw_step -- and it owns its
+    own call site.
 
-    The hook goes in DrawPpuFrameWithPerf, immediately after the frame is
-    composed and before the "keep a copy of what was just presented" block --
-    so the held frame is the one kept, and the overlay backdrop stays consistent
-    with what the player saw.
+    It also owns the presenter's hook in host_main.c, because holding the
+    picture across a load is the same decision seen from the other side of the
+    frame loop.
     """
     def replace_once(relative: str, old: str, new: str) -> None:
         path = framework / relative
@@ -1516,6 +1509,313 @@ def patch_framework_present_hold(framework: pathlib.Path) -> None:
             )
         path.write_text(source.replace(old, new, 1), encoding="utf-8")
 
+    module = r'''/* ── Retro Roulette: hosted Super Mario World ───────────────────────────────
+ *
+ * The launcher names one level per stage (RR_SMW_TARGET_LEVEL). When the guest
+ * reaches a level, this module injects the named one, and around that it does
+ * the three things a roulette run needs:
+ *
+ *   lives    the run's hearts are the game's lives. They are only ever
+ *            lowered, so a death the guest performs stands and a 1-up cannot
+ *            buy the run more attempts than it has left.
+ *   picture  the picture stands still while the level is rebuilt. Those fields
+ *            -- VRAM and CGRAM a field at a time, the intro's palette ramping
+ *            up with them -- are what reads as background flicker at the start
+ *            of a level.
+ *   clear    a level clear is reported, for the launcher's auto-advance.
+ *
+ * Every game address below was read out of the exact catalogued ROM; the table
+ * in docs/SNES_PORT_STATUS.md ("Hosted Super Mario World") names the
+ * instruction that establishes each one. Nothing here guesses at an encoding:
+ * three lives were once written into the level timer by guessing.
+ *
+ * This is guest-state work, not interrupt work. It runs once per field from
+ * rr_beat_frame, before any diagnostic decides to stay quiet: it is a feature,
+ * and it used to run only under RR_VERBOSE.
+ */
+
+/* The game mode, and the four values this module acts on. $0B is what the
+ * death routine stores to go back to the map ($D0F8), so it means "the map is
+ * being loaded" as surely as $0F means "a level is". */
+#define RR_SMW_MODE            0x0100u
+#define RR_SMW_MODE_MAP_LOAD   0x0Bu
+#define RR_SMW_MODE_MAP        0x0Eu
+#define RR_SMW_MODE_LEVEL_LOAD 0x0Fu
+#define RR_SMW_MODE_LEVEL      0x14u
+
+/* Lives, stored as lives MINUS ONE: $D0D8 is DEC $0DBE / BPL, and the game-over
+ * test at $1772 reads $0DB4 and $0DB5 the same way. */
+#define RR_SMW_LIVES_MARIO     0x0DB4u
+#define RR_SMW_LIVES_LUIGI     0x0DB5u
+#define RR_SMW_LIVES_CURRENT   0x0DBEu
+
+/* The level table the loader reads, and the two flags the injection sets. */
+#define RR_SMW_LEVEL_TABLE_LO  0x19B8u
+#define RR_SMW_LEVEL_TABLE_HI  0x19D8u
+#define RR_SMW_LEVEL_TABLE_LEN 32u
+#define RR_SMW_LEVEL_TAIL      0x1B93u
+#define RR_SMW_LEVEL_ENTER     0x141Au
+
+/* Where the level was entered from. Zero routes the level-init music routine at
+ * $9717 through the music the loader chose; $E9 makes it force its own. */
+#define RR_SMW_LOAD_ORIGIN     0x0109u
+
+/* A clear: $1493 is the goaltape/keyhole, $0DD5 the level's exit type. */
+#define RR_SMW_CLEAR_FLAG      0x1493u
+#define RR_SMW_EXIT_TYPE       0x0DD5u
+
+/* A reload the guest starts from inside a level, and the flag that arms it. */
+#define RR_SMW_RELOAD_FLAG     0x0071u
+#define RR_SMW_RELOAD_ARM      0x1496u
+
+/* How long the picture may be held with no release in sight. */
+#define RR_SMW_HOLD_FIELDS     300u
+/* How many lit play fields end a hold: the load's fade-in, not a timer. */
+#define RR_SMW_HOLD_LIT        4u
+
+typedef struct RrSmw {
+  bool loaded;          /* the environment has been read                  */
+  bool enabled;         /* the launcher named a level                     */
+  bool auto_advance;    /* report a clear so the launcher can move on      */
+  int  target_level;    /* the level this stage plays, 0..$1FF            */
+  int  lives;           /* lives to hold the run to, 0 = the game's own   */
+  bool injected;        /* this stage's level has been forced             */
+  bool seen_map;        /* the guest has been on the map at least once    */
+  bool init_done;       /* the injected level has started                 */
+  bool completed;       /* a clear has been reported                      */
+  bool hold;            /* the picture is standing still                  */
+  unsigned hold_fields; /* fields spent holding                           */
+  unsigned hold_lit;    /* consecutive lit play fields                    */
+  unsigned hold_notes;  /* hold lines already printed                     */
+  unsigned lives_notes; /* lives lines already printed                    */
+} RrSmw;
+
+static RrSmw s_rr_smw;
+
+static void rr_smw_step(void);
+int rr_smw_present_hold(void);
+
+/* ── the environment, read once ─────────────────────────────────────────── */
+
+static void rr_smw_load(void) {
+  const char *env;
+  if (s_rr_smw.loaded) return;
+  s_rr_smw.loaded = true;
+  s_rr_smw.target_level = -1;
+  env = getenv("RR_SMW_TARGET_LEVEL");
+  if (env && *env) {
+    char *end = NULL;
+    const long value = strtol(env, &end, 16);
+    if (end != env && value >= 0 && value <= 0x1FF)
+      s_rr_smw.target_level = (int)value;
+  }
+  s_rr_smw.enabled = s_rr_smw.target_level >= 0;
+  if (!s_rr_smw.enabled) return;
+  env = getenv("RR_SMW_AUTO_ADVANCE");
+  s_rr_smw.auto_advance = env && *env && strcmp(env, "0") != 0;
+  env = getenv("RR_SMW_LIVES");
+  {
+    long lives = (env && *env) ? strtol(env, NULL, 10) : 3L;
+    if (lives < 0) lives = 0;
+    if (lives > 99) lives = 99;
+    s_rr_smw.lives = (int)lives;
+  }
+}
+
+/* ── lives ──────────────────────────────────────────────────────────────── */
+
+static void rr_smw_hold_lives(uint8_t mode) {
+  uint8_t room;
+  if (s_rr_smw.lives <= 0) return;
+  if (mode != RR_SMW_MODE_LEVEL && mode != RR_SMW_MODE_MAP &&
+      mode != RR_SMW_MODE_MAP_LOAD)
+    return;
+  room = (uint8_t)(s_rr_smw.lives - 1);
+  if (g_snes->ram[RR_SMW_LIVES_MARIO] > room ||
+      g_snes->ram[RR_SMW_LIVES_LUIGI] > room ||
+      g_snes->ram[RR_SMW_LIVES_CURRENT] > room) {
+    if (s_rr_smw.lives_notes < 4u) {
+      s_rr_smw.lives_notes++;
+      fprintf(stderr,
+              "[rr_smw] lives: $0DB4=$%02X $0DB5=$%02X $0DBE=$%02X held at %d\n",
+              g_snes->ram[RR_SMW_LIVES_MARIO], g_snes->ram[RR_SMW_LIVES_LUIGI],
+              g_snes->ram[RR_SMW_LIVES_CURRENT], s_rr_smw.lives);
+      fflush(stderr);
+    }
+    if (g_snes->ram[RR_SMW_LIVES_MARIO] > room) g_snes->ram[RR_SMW_LIVES_MARIO] = room;
+    if (g_snes->ram[RR_SMW_LIVES_LUIGI] > room) g_snes->ram[RR_SMW_LIVES_LUIGI] = room;
+    if (g_snes->ram[RR_SMW_LIVES_CURRENT] > room) g_snes->ram[RR_SMW_LIVES_CURRENT] = room;
+  }
+}
+
+/* ── the picture ────────────────────────────────────────────────────────── */
+
+/* Lit means "not force-blanked and at full brightness": a load's fade is the
+ * low nibble of INIDISP, and bit 7 is forced blank, which still reads $0F if
+ * only the nibble is looked at. */
+static bool rr_smw_lit(void) {
+  return g_ppu && (g_ppu->inidisp & 0x8fu) == 0x0fu;
+}
+
+static void rr_smw_hold_note(const char *what, uint8_t mode) {
+  if (s_rr_smw.hold_notes >= 8u) return;
+  s_rr_smw.hold_notes++;
+  fprintf(stderr, "[rr_smw] hold: %s after %u fields (mode=$%02X inidisp=$%02X)\n",
+          what, s_rr_smw.hold_fields, mode, g_ppu ? (unsigned)g_ppu->inidisp : 0u);
+  fflush(stderr);
+}
+
+static void rr_smw_hold_picture(uint8_t mode) {
+  if (mode == RR_SMW_MODE_LEVEL_LOAD || mode == RR_SMW_MODE_MAP_LOAD) {
+    if (!s_rr_smw.hold) {
+      s_rr_smw.hold = true;
+      s_rr_smw.hold_fields = 0;
+      s_rr_smw.hold_lit = 0;
+      if (s_rr_smw.hold_notes < 8u) {
+        s_rr_smw.hold_notes++;
+        fprintf(stderr, "[rr_smw] hold: mode=$%02X, the picture stands still "
+                        "until the new one is lit\n", mode);
+        fflush(stderr);
+      }
+    }
+    return;
+  }
+  if (!s_rr_smw.hold) return;
+  ++s_rr_smw.hold_fields;
+  if ((mode == RR_SMW_MODE_LEVEL || mode == RR_SMW_MODE_MAP) && rr_smw_lit()) {
+    if (++s_rr_smw.hold_lit < RR_SMW_HOLD_LIT) return;
+    s_rr_smw.hold = false;
+    s_rr_smw.hold_lit = 0;
+    rr_smw_hold_note("released", mode);
+    return;
+  }
+  s_rr_smw.hold_lit = 0;
+  /* A guest that never comes back must not leave the picture frozen. */
+  if (s_rr_smw.hold_fields >= RR_SMW_HOLD_FIELDS) {
+    s_rr_smw.hold = false;
+    rr_smw_hold_note("released at the cap", mode);
+  }
+}
+
+/* The presenter's one question: is the picture being held right now? The
+ * injection writes $0F and returns, and the field it wrote during is presented
+ * before the next step runs, so the guest is asked directly as well. */
+int rr_smw_present_hold(void) {
+  if (!s_rr_smw.enabled) return 0;
+  if (s_rr_smw.hold) return 1;
+  if (!g_snes || !g_snes->ram) return 0;
+  return g_snes->ram[RR_SMW_MODE] == RR_SMW_MODE_LEVEL_LOAD ||
+         g_snes->ram[RR_SMW_MODE] == RR_SMW_MODE_MAP_LOAD;
+}
+
+/* ── the level ──────────────────────────────────────────────────────────── */
+
+/* Point the loader at this stage's level. $19B8/$19D8 is the table it reads;
+ * $0F is the mode the map uses to load one. */
+static void rr_smw_inject_level(void) {
+  const uint8_t lo = (uint8_t)(s_rr_smw.target_level & 0xFF);
+  const uint8_t hi = (uint8_t)((s_rr_smw.target_level >> 8) & 0x01);
+  unsigned i;
+  for (i = 0; i < RR_SMW_LEVEL_TABLE_LEN; ++i) {
+    g_snes->ram[RR_SMW_LEVEL_TABLE_LO + i] = lo;
+    g_snes->ram[RR_SMW_LEVEL_TABLE_HI + i] = hi;
+  }
+  g_snes->ram[RR_SMW_LEVEL_TAIL] = 0;
+  g_snes->ram[RR_SMW_LEVEL_ENTER] = 1;
+  g_snes->ram[RR_SMW_MODE] = RR_SMW_MODE_LEVEL_LOAD;
+  /* $0DDA is deliberately left alone. It is the game's own copy of the music
+   * register, bit 7 of it is the star/P-switch flag, and the restart routine at
+   * $4535 is LDA $0DDA / BMI / STA $1DFB: a value left there silences the map
+   * and every level loaded after it. That was the "no music after a death"
+   * report, and nothing on the port side was wrong. */
+}
+
+static void rr_smw_choose_level(uint8_t mode) {
+  if (!s_rr_smw.seen_map) return;
+  if (!s_rr_smw.injected) {
+    if (mode != RR_SMW_MODE_LEVEL) return;
+    rr_smw_inject_level();
+    s_rr_smw.injected = true;
+    return;
+  }
+  if (!s_rr_smw.init_done) {
+    if (mode == RR_SMW_MODE_LEVEL) s_rr_smw.init_done = true;
+    return;
+  }
+  /* The guest starting the loader from inside a level, with the reload flag
+   * armed, is put back on this stage's level. */
+  if (mode == RR_SMW_MODE_LEVEL && g_snes->ram[RR_SMW_RELOAD_FLAG] == 0x09 &&
+      g_snes->ram[RR_SMW_RELOAD_ARM] == 1) {
+    g_snes->ram[RR_SMW_RELOAD_FLAG] = 0;
+    rr_smw_inject_level();
+    s_rr_smw.init_done = false;
+  }
+}
+
+/* ── the map ────────────────────────────────────────────────────────────── */
+
+static void rr_smw_track_map(uint8_t mode) {
+  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD)
+    s_rr_smw.seen_map = true;
+  /* Zero, not $E9: the level-init music routine at $9717 then restores the
+   * music the loader chose instead of forcing its own. */
+  if (s_rr_smw.seen_map) g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;
+  /* Back on the map: the next level entered is this stage's target again. */
+  if (s_rr_smw.injected && mode == RR_SMW_MODE_MAP) {
+    s_rr_smw.injected = false;
+    s_rr_smw.init_done = false;
+  }
+}
+
+/* ── a clear ────────────────────────────────────────────────────────────── */
+
+static void rr_smw_note_clear(uint8_t mode) {
+  if (!s_rr_smw.auto_advance || s_rr_smw.completed) return;
+  if (mode != RR_SMW_MODE_LEVEL) return;
+  if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 &&
+      g_snes->ram[RR_SMW_EXIT_TYPE] != 0x01 &&
+      g_snes->ram[RR_SMW_EXIT_TYPE] != 0x02)
+    return;
+  s_rr_smw.completed = true;
+  printf("[rr_smw] level_complete\n");
+  fflush(stdout);
+}
+
+/* ── one field ──────────────────────────────────────────────────────────── */
+
+static void rr_smw_step(void) {
+  uint8_t mode;
+  rr_smw_load();
+  if (!s_rr_smw.enabled) return;
+  if (!g_snes || !g_snes->ram) return;
+  mode = g_snes->ram[RR_SMW_MODE];
+  rr_smw_track_map(mode);
+  rr_smw_hold_lives(mode);
+  rr_smw_hold_picture(mode);
+  rr_smw_choose_level(mode);
+  rr_smw_note_clear(mode);
+}
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+  if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
+""",
+        """static void rr_beat_frame(void) {
+  /* Before the diagnostic gate: the hosted-game flow is a feature, not a
+   * trace, and a run without RR_VERBOSE used to inject nothing at all. */
+  rr_smw_step();
+  if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
+""",
+    )
+
     replace_once(
         "runner/src/desktop/host_main.c",
         """static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 4 * 240];
@@ -1525,9 +1825,9 @@ static int g_frozen_w, g_frozen_h;
 static int g_frozen_w, g_frozen_h;
 
 /* Retro Roulette: the hosted Super Mario World flow holds the picture while a
- * level or map is rebuilt, and releases it when the new one is lit. The state
- * follows the guest, so it lives in the field driver; this is the only thing
- * the presenter has to ask. A build without that driver simply never holds. */
+ * level or map is rebuilt and releases it when the new one is lit. The state
+ * follows the guest, so it lives beside the field driver; this is the only
+ * thing the presenter has to ask. */
 int rr_smw_present_hold(void);
 
 """,
@@ -1538,8 +1838,8 @@ int rr_smw_present_hold(void);
         """  /* Retro Roulette: a level load renders its way in, and those fields are the
    * flicker. Upload the last complete picture instead while the guest reports a
    * load in progress: what is simulated and what is shown are then both exact,
-   * and only the moment they are swapped moves. g_frozen_* is written below from
-   * whatever was presented, so the held picture is stable for the whole load. */
+   * and only the moment they are swapped moves. g_frozen_* is filled below from
+   * whatever was presented, so the held picture stays put for the whole load. */
   if (rr_smw_present_hold() && g_frozen_w > 0 && g_frozen_h > 0 &&
       g_frozen_w == g_snes_width * render_scale &&
       g_frozen_h == g_snes_height * render_scale) {
@@ -3585,205 +3885,6 @@ void rr_port_event_counts(unsigned long long *reads, unsigned long long *writes)
  * exist before the first one, so it starts clear. */
 static unsigned long long s_rr_age_port_events;
 static unsigned s_rr_idle_age = 0;
-static int s_rr_smw_target_level = -2;
-static int s_rr_smw_auto_advance = -1;
-static int s_rr_smw_completed = 0;
-
-/* Retro Roulette: how many lives the hosted Super Mario World run may hold.
- * 0 disables the clamp. The launcher sends the hearts the run has left. */
-static int s_rr_smw_lives = -2;
-
-/* Retro Roulette: the picture stands still while a level or map is rebuilt.
- *
- * Arming on $0F is the warp below (and a normal level load); $0B is what the
- * death routine stores in $0100 to return to the map, so a death holds the
- * picture too. Release is the new picture's own fade-in: four fields back in a
- * play mode with INIDISP at full brightness. Until then the host uploads the
- * last complete frame instead of the fields the load is drawing, which is what
- * a player sees as the background flickering. */
-static int s_rr_hold_armed;
-static unsigned s_rr_hold_fields, s_rr_hold_lit;
-static unsigned s_rr_hold_notes;
-
-int rr_smw_present_hold(void);
-int rr_smw_present_hold(void) {
-    if (s_rr_smw_target_level < 0) return 0;   /* not a hosted SMW run */
-    if (s_rr_hold_armed) return 1;
-    if (!g_snes || !g_snes->ram) return 0;
-    /* The warp writes $0F and returns, and the field it wrote during is
-     * presented before the next rr_smw_step runs. Ask the guest directly so
-     * that field is held too, not only the ones after it. */
-    return g_snes->ram[0x0100] == 0x0F || g_snes->ram[0x0100] == 0x0B;
-}
-
-static void rr_smw_hold_step(uint8_t mode) {
-    unsigned inidisp;
-    if (mode == 0x0F || mode == 0x0B) {
-        if (!s_rr_hold_armed) {
-            s_rr_hold_armed = 1;
-            s_rr_hold_fields = 0;
-            s_rr_hold_lit = 0;
-            if (s_rr_hold_notes < 8u) {
-                s_rr_hold_notes++;
-                fprintf(stderr, "[rr_smw] hold: mode=$%02X, the picture stands "
-                                "still until the new one is lit\\n", mode);
-                fflush(stderr);
-            }
-        }
-        return;
-    }
-    if (!s_rr_hold_armed) return;
-    ++s_rr_hold_fields;
-    /* Lit means "not force-blanked and at full brightness": the load's own
-     * fade is the low nibble, and bit 7 is forced blank, which still reads $0F
-     * if only the nibble is looked at. */
-    inidisp = g_ppu ? (unsigned)g_ppu->inidisp : 0u;
-    if ((mode == 0x14 || mode == 0x0E) && (inidisp & 0x8fu) == 0x0fu) {
-        if (++s_rr_hold_lit >= 4u) {
-            s_rr_hold_armed = 0;
-            s_rr_hold_lit = 0;
-            if (s_rr_hold_notes < 8u) {
-                s_rr_hold_notes++;
-                fprintf(stderr, "[rr_smw] hold: released after %u fields "
-                                "(mode=$%02X inidisp=$%02X)\\n",
-                        s_rr_hold_fields, mode, inidisp);
-                fflush(stderr);
-            }
-            return;
-        }
-    } else {
-        s_rr_hold_lit = 0;
-    }
-    /* A guest that never comes back must not leave the picture frozen. */
-    if (s_rr_hold_fields >= 300u) {
-        s_rr_hold_armed = 0;
-        s_rr_hold_lit = 0;
-        if (s_rr_hold_notes < 8u) {
-            s_rr_hold_notes++;
-            fprintf(stderr, "[rr_smw] hold: released at the %u-field cap "
-                            "(mode=$%02X inidisp=$%02X)\\n",
-                    s_rr_hold_fields, mode, inidisp);
-            fflush(stderr);
-        }
-    }
-}
-
-static void rr_smw_lives_step(uint8_t mode) {
-    uint8_t room;
-    if (s_rr_smw_lives == -2) {
-        const char *env = getenv("RR_SMW_LIVES");
-        long value = (env && *env) ? strtol(env, NULL, 10) : 3L;
-        if (value < 0) value = 0;
-        if (value > 99) value = 99;
-        s_rr_smw_lives = (int)value;
-        if (s_rr_smw_lives == 0) {
-            fprintf(stderr, "[rr_smw] lives: RR_SMW_LIVES=0, the game keeps its own\\n");
-            fflush(stderr);
-        }
-    }
-    if (s_rr_smw_lives <= 0) return;
-    if (mode != 0x14 && mode != 0x0E && mode != 0x0B) return;
-    /* $0DB4 (Mario), $0DB5 (Luigi) and $0DBE (current player) hold lives MINUS
-     * ONE: the death routine at $D0D8 is DEC $0DBE / BPL, and the game-over
-     * check at $1772 tests $0DB4 and $0DB5 the same way. #$02 is three lives.
-     * Only ever lowered, so a death the guest performs still stands and a 1-up
-     * cannot push the run past its hearts. */
-    room = (uint8_t)(s_rr_smw_lives - 1);
-    if (g_snes->ram[0x0DB4] > room || g_snes->ram[0x0DB5] > room ||
-        g_snes->ram[0x0DBE] > room) {
-        static int s_rr_lives_noted;
-        if (s_rr_lives_noted < 4) {
-            s_rr_lives_noted++;
-            fprintf(stderr, "[rr_smw] lives: %ld -> %d "
-                            "($0DB4=$%02X $0DB5=$%02X $0DBE=$%02X)\\n",
-                    (long)s_rr_smw_lives, s_rr_smw_lives,
-                    g_snes->ram[0x0DB4], g_snes->ram[0x0DB5],
-                    g_snes->ram[0x0DBE]);
-            fflush(stderr);
-        }
-    }
-    if (g_snes->ram[0x0DB4] > room) g_snes->ram[0x0DB4] = room;
-    if (g_snes->ram[0x0DB5] > room) g_snes->ram[0x0DB5] = room;
-    if (g_snes->ram[0x0DBE] > room) g_snes->ram[0x0DBE] = room;
-}
-
-static void rr_smw_step(void) {
-    if (s_rr_smw_target_level == -2) {
-        const char* env = getenv("RR_SMW_TARGET_LEVEL");
-        if (env && *env) {
-            char* end = NULL;
-            long v = strtol(env, &end, 16);
-            s_rr_smw_target_level = (end != env && v >= 0 && v <= 0x1FF) ? (int)v : -1;
-        } else {
-            s_rr_smw_target_level = -1;
-        }
-        const char* aa = getenv("RR_SMW_AUTO_ADVANCE");
-        s_rr_smw_auto_advance = (aa && *aa && strcmp(aa, "0") != 0) ? 1 : 0;
-    }
-    if (!g_snes || !g_snes->ram) return;
-    if (s_rr_smw_target_level >= 0) {
-        static int s_rr_smw_warped = 0;
-        static int s_rr_smw_seen_overworld = 0;
-        static int s_rr_smw_init_done = 0;
-        const uint8_t mode = g_snes->ram[0x0100];
-        rr_smw_lives_step(mode);
-        rr_smw_hold_step(mode);
-        if (mode == 0x0B || mode == 0x0E) {
-            s_rr_smw_seen_overworld = 1;
-        }
-        if (s_rr_smw_seen_overworld) {
-            g_snes->ram[0x0109] = 0;
-        }
-        if (s_rr_smw_warped && mode == 0x0E) {
-            s_rr_smw_warped = 0;
-            s_rr_smw_init_done = 0;
-        }
-        if (s_rr_smw_seen_overworld && !s_rr_smw_warped && mode == 0x14) {
-            const uint8_t lo = (uint8_t)(s_rr_smw_target_level & 0xFF);
-            const uint8_t hi = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
-            for (int i = 0; i < 32; ++i) {
-                g_snes->ram[0x19B8 + i] = lo;
-                g_snes->ram[0x19D8 + i] = hi;
-            }
-            g_snes->ram[0x1B93] = 0;
-            g_snes->ram[0x141A] = 1;
-            /* $0DDA is the game's own copy of the music register, and bit 7 of
-             * it is the star/P-switch flag. The music-restart routine at $4535
-             * is LDA $0DDA / BMI / STA $1DFB, so a $FF left here silences the
-             * map and every level loaded afterwards -- no music after a death,
-             * with nothing on the port side wrong. The reload sets the level's
-             * own music; leave the register alone. */
-            g_snes->ram[0x0100] = 0x0F;
-            s_rr_smw_warped = 1;
-        } else if (s_rr_smw_warped && !s_rr_smw_init_done && mode == 0x14) {
-            /* $0F31/$0F32/$0F33 are the level timer's hundreds, tens and ones
-             * digits -- the death routine at $D0F5 ORs them to decide a time
-             * out. Three lives do not live here; see rr_smw_lives_step. */
-            s_rr_smw_init_done = 1;
-        } else if (s_rr_smw_warped && mode == 0x14 && g_snes->ram[0x0071] == 0x09 && g_snes->ram[0x1496] == 1) {
-            const uint8_t lo = (uint8_t)(s_rr_smw_target_level & 0xFF);
-            const uint8_t hi = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
-            for (int i = 0; i < 32; ++i) {
-                g_snes->ram[0x19B8 + i] = lo;
-                g_snes->ram[0x19D8 + i] = hi;
-            }
-            g_snes->ram[0x1B93] = 0;
-            g_snes->ram[0x141A] = 1;
-            g_snes->ram[0x0071] = 0;
-            g_snes->ram[0x0100] = 0x0F;
-            s_rr_smw_init_done = 0;
-        }
-    }
-    if (s_rr_smw_auto_advance && !s_rr_smw_completed) {
-        if (g_snes->ram[0x0100] == 0x14) {
-            if (g_snes->ram[0x1493] != 0 || g_snes->ram[0x0DD5] == 0x01 || g_snes->ram[0x0DD5] == 0x02) {
-                s_rr_smw_completed = 1;
-                printf("[rr_smw] level_complete\\n");
-                fflush(stdout);
-            }
-        }
-    }
-}
 
 /* Retro Roulette: the NMITIMEN NMI bit as a record found it.
 """,
@@ -3874,8 +3975,8 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_raster_trace(temporary)
     patch_framework_apu_port_ring(temporary)
     patch_framework_guest_heartbeat(temporary)
+    patch_framework_smw_host(temporary)
     patch_framework_interrupt_slice(temporary)
-    patch_framework_present_hold(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")

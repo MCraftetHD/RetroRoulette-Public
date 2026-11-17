@@ -422,7 +422,19 @@ catalogued ROM (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
 | `$0100` | Game mode. `$0B` load the map, `$0E` map, `$0F` load a level, `$14` level | `$D0F8`: `LDY #$0B / STY $0100` on a death with lives left |
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
-that table, and it fixes three defects the previous flow had:
+that table. `rr-interrupt-slice-54` (launcher 0.14.46) is the same behaviour as
+one module, `patch_framework_smw_host` in `scripts/build_snes.py`, which emits
+the block at the head of this section into `beam_frame_driver.c` and owns both
+of its call sites; before that the flow was spread across the heartbeat patch
+and the interrupt-slice patch, with the entry point inside the heartbeat's own
+verbose gate. The module is built the way this port's other decisions are: named
+addresses with the instruction that establishes each one, one `RrSmw` state
+struct instead of eight file-scope flags, and one function per concern
+(`rr_smw_hold_lives`, `rr_smw_hold_picture`, `rr_smw_choose_level`,
+`rr_smw_track_map`, `rr_smw_note_clear`) driven by `rr_smw_step`. The presenter
+asks it one question, `rr_smw_present_hold()`, and nothing else.
+
+The three defects it fixes:
 
 - **The flow only ran with `RR_VERBOSE` set.** `rr_smw_step()` — the level
   injection, the auto-advance detector and the per-field state work — was called
@@ -458,16 +470,25 @@ last complete frame while it reports a load in progress. The hold arms on mode
 death or a level exit), and releases four fields after the guest is back in a
 play mode (`$14` / `$0E`) with INIDISP at full brightness — that is the new
 picture's own fade-in finishing, not a timer. A guest that never comes back
-releases at 300 fields. The log says which happened:
+releases at 300 fields (`RR_SMW_HOLD_FIELDS`) after four lit fields
+(`RR_SMW_HOLD_LIT`). The log says which happened:
 
 ```
 [rr_smw] hold: mode=$0F, the picture stands still until the new one is lit
-[rr_smw] hold: released after 78 fields (mode=$14 bright=$0F)
+[rr_smw] hold: released after 78 fields (mode=$14 inidisp=$0F)
 ```
 
 Both lines are capped at eight per run. The guest keeps running the whole time:
 only the pixels uploaded are held, so a save state, a rewind or a screenshot
 taken during a load still describes the real machine.
+
+Everything the hosted flow reads from the environment, in one place:
+
+| Variable | Meaning |
+| --- | --- |
+| `RR_SMW_TARGET_LEVEL` | Hex level number to inject, `0`–`$1FF`. Unset means "not a hosted SMW run" and the whole module is inert. |
+| `RR_SMW_LIVES` | Lives to hold the run to, 1–99; `0` leaves the game's own counter alone. The launcher sends the hearts the run has left. |
+| `RR_SMW_AUTO_ADVANCE` | `1` reports `[rr_smw] level_complete` for auto-advance. |
 
 ### SPC timeline
 
