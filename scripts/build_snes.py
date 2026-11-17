@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-63"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-64"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1053,6 +1053,238 @@ void rr_apu_read_observe(uint16_t adr, uint8_t value) {
 }
 
 """
+
+
+def patch_framework_field_baseline(framework: pathlib.Path) -> None:
+    """Take a field's register baseline where the picture starts, not mid-vblank.
+
+    The raster journal rebuilds a frame-model host's picture from two things: the
+    register file at the field's start (the baseline) and every display-register
+    write the guest made during it, replayed at the beam line it was written on.
+
+    The baseline was snapshotted at V=225 -- the instant the field boundary is
+    crossed. That is inside vblank, and a guest's vblank is a *sequence*: Donkey
+    Kong Country and Super Mario World both write a "screen off for the transfer"
+    value and the real value a few hundred clocks later. When the beam crossed
+    V=225 between those two writes, the restore landed in the field that had
+    already been drawn -- at a key past its last line, where the replay can never
+    apply it -- and the field that followed started from the blanked baseline with
+    no restore left anywhere. The same screen then renders two ways on alternate
+    fields: SMW's title and file-select screens lose their colour-maths
+    background (BG2 on the subscreen) on every other field, which is the strobe
+    this port has been reported for since 0.14.48.
+
+    The log says it in one line: consecutive fields whose journals differ by
+    exactly one entry, and whose baselines are otherwise identical --
+
+        [raster] n=375 field=1 entries=29 base_inidisp=$0F base_tm=$04
+        [raster] n=376 field=0 entries=30 base_inidisp=$0F base_tm=$04
+
+    A field's picture is the register state at the start of its VISIBLE area plus
+    what is written during it, so that is where the baseline is taken now:
+
+    * the boundary at VM=225 only rotates the journal (it still stops recording
+      into the field that ended and starts the next one);
+    * the baseline is snapshotted at V=0, the first line the guest can see;
+    * the writes filed between V=225 and V=0 are already in that snapshot, so the
+      journal marks them (`skip`) and the replay starts after them. HDMAEN is the
+      exception: `$420C` still reaches the host, which owns HDMA.
+
+    Nothing is written to guest state and nothing is substituted for a frame: the
+    picture is still exactly the field the guest drew, from the state it drew it
+    with.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/ppu.h",
+        "void ppu_rasterFieldBoundary(void);\n",
+        "void ppu_rasterFieldBoundary(void);\n"
+        "/* The field\'s baseline, taken where its visible area begins. */\n"
+        "void ppu_rasterFieldVisible(void);\n",
+    )
+
+    # The journal remembers which writes are already in the baseline.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  uint8_t hdmaen;
+  int count;
+""",
+        """  uint8_t hdmaen;
+  /* Retro Roulette: entries filed before the visible area are already in
+   * regs, so the replay starts after them. */
+  int skip;
+  int count;
+""",
+    )
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  f->hdmaen = g_snesrecomp_last_hdmaen;
+  f->count = 0;
+""",
+        """  f->hdmaen = g_snesrecomp_last_hdmaen;
+  f->skip = 0;
+  f->count = 0;
+""",
+    )
+
+    # The boundary rotates the journal; the baseline waits for V=0.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        "  raster_snapshot(&s_field[s_raster_cur], ppu);\n",
+        """  /* Retro Roulette: the baseline belongs to the field\'s VISIBLE area, so it
+   * is taken at V=0 (ppu_rasterFieldVisible) and not here. snapshotting at
+   * this instant caught the guest between a vblank blank and its restore, and
+   * the field that followed kept the blank with nothing left to undo it. */
+  {
+    PpuRasterField *next = &s_field[s_raster_cur];
+    next->count = 0;
+    next->dropped = 0;
+    next->skip = 0;
+    s_raster_baseline_pending = 1;
+  }
+""",
+    )
+
+    # The static that says a field is waiting for its baseline.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        "static int s_raster_hdmaen_pending;\n",
+        "static int s_raster_hdmaen_pending;\n"
+        "/* Retro Roulette: this field\'s baseline is still to be taken, at V=0. */\n"
+        "static int s_raster_baseline_pending;\n",
+    )
+
+    # The new hook, next to the boundary it completes.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        "void ppu_rasterReset(void) {\n",
+        """/* Retro Roulette: the register file a field\'s picture is built from.
+ *
+ * Called when the beam reaches V=0, the first line the guest can see, so every
+ * vblank write -- including the restore that a transfer\'s blank would otherwise
+ * outlive -- is already part of it. The writes filed since the boundary are
+ * kept out of the replay for the same reason: they are in this snapshot. */
+void ppu_rasterFieldVisible(void) {
+  PpuRasterField *f;
+  Ppu *ppu;
+  if (s_guest_scope) return;
+  if (!s_raster_armed || !s_raster_baseline_pending || s_raster_rendering) return;
+  ppu = raster_machine_ppu();
+  if (!ppu) return;
+  f = &s_field[s_raster_cur];
+  memcpy(f->regs, &ppu->inidisp, PPU_SAVESTATE_REGS_SIZE);
+  f->scrollPrev = ppu->scrollPrev;
+  f->scrollPrev2 = ppu->scrollPrev2;
+  f->m7prev = ppu->m7prev;
+  f->hdmaen = g_snesrecomp_last_hdmaen;
+  f->skip = f->count;
+  s_raster_baseline_pending = 0;
+  if (rr_raster_trace_wanted()) {
+    fprintf(stderr, "[raster] baseline at V=0: %d vblank write(s) already in it\\n",
+            f->skip);
+    fflush(stderr);
+  }
+}
+
+void ppu_rasterReset(void) {
+""",
+    )
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  s_raster_armed = 0;
+  s_raster_have_completed = 0;
+""",
+        """  s_raster_armed = 0;
+  s_raster_have_completed = 0;
+  s_raster_baseline_pending = 0;
+""",
+    )
+
+    # The replay starts after the writes the baseline already carries; only
+    # HDMAEN among them still has to reach the host.
+    # When two consecutive fields disagree about how many writes they recorded,
+    # one register write is landing on either side of the boundary. That is the
+    # shape of the stroke, and the entry list names the register.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        "void ppu_rasterRenderBegin(Ppu *ppu) {\n",
+        """/* Retro Roulette: the journal that differs. A field whose entry count
+ * swings by one against the field before it is one register write landing on
+ * either side of the boundary; the entry list names which, once, per run. */
+static int s_rr_last_entries = -1;
+static unsigned s_rr_entry_reports;
+
+static void rr_raster_note_entries(const PpuRasterField *f) {
+  int i;
+  if (!rr_raster_trace_wanted()) return;
+  if (s_rr_last_entries >= 0 && f->count != s_rr_last_entries &&
+      s_rr_entry_reports < 6u) {
+    s_rr_entry_reports++;
+    fprintf(stderr, "[raster] entries %d -> %d (the journal changed size)\\n",
+            s_rr_last_entries, f->count);
+    for (i = 0; i < f->count && i < 64; i++)
+      fprintf(stderr, "[raster] entry %d key=%u reg=$%04X val=$%02X\\n",
+              i, (unsigned)f->e[i].key, (unsigned)f->e[i].reg,
+              (unsigned)f->e[i].val);
+    fflush(stderr);
+  }
+  s_rr_last_entries = f->count;
+}
+
+void ppu_rasterRenderBegin(Ppu *ppu) {
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  s_raster_next = 0;
+  s_raster_hdmaen_pending = 0;
+""",
+        """  s_raster_hdmaen_pending = 0;
+  /* Retro Roulette: what was filed before the visible area is in the baseline
+   * already. HDMAEN is not display state -- the host owns HDMA -- so it is
+   * forwarded even from there. */
+  {
+    int i;
+    for (i = 0; i < f->skip && i < f->count; i++)
+      if (f->e[i].reg == 0x420C) {
+        s_raster_hdmaen = f->e[i].val;
+        s_raster_hdmaen_pending = 1;
+      }
+    s_raster_next = f->skip < f->count ? f->skip : f->count;
+  }
+  rr_raster_note_entries(f);
+""",
+    )
+
+    # V=0 in the beam walk, which is where a field's picture begins.
+    replace_once(
+        "runner/src/snes/snes.c",
+        "        h = 0; v++; if (v >= 262u) v = 0;\n",
+        "        h = 0; v++;\n"
+        "        if (v >= 262u) { v = 0; ppu_rasterFieldVisible(); }\n",
+    )
+    replace_once(
+        "runner/src/snes/snes.c",
+        """      if (v >= 262u) {
+        v = 0;
+        snes->rdnmiPending = false;
+""",
+        """      if (v >= 262u) {
+        v = 0;
+        ppu_rasterFieldVisible();
+        snes->rdnmiPending = false;
+""",
+    )
 
 
 def patch_framework_frame_cycle_trace(framework: pathlib.Path) -> None:
@@ -4507,6 +4739,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_smw_host(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_frame_cycle_trace(temporary)
+    patch_framework_field_baseline(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")

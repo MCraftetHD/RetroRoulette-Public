@@ -665,6 +665,68 @@ controller is the player's on every field. If a transition still flickers it is
 the guest's own blanking, and the answer is to run the guest *faster* through
 those fields, not to paint over them.
 
+### The strobe: a field's baseline was taken in the middle of vblank
+
+`rr-interrupt-slice-64` (launcher 0.14.57) is the first revision that changes the
+*picture* rather than the log, and it is the fix for the flicker this port has
+been reported for since 0.14.48 — the title screen and the file-select screen
+alternating between the complete screen and one with the world behind it
+missing.
+
+The bundled capture shows it in the pixels: the same logo, wood frame and text
+on both fields, and on every other field the colour-maths background gone to
+black. Identical display registers at the baseline, so it is not the guest
+writing two different states.
+
+The raster journal rebuilds a frame-model host's picture from the register file
+at the field's start plus every display-register write, replayed at the beam line
+it was written on. That start was snapshotted **at V=225**, the instant the field
+boundary is crossed — which is the start of vblank, *before* the guest's NMI
+handler has written anything. The handler's writes are supposed to make up the
+difference, and they do — unless they are recorded with a key past the field's
+last line, where the replay can never apply them:
+
+```
+$D8AE-style write      vPos is still 224 when the guest makes it
+raster_key(224)        224 + (262 - 225) = 261      <- the journal's last key
+ppu_rasterApplyLine     line 224 asks for <= 260      <- never replayed
+```
+
+SMW writes its screen setup twice per vblank: once with the layers off while it
+transfers, once with the real value. When the second write was attributed to line
+224 it stayed in the journal unapplied, and the baseline the field was drawn from
+still carried the first — so that field lost `TM`/`TS`/`CGWSEL` and with them the
+subscreen the world is drawn on. The next field's write landed properly and drew
+correctly. Two fields, two pictures, 30 Hz strobe.
+
+A field's picture is the register state at the start of its **visible** area plus
+what is written during it, so that is where the baseline is taken now:
+
+| | before 0.14.57 | 0.14.57 |
+| --- | --- | --- |
+| baseline taken at | V=225, mid-vblank | V=0, first visible line |
+| vblank writes | replayed, if the beam line was sane | inside the baseline, and marked `skip` so the replay starts after them |
+| a write misfiled at line 224 | lost — the field kept the blank | irrelevant, it is in the baseline |
+| `$420C` in vblank | replayed per line | forwarded to the host, which owns HDMA |
+
+Nothing is written to guest state and no frame is substituted, so this is not a
+cover: it is the same field the guest drew, rebuilt from the state it actually
+drew it with.
+
+Two lines in the log say whether it fired, and they are the two that were missing
+all along:
+
+```
+[raster] baseline at V=0: 4 vblank write(s) already in it
+[raster] entries 29 -> 30 (the journal changed size)
+[raster] entry 27 key=261 reg=$212D val=$13
+```
+
+The second pair appears when two consecutive fields disagree about how many
+writes they recorded — one write landing on either side of the boundary, which is
+the stroke's signature — and it names the register and the beam line it was filed
+at. If the strobe ever survives a future revision, that line is the one to read.
+
 ### What 0.14.56 changes, and why it is not another diagnostic
 
 The 0.14.55 log answered the question it was built to answer — every level
