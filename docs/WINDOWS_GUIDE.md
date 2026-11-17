@@ -106,7 +106,11 @@ Copy the entire `dist` folder (including both `bin` and `share`) to another Wind
 
 ## Windows diagnostic logs
 
-The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **General Settings → Library tools**, choose **OPEN LOG FOLDER** to open the per-user app-data directory (usually `%LOCALAPPDATA%\RetroRoulette\RetroRoulette`). Send both `retro-roulette.log` and `windows-native-build.log` when reporting a native-build problem; the latter is the PowerShell setup transcript. Older launcher log output is retained in `retro-roulette.log.1` when the current log exceeds 2 MB. You can also add `--verbose` when launching from a terminal to mirror output to that console.
+The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **General Settings → Library tools**, choose **OPEN LOG FOLDER** to open the per-user app-data directory (usually `%LOCALAPPDATA%\RetroRoulette\RetroRoulette`).
+
+Each launch writes its own file, named for the moment it started: `retro-roulette-YYYYMMDD-HHMMSS.log`. Restarting the launcher therefore never mixes two runs, and the file you send is exactly the run you reproduced — the newest file in the folder is the current session, because it starts with the year and sorts last. The ten most recent sessions are kept and older ones are deleted at startup; set `RR_LOG_KEEP` to another count (1–200), or `RR_LOG_DIR` to write them somewhere else, if you need a different policy. A log begins with the launcher version, the Qt version and the session start time.
+
+Send the session log and, for a native-build problem, `windows-native-build.log`; the latter is the PowerShell setup transcript. A launcher from before this change wrote a single appended file, `retro-roulette.log` (with an older `.1` beside it); those age out with the rest. You can also add `--verbose` when launching from a terminal to mirror output to that console.
 
 ## Blind seed files
 
