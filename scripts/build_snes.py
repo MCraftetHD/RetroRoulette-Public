@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-66"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-67"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1969,6 +1969,13 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_SUB_EXIT2       0x1B95u   /* what the level chose for its exit  */
 #define RR_SMW_SCREEN          0x0095u
 #define RR_SMW_SUBMAP          0x1F11u
+/* The ninth bit's other half. $1F11 is only the CACHE: the overworld's own
+ * submap setup copies $13C3 into it -- $04:9A93 LDA $0DD6 / LSR / LSR / TAX /
+ * LDA $1F11,X / AND #$FF00 / ORA $13C3 / STA $1F11,X -- so a ninth bit written
+ * into $1F11 alone is undone the next time the guest syncs the cache, and the
+ * room that loads is the low one. $38 for Valley Ghost House becomes $14, and
+ * $014 is the yellow switch palace. */
+#define RR_SMW_SUBMAP_HIGH     0x13C3u
 #define RR_SMW_POS             0x0DD6u
 #define RR_SMW_TRANSLEVEL      0x13BFu
 #define RR_SMW_LOAD_LAST       0x13u
@@ -1994,6 +2001,9 @@ typedef struct RrSmw {
   bool exit_noted;      /* this exit entry's bytes have been reported     */
   bool aimed;           /* the loader's inputs are ours, and saved        */
   bool submap_saved;    /* $1F11's bytes are ours, and saved              */
+  bool submap_high_saved; /* $13C3/$13C4 are ours, and saved              */
+  uint8_t submap_high_lo; /* $13C3 before we wrote it                     */
+  uint8_t submap_high_hi; /* ...and $13C4                                 */
   unsigned submap_sub;  /* ...at this index, the one the loader reads     */
   uint8_t submap_real;  /* $1F11 before we wrote it ($0109 route's ninth) */
   uint8_t submap_sub_real; /* ...and $1F11 + index, before we wrote it    */
@@ -2182,6 +2192,11 @@ static unsigned rr_smw_ow_slot(unsigned sub) {
  * write is a room whose ninth bit is gone: $38 becomes $14, and the yellow
  * switch palace is room $014.
  *
+ * $13C3 is where that bit really lives -- $04:9AA2 is `ORA $13C3` -- and $1F11
+ * is only its cache, refilled from it by that same routine. Pinning $1F11 alone
+ * therefore lasted only until the guest next synced the cache, which is why the
+ * switch palace kept winning; both are pinned now, to the same value.
+ *
  * Everything touched here is the player's again on the first field of the level,
  * before the map is ever drawn. */
 static void rr_smw_aim_load(void) {
@@ -2210,12 +2225,20 @@ static void rr_smw_aim_load(void) {
     s_rr_smw.submap_sub = ((unsigned)g_snes->ram[RR_SMW_POS] & 0xFFu) >> 2;
     s_rr_smw.submap_real = g_snes->ram[RR_SMW_SUBMAP];
     s_rr_smw.submap_sub_real = g_snes->ram[RR_SMW_SUBMAP + s_rr_smw.submap_sub];
+    s_rr_smw.submap_high_saved = true;
+    s_rr_smw.submap_high_lo = g_snes->ram[RR_SMW_SUBMAP_HIGH];
+    s_rr_smw.submap_high_hi = g_snes->ram[RR_SMW_SUBMAP_HIGH + 1u];
     s_rr_smw.submap_saved = true;
   }
   sub = s_rr_smw.submap_sub;
 
   g_snes->ram[RR_SMW_SUBMAP + sub] = ninth;
   g_snes->ram[RR_SMW_SUBMAP] = ninth;   /* the $0109 route's ninth bit */
+  /* ...and the byte $1F11 is a cache of, or the cache is refilled from the
+   * submap's own value and the room loses its ninth bit. Written every field of
+   * the window for the same reason the byte above is. */
+  g_snes->ram[RR_SMW_SUBMAP_HIGH] = ninth;
+  g_snes->ram[RR_SMW_SUBMAP_HIGH + 1u] = 0;
 
   slot = rr_smw_ow_slot(sub);
   if (slot < 0x800u) {
@@ -2244,6 +2267,11 @@ static void rr_smw_release_load(void) {
     s_rr_smw.submap_saved = false;
     g_snes->ram[RR_SMW_SUBMAP + s_rr_smw.submap_sub] = s_rr_smw.submap_sub_real;
     g_snes->ram[RR_SMW_SUBMAP] = s_rr_smw.submap_real;
+  }
+  if (s_rr_smw.submap_high_saved) {
+    s_rr_smw.submap_high_saved = false;
+    g_snes->ram[RR_SMW_SUBMAP_HIGH] = s_rr_smw.submap_high_lo;
+    g_snes->ram[RR_SMW_SUBMAP_HIGH + 1u] = s_rr_smw.submap_high_hi;
   }
   g_snes->ram[RR_SMW_POS] = (uint8_t)(s_rr_smw.pos_real & 0xFFu);
   g_snes->ram[RR_SMW_POS + 1] = (uint8_t)(s_rr_smw.pos_real >> 8);
@@ -2365,10 +2393,11 @@ static void rr_smw_note_level(uint8_t mode) {
                 (ninth << 8));
   fprintf(stderr,
           "[rr_smw] level: asked $%03X, $13BF=$%02X -> $%03X (%s); ninth bit "
-          "$1F11[$%X]=$%02X makes the room $%03X%s\n",
+          "$1F11[$%X]=$%02X ($13C3=$%02X) makes the room $%03X%s\n",
           s_rr_smw.target_level, translevel, room,
           room == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH",
           ninth_index, (unsigned)g_snes->ram[RR_SMW_SUBMAP + ninth_index],
+          (unsigned)g_snes->ram[RR_SMW_SUBMAP_HIGH],
           ninth_room,
           ninth_room == (unsigned)s_rr_smw.target_level ? "" : "  <- not this stage's");
   fflush(stderr);
