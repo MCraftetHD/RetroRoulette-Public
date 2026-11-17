@@ -405,6 +405,70 @@ worth knowing when reading this code: a suspension is always a slice pause
 the field loop is retained only because the save-state format carries its flag),
 and a record cannot both be suspended and have taken a `WAI`.
 
+### Hosted Super Mario World
+
+The hosted SMW flow injects a level by rewriting the level tables and forcing
+`$0100 = $0F` from inside a running level. What that flow may touch in game RAM
+is not guesswork any more: every address below was read out of the exact
+catalogued ROM (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
+
+| Address | Actually is | Evidence in the ROM |
+| --- | --- | --- |
+| `$0DB4` / `$0DB5` | Mario's / Luigi's lives, **minus one** | `$1772`: `LDA $0DB4 / ORA $0DB5 / BPL` — game over is both going negative |
+| `$0DBE` | Current player's lives, **minus one** | `$D0D8`: `DEC $0DBE / BPL` on death; `$10AD2`: `INC $0DBE` for a 1-up |
+| `$0F31-$0F33` | Level timer's hundreds / tens / ones digits | `$D0F5`: `LDA $0F31 / ORA $0F32 / ORA $0F33` decides the time-out |
+| `$0DDA` | The game's own copy of the music register | `$4535`: `LDA $0DDA / BMI / STA $1DFB` — bit 7 is the star/P-switch flag |
+| `$1DFB` | The music request the sound driver plays | 33 sites; `$8780` sets the copy and plays the level's own music |
+| `$0100` | Game mode. `$0B` load the map, `$0E` map, `$0F` load a level, `$14` level | `$D0F8`: `LDY #$0B / STY $0100` on a death with lives left |
+
+`rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
+that table, and it fixes three defects the previous flow had:
+
+- **The flow only ran with `RR_VERBOSE` set.** `rr_smw_step()` — the level
+  injection, the auto-advance detector and the per-field state work — was called
+  from the heartbeat, after the heartbeat's own `if (!s_rr_beat_on) return;`. A
+  normal run therefore never injected anything; only verbose runs, whose logs
+  this port has been debugged from, behaved as designed. The step now runs first.
+- **The music register copy was being poisoned.** The warp wrote `$0DDA = $FF`
+  "to stop the music". Bit 7 of `$0DDA` is the star/P-switch flag, and the
+  restart routine at `$4535` is `LDA $0DDA / BMI / STA $1DFB`: with `$FF` left
+  there the game itself refuses to start music afterwards, which is exactly the
+  reported "no music after dying and coming back to the map". Nothing on the SPC
+  or port side was wrong. The register is no longer touched — the level reload
+  sets its own music.
+- **Three lives were written to the level timer.** The old code wrote `3, 0, 0`
+  into `$0F31/$0F32/$0F33` when they were zero, which sets the timer to 300 and
+  never touched lives at all. Lives now come from `RR_SMW_LIVES` (the launcher
+  sends the run's remaining hearts) and are **only ever lowered** on
+  `$0DB4/$0DB5/$0DBE`: a death the game performs stands, a 1-up cannot hand the
+  run more attempts than it has, and the counter is never raised back to the
+  game's five-life default. `RR_SMW_LIVES=0` leaves the game's own counter
+  alone.
+
+### Freezing the picture across a level load
+
+A forced reload renders its way in — VRAM and CGRAM rebuilt a field at a time,
+the intro's palette ramping up with them — and those fields are what a player
+sees as the background flickering at the start of a level. Keeping the
+simulation exact and the *picture* still is the fix, so the flow holds the
+presented frame instead of the guest: `beam_frame_driver.c` exports
+`rr_smw_present_hold()`, and `host_main.c`'s `DrawPpuFrameWithPerf` uploads the
+last complete frame while it reports a load in progress. The hold arms on mode
+`$0F` (load a level, including the forced reload) or `$0B` (load the map after a
+death or a level exit), and releases four fields after the guest is back in a
+play mode (`$14` / `$0E`) with INIDISP at full brightness — that is the new
+picture's own fade-in finishing, not a timer. A guest that never comes back
+releases at 300 fields. The log says which happened:
+
+```
+[rr_smw] hold: mode=$0F, the picture stands still until the new one is lit
+[rr_smw] hold: released after 78 fields (mode=$14 bright=$0F)
+```
+
+Both lines are capped at eight per run. The guest keeps running the whole time:
+only the pixels uploaded are held, so a save state, a rewind or a screenshot
+taken during a load still describes the real machine.
+
 ### SPC timeline
 
 The framework defaults the SPC to a legacy timeline that rebases its clock per
