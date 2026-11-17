@@ -3537,13 +3537,11 @@ static void rr_smw_step(void) {
     if (!g_snes || !g_snes->ram) return;
     if (s_rr_smw_target_level >= 0) {
         static int s_rr_smw_warped = 0;
-        if (g_snes->ram[0x0109] != 0) {
-            g_snes->ram[0x0109] = 0;
-        }
         const uint8_t mode = g_snes->ram[0x0100];
-        if (!s_rr_smw_warped && (mode == 0x0E || mode == 0x14)) {
+        if (!s_rr_smw_warped && (mode == 0x0F || mode == 0x10 || mode == 0x11)) {
             const uint8_t lo = (uint8_t)(s_rr_smw_target_level & 0xFF);
             const uint8_t hi = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
+            g_snes->ram[0x0109] = 0;
             for (int i = 0; i < 32; ++i) {
                 g_snes->ram[0x19B8 + i] = lo;
                 g_snes->ram[0x19D8 + i] = hi;
@@ -3551,7 +3549,6 @@ static void rr_smw_step(void) {
             g_snes->ram[0x1B93] = 0;
             g_snes->ram[0x010B] = lo;
             g_snes->ram[0x010C] = hi;
-            g_snes->ram[0x0100] = 0x10;
             s_rr_smw_warped = 1;
         }
     }
