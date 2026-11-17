@@ -649,6 +649,58 @@ rewrote all 32 bytes at the end of the very field the pipe had written its own i
 pipe take me to another level?"*: the clock is not re-initialised either
 (`$05:857D` is skipped for an exit entry), so the HUD's timer carries straight on.
 
+Since `rr-interrupt-slice-68` (launcher 0.14.61) that line also carries the
+transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
+`id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
+`$0DD5` — because a load that never becomes a level is decided entirely by them.
+
+### A load that never becomes a level
+
+The castle report this revision answers is not the room being wrong: the load
+trace says the room matched (`$13BF=$0E` for Ludwig's Castle, ninth bit intact)
+and the level ran for five seconds. What followed was the mode walking
+`$0F -> $10 -> $11 -> $12 -> $13` and starting again at `$0F`, six times in
+seven seconds, with no `level:` line in between — the run never reached mode
+`$14` again.
+
+`$0100`'s jump table at `$00:9329` says why that is invisible in the mode alone:
+`$0F` and `$13` are the *same* routine, the mosaic fade at `$00:9F37`
+(`CE B1 0D` `DEC $0DB1`, `$0DAE` stepped by the tables at `$9F2F`/`$9F31` until
+it equals `$9F33`/`$9F34`, then `EE 00 01` `INC $0100`). Which end of the walk a
+field is at is `$0DAF` — `$00` counts up into the level, `$01` counts down out of
+it — and `$13` becomes `$14` only if it is `$00`.
+
+Every step after that is a question about a byte the *previous* transition left
+standing:
+
+| mode | handler | what it reads |
+| --- | --- | --- |
+| `$10` | `$00:968E` | `$1425`, then `$141A`/`$141D`/`$0109`, then `$13C1 == $56`; the level's start routine `$91B1` runs only when all of them say so, and the handler then falls into the fade-out setup at `$00:93CA` |
+| `$11` | `$00:96D5` | `$141A`, `$141D` |
+| `$12` | `$00:A59C` | `$0D9B` bit 7 (a boss/ending mode routes it to `$97BC`, which jumps the fade) |
+| `$0F`/`$13` | `$00:9F37` | `$0DAF`, `$0DAE`, `$0DB0` |
+
+Two of them set the mode straight back to `$0F`: `$00:C8FB`
+(`INC $141D` then `LDA #$0F / STA $0100`) for a transition — a door, a goal
+tape, a boss door, a pipe — and `$00:D277` (`INC $141A` then the same store) for
+a door. A transition whose destination does not take, therefore, does not fail
+once: it stores `$0F` again, and the walk repeats.
+
+`[rr_smw] flow:` prints one line per change of `$0100` — about ten for a healthy
+entry, and the whole loop when one is stalling:
+
+```
+[rr_smw] flow: mode=$13 was=$12 trans=$01/00 start=$00 sub=$01 id=$0E game=$00 fade=$02/00/$20 $13BF=$0E $1493=$00 $0DD5=$00 $0109=$E9
+```
+
+Nothing about the run is changed by that line. What *is* changed is when the
+entry guard re-arms: it used to re-arm on the map only, so a load the level made
+for itself kept the state of the entry before it. `$1493` standing from the exit
+that caused the load was never taken back, the room reloaded with a clear
+already latched on its first field, and the walk above could not end. A pipe, a
+door, a boss door and a death all enter through the same window, and all of them
+are entries now.
+
 ### The picture is the guest's
 
 Three revisions substituted a frame of their own for the guest's, and all three
