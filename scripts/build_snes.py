@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-67"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-68"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1988,6 +1988,37 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_CLEAR_FLAG      0x1493u
 #define RR_SMW_EXIT_TYPE       0x0DD5u
 
+/* The mode machine's own state, read only.
+ *
+ * $0100's table at $00:9329 sends $0F and $13 to the SAME routine, the mosaic
+ * fade at $00:9F37 (CE B1 0D = DEC $0DB1, then $0DAE stepped by $9F31/$9F2F
+ * until it equals $9F33/$9F34, then EE 00 01 = INC $0100). Which end of the
+ * walk a field is at is therefore not in the mode at all: it is $0DAF, whose
+ * value picks the direction. That is why a load that never becomes a level
+ * looks exactly like a load on its way in, and why these bytes are printed
+ * together: every one of them is read by the routine that decides the next
+ * mode.
+ *
+ *   $141A  $05:DBA5 increments it for a pipe or a door; $00:968E (mode $10)
+ *          skips the level's start routine when it is set
+ *   $141D  $00:C8FB increments it for a transition -- a door, a goal tape, a
+ *          boss door -- and then stores $0F in $0100
+ *   $1425  $00:9691 reads it first and takes the start routine when set
+ *   $1B9B  $00:C90A stores $01, "this load entered from inside a level"
+ *   $13C1  $00:96A1 compares it with $56 before the start routine
+ *   $0D9B  the level/NMI mode: $00 level, $01 intro, $02 map, $8x boss
+ *   $0DAE  the fade's counter, $0DB0 the $2106 size it writes, $0DAF its
+ *          direction (see above)
+ */
+#define RR_SMW_TRANSITION      0x141Du
+#define RR_SMW_START_FLAG      0x1425u
+#define RR_SMW_SUB_ENTERED     0x1B9Bu
+#define RR_SMW_LEVEL_ID        0x13C1u
+#define RR_SMW_GAME_MODE       0x0D9Bu
+#define RR_SMW_FADE_STEP       0x0DAEu
+#define RR_SMW_FADE_DIR        0x0DAFu
+#define RR_SMW_MOSAIC          0x0DB0u
+
 typedef struct RrSmw {
   bool loaded;          /* the environment has been read                  */
   bool enabled;         /* the launcher named a level                     */
@@ -2027,6 +2058,9 @@ typedef struct RrSmw {
   uint8_t entry_exit_type; /* $0DD5 as the level found it                 */
   bool entry_exit_seen; /* ...recorded                                     */
   bool completed;       /* a clear has been reported                      */
+  unsigned flow_notes;  /* mode transitions already reported             */
+  bool flow_seen;       /* the last reported mode is known               */
+  uint8_t flow_mode;    /* ...and it is this                             */
   bool lives_set;       /* the run's lives have been written, once        */
 } RrSmw;
 
@@ -2278,6 +2312,65 @@ static void rr_smw_release_load(void) {
   g_snes->ram[RR_SMW_LOAD_ORIGIN] = s_rr_smw.origin_real;
 }
 
+/* One line per change of $0100: the mode machine's own inputs.
+ *
+ * A load that never becomes a level was the whole of the castle report: the
+ * mode walked $0F -> $10 -> $11 -> $12 -> $13 and began again at $0F instead of
+ * reaching $14, six times in seven seconds, and the only line the log had for
+ * it was the load trace's, which cannot see the difference between the two
+ * ends of the walk because $0F and $13 are the same routine. The bytes that do
+ * carry the difference are all read by the mode handlers themselves ($00:968E
+ * for $10, $00:96D5 for $11, $00:A59C for $12, $00:9F37 for $0F/$13), so one
+ * line per transition names every input of the step that follows it.
+ *
+ * Nothing here is written. The cap is generous on purpose: a healthy entry
+ * costs about ten lines, and a stalled one repeats far more than that. */
+static void rr_smw_trace_flow(uint8_t mode) {
+  if (s_rr_smw.flow_seen && mode == s_rr_smw.flow_mode) return;
+  s_rr_smw.flow_seen = true;
+  if (s_rr_smw.flow_notes >= 600u) return;
+  s_rr_smw.flow_notes++;
+  fprintf(stderr,
+          "[rr_smw] flow: mode=$%02X was=$%02X trans=$%02X/%02X start=$%02X "
+          "sub=$%02X id=$%02X game=$%02X fade=$%02X/%02X/%02X "
+          "$13BF=$%02X $1493=$%02X $0DD5=$%02X $0109=$%02X\n",
+          mode, s_rr_smw.flow_mode,
+          (unsigned)g_snes->ram[RR_SMW_ENTRY],
+          (unsigned)g_snes->ram[RR_SMW_TRANSITION],
+          (unsigned)g_snes->ram[RR_SMW_START_FLAG],
+          (unsigned)g_snes->ram[RR_SMW_SUB_ENTERED],
+          (unsigned)g_snes->ram[RR_SMW_LEVEL_ID],
+          (unsigned)g_snes->ram[RR_SMW_GAME_MODE],
+          (unsigned)g_snes->ram[RR_SMW_FADE_STEP],
+          (unsigned)g_snes->ram[RR_SMW_FADE_DIR],
+          (unsigned)g_snes->ram[RR_SMW_MOSAIC],
+          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL],
+          (unsigned)g_snes->ram[RR_SMW_CLEAR_FLAG],
+          (unsigned)g_snes->ram[RR_SMW_EXIT_TYPE],
+          (unsigned)g_snes->ram[RR_SMW_LOAD_ORIGIN]);
+  fflush(stderr);
+  s_rr_smw.flow_mode = mode;
+}
+
+/* A load that starts inside a level begins a new entry, exactly as a load from
+ * the map does.
+ *
+ * The entry's guard -- the field count the clear test needs and the two flags
+ * that make $1493 safe take back -- re-armed only on the map, so every load a
+ * level made for itself inherited the previous entry's state: $1493 standing
+ * from the exit that caused the load was never cleared, the room reloaded with
+ * a clear already latched on its first field, and the run looped $0F..$13
+ * without ever reaching the level again. A pipe, a door, a boss door and a
+ * death all enter through this window, and all of them are entries. */
+static void rr_smw_rearm_entry(void) {
+  s_rr_smw.level_fields = 0;
+  s_rr_smw.entry_checked = false;
+  s_rr_smw.entry_exit_seen = false;
+  s_rr_smw.entry_exit_type = 0;
+  s_rr_smw.completed = false;
+  s_rr_smw.level_logged = false;
+}
+
 /* What the loader was looking at, in the fields it looks.
  *
  * Three lines per mode used to be the whole budget, and the mode is the same
@@ -2345,12 +2438,24 @@ static void rr_smw_note_exit(void) {
   s_rr_smw.exit_noted = true;
   fprintf(stderr,
           "[rr_smw] exit entry: the level's own -- $141A=$%02X, exit[$%02X]=$%02X "
-          "($1B93=$%02X $1B95=$%02X), $13BF=$%02X kept\n",
+          "($1B93=$%02X $1B95=$%02X), $13BF=$%02X kept; trans=$%02X start=$%02X "
+          "sub=$%02X id=$%02X game=$%02X fade=$%02X/%02X/%02X "
+          "$1493=$%02X $0DD5=$%02X\n",
           (unsigned)g_snes->ram[RR_SMW_ENTRY], screen,
           (unsigned)g_snes->ram[RR_SMW_EXIT_TABLE + screen],
           (unsigned)g_snes->ram[RR_SMW_SUB_EXIT],
           (unsigned)g_snes->ram[RR_SMW_SUB_EXIT2],
-          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL]);
+          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL],
+          (unsigned)g_snes->ram[RR_SMW_TRANSITION],
+          (unsigned)g_snes->ram[RR_SMW_START_FLAG],
+          (unsigned)g_snes->ram[RR_SMW_SUB_ENTERED],
+          (unsigned)g_snes->ram[RR_SMW_LEVEL_ID],
+          (unsigned)g_snes->ram[RR_SMW_GAME_MODE],
+          (unsigned)g_snes->ram[RR_SMW_FADE_STEP],
+          (unsigned)g_snes->ram[RR_SMW_FADE_DIR],
+          (unsigned)g_snes->ram[RR_SMW_MOSAIC],
+          (unsigned)g_snes->ram[RR_SMW_CLEAR_FLAG],
+          (unsigned)g_snes->ram[RR_SMW_EXIT_TYPE]);
   fflush(stderr);
 }
 
@@ -2599,6 +2704,7 @@ static void rr_smw_step(void) {
   if (!g_snes || !g_snes->ram) return;
   mode = g_snes->ram[RR_SMW_MODE];
   rr_smw_track_map(mode);
+  rr_smw_trace_flow(mode);
 
   /* The player is on the map: the run's lives are written once, and that is all
    * that happens here. The exit table ($19B8) used to be pointed from this field
@@ -2630,6 +2736,7 @@ static void rr_smw_step(void) {
     } else {
       s_rr_smw.ours = false;   /* a pipe's entry is not this stage's */
       rr_smw_note_exit();
+      rr_smw_rearm_entry();    /* ...but it is an entry all the same */
     }
     rr_smw_trace_load(mode);
   }
