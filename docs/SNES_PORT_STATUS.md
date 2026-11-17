@@ -98,9 +98,16 @@ the hosted game and switches on the runtime trace added by
   outlived its field was thrown away with its frame still on the guest stack.
   `hresume=` counts the fields that continued such a handler instead of taking a
   fresh NMI, and `hslice=`/`hcap=` split those pauses into field-slice yields and
-  step-cap bails. A frozen picture with `handler=1` and `hresume` climbing is a
-  handler making slow progress; one with `hresume` stuck at 0 is a guest waiting
-  for an interrupt that is not being delivered.
+  step-cap bails. `hpc=` is where a suspended handler resumes, and `hsp=` the
+  guest stack pointer, which answers whether the handler is still on the stack
+  at all. A frozen picture with `handler=1` and `hresume` climbing is a handler
+  making slow progress; one with `hresume` stuck at 0 is a guest waiting for an
+  interrupt that is not being delivered. `hgone=` counts handlers whose RTI ran
+  inside compiled code (the frame was already gone when the slice ended, so the
+  stop point was mainline code), and `habandon=` counts suspensions the driver
+  gave up on: a handler that resumes without consuming guest time, or returns an
+  outcome the driver cannot continue, is dropped after a few fields rather than
+  repeated forever.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
@@ -121,7 +128,9 @@ the hosted game and switches on the runtime trace added by
   delta between two checkpoints is the work the driver did in that window, so a
   large delta is a slow driver and a delta of a few opcodes is an SPC held at the
   CPU's clock.
-- `[apu_ring]` — the 64 port events that led to an `[apu_spin]` report: CPU
+- `[apu_ring]` — opt-in with `RR_APU_RING=1` (64 lines per report is more log
+  than a working upload deserves). The 64 port events that led to an
+  `[apu_spin]` report: CPU
   writes into `$2140-$2143` as they became visible to the SPC (`c`), the SPC's
   own writes to `$F4-$F7` (`w`) and its reads of them (`r`), each with the SPC
   clock, program counter and the opcode in progress (`spc=$04C3/$A9`), which
@@ -181,6 +190,18 @@ first. The guest executes the same instructions on the same clocks either way:
 the slice does not speed a slow handler up, it keeps the host presenting fields
 while the handler works, and it removes the state in which a handler that masks
 NMI can never be resumed.
+
+A suspension also has to be able to end. Three shapes would otherwise resume the
+same PC forever, and each is now detected: the handler's RTI ran inside compiled
+code, so the bridge never saw it and the slice ended in mainline code (the guest
+stack proves it — a handler whose frame is still pushed keeps S below its
+pre-interrupt value); the run returned an outcome the driver has no branch for;
+or the handler is resumed at one PC while consuming no guest time, field after
+field. The first is adopted as a mainline continuation, the other two are
+dropped after a few fields with the guest stack and interrupt mask restored, so
+a handler that cannot be continued costs a few fields instead of the run. The
+`[interrupt_slice]` trace names which happened, and `hgone=`/`habandon=` count
+them in the heartbeat.
 
 ### SPC timeline
 
