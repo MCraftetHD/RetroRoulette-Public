@@ -107,7 +107,12 @@ the hosted game and switches on the runtime trace added by
   guest stack pointer, which answers whether the handler is still on the stack
   at all. A frozen picture with `handler=1` and `hresume` climbing is a handler
   making slow progress; one with `hresume` stuck at 0 is a guest waiting for an
-  interrupt that is not being delivered. `hgone=` counts handlers whose RTI ran
+  interrupt that is not being delivered. `hresume=60` with `nmi=0` and `hidle=0`
+  window after window is the third case: a handler that never yields, so the
+  field is spent continuing it and no vblank is ever delivered. `hage=` counts
+  records ended by the field cap (`rr-interrupt-slice-8`, see `### Interrupt
+  runs`); if it climbs alongside `hresume`, the handler is spinning and the cap
+  is doing its job. `hgone=` counts handlers whose RTI ran
   inside compiled code (the frame was already gone when the slice ended, so the
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
@@ -263,6 +268,25 @@ vector next field, which is what the wait was waiting for. `rr-interrupt-slice-3
 and resuming — and wedged DKC on its player-select screen with `nmi=0` for a
 minute, because 256 parks per field never let anything else run; that approach is
 retired.
+
+`rr-interrupt-slice-8` (launcher 0.13.35) closes the other half of the same
+question: slice-6 ended a handler that *reached* a `WAI`, but a handler that
+never yields at all had nothing stopping it. The field-start check has carried an
+age test since slice-5 — a record continued for four fields is not going to
+finish — but the slice-pause branch zeroed the age on every re-suspend, so a
+*continued* record never aged past one field and the test could only ever fire
+for a record that was resumed, paused and resumed again inside a single field.
+DKC's sound upload is the case it was written for: an SPC handshake spin
+(`LDA $2140 / EOR $00 / BNE`) with no `WAI` in it, continued field after field,
+`nmi=0`, `hresume=60`, `hidle=0`, `INIDISP=$8F`. The picture stayed force-blanked
+and the ~9-frame cycle the game had already drawn repeated for thousands of
+frames; closing and relaunching the game was the only way out, because a fresh
+run's upload happened to complete. The age now belongs to the record, and the cap
+ends the handler the way an idle halt ends: frame popped, `I`/`D` cleared, record
+dropped, this field delivers its own interrupt, and the handler restarts from the
+vector — where its own progress lives. The default is eight fields (~130 ms);
+`RR_SUSPEND_FIELD_CAP` overrides it and `0` disables it, which is the first thing
+to try if a title is seen losing work that a long handler was doing.
 
 `rr-interrupt-slice-7` (launcher 0.13.30) is a cleanup of the six revisions that
 built this: no behaviour change, and the state machine is smaller. Ending a
