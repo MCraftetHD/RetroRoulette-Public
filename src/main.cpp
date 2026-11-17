@@ -47,6 +47,7 @@
 #include <QMediaPlayer>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QProgressBar>
 #include <QPointer>
 #include <QRegularExpression>
@@ -2387,6 +2388,10 @@ private:
         process_.setProgram(binary.absoluteFilePath());
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
+        QProcessEnvironment gameEnvironment = QProcessEnvironment::systemEnvironment();
+        if (verboseLogging)
+            gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
+        process_.setProcessEnvironment(gameEnvironment);
         process_.start();
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
