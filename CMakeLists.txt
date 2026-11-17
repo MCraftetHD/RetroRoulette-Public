@@ -13,6 +13,18 @@ set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
 # Keep in sync with the checked-in SNESRecomp submodule gitlink. The runtime
 # writes Rust analyzer/build artifacts into an app-data copy keyed by this pin.
 set(RR_SNESRECOMP_REF "80a41241e39bfffd384506fbe7ca65b386e03050")
+# The SNES build helper patches the pinned framework at build time. Its patch
+# revision is part of every SNES build flavour, so a new patch retires existing
+# native builds (the library shows BUILD NATIVE again) instead of launching a
+# binary that predates the fix. Read it from the helper so the two cannot drift.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_snes.py" RR_SNES_PATCH_LINES
+     REGEX [[^_FRAMEWORK_PATCH_REVISION *= *"[^"]+"]])
+list(LENGTH RR_SNES_PATCH_LINES RR_SNES_PATCH_COUNT)
+if(NOT RR_SNES_PATCH_COUNT EQUAL 1)
+  message(FATAL_ERROR "Could not read _FRAMEWORK_PATCH_REVISION from scripts/build_snes.py")
+endif()
+string(REGEX REPLACE [[.*"([^"]+)".*]] [[\1]] RR_SNES_PATCH_REVISION "${RR_SNES_PATCH_LINES}")
+message(STATUS "SNES runtime compatibility patch: ${RR_SNES_PATCH_REVISION}")
 if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
   message(FATAL_ERROR "SNESRecomp source is required. Clone with --recurse-submodules or run: git submodule update --init --recursive")
 endif()
@@ -59,6 +71,7 @@ target_compile_definitions(retro-roulette PRIVATE
 target_compile_definitions(retro-roulette PRIVATE
   RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
   RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
+  RR_SNES_PATCH_REVISION="${RR_SNES_PATCH_REVISION}"
 )
 
 if(MSVC)

@@ -39,6 +39,15 @@ mismatched image into those title-specific project CFGs.
   CMake outputs, and executables remain in app data. The install payload
   includes the pinned SNESRecomp sources, code generator, and project wizard,
   but no ROM images or generated title code.
+- Every SNES build is keyed to the framework pin **and** the runtime
+  compatibility patch revision in `scripts/build_snes.py`
+  (`_FRAMEWORK_PATCH_REVISION`, baked into the launcher by CMake). Changing
+  either retires existing SNES builds: the library drops their executable,
+  shows **Build Native** again, regenerates into a fresh app-data directory,
+  and removes the superseded directory once the replacement build starts. The
+  helper reports the revision it applied in its result JSON, and the launcher
+  refuses to record a build whose reported patch it does not expect, so a stale
+  binary cannot be presented as current.
 - The host is a separate native window/process. Roulette start selection,
   debugger/RAM monitoring, save-state checkpoints, and a pause bridge are not
   integrated; players start/select levels, pause, and acknowledge clears
