@@ -73,13 +73,24 @@ the hosted game and switches on the runtime trace added by
   consecutive frames — the guest rewriting display registers per field, or the
   host rendering one of the two fields from a stale register baseline — which
   a screenshot pair cannot distinguish.
+- `[apu_poll]` — the first 24 times a guest poll of an APU port stops changing
+  value for 20,000 consecutive polls, with the guest PC, the SPC program
+  counter, both clocks and the port latches. A sound-driver upload polls one
+  port per byte transferred (Donkey Kong Country's boot loader is `LDA $2140 /
+  BNE` in a loop), so this separates "the SPC stopped running" from "the SPC
+  runs but never answers" without a logic-analyser round trip.
 
-The framework's own timing levers stay off by default and are inherited by the
-host as ordinary environment variables; `SNESRECOMP_APU_MASTER_CLOCK=1` puts
-the SPC on the CPU's master clock instead of the legacy per-frame-rebased
-timeline, which is the framework's reference model for slow SPC port
-handshakes (game sound-driver uploads during boot). Neither lever is qualified
-against the catalogued ROMs here.
+### SPC timeline
+
+The framework defaults the SPC to a legacy timeline that rebases its clock per
+frame. Hosted SNES games get the framework's reference timeline instead —
+`SNESRECOMP_APU_MASTER_CLOCK=1`, where the SPC's time is the CPU's master clock
+— because the legacy model loses SPC handshakes that a guest performs inside its
+NMI handler. Super Mario World's title screen demonstrates it: on the legacy
+timeline alternate fields were presented half updated (the landscape and the
+cursor missing, the text block un-scrolled), and on the master-clock timeline
+the screen is stable. Set `SNESRECOMP_APU_MASTER_CLOCK=0` in the launcher's
+environment to compare a title against the legacy model.
 
 ## Qualification still required
 
