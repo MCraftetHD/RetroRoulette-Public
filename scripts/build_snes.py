@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-65"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-66"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2014,6 +2014,8 @@ typedef struct RrSmw {
   uint8_t trace_room_hi;/* ...and its ninth                                */
   unsigned level_fields;/* fields the running level has been given         */
   bool entry_checked;   /* the level's first field has been looked at      */
+  uint8_t entry_exit_type; /* $0DD5 as the level found it                 */
+  bool entry_exit_seen; /* ...recorded                                     */
   bool completed;       /* a clear has been reported                      */
   bool lives_set;       /* the run's lives have been written, once        */
 } RrSmw;
@@ -2485,6 +2487,8 @@ static void rr_smw_track_map(uint8_t mode) {
     /* A new entry: its own field count and its own first field. */
     s_rr_smw.level_fields = 0;
     s_rr_smw.entry_checked = false;
+    s_rr_smw.entry_exit_seen = false;
+    s_rr_smw.entry_exit_type = 0;
   }
 }
 
@@ -2508,34 +2512,53 @@ static void rr_smw_note_clear(uint8_t mode) {
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x01 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x02)
     return;
+  /* $0DD5 is not only the level's answer. $80 is how a death is entered, $E0 a
+   * keyhole, and both the level-end routine ($00:A269) and the map read it back
+   * -- so a value the level found standing when it started is not this level's
+   * answer, and the exit type it carries is not ours to clear. That is the whole
+   * difference between this and the previous rule: a life lost into a ghost
+   * house or a castle used to start with its death flag wiped. */
+  if (s_rr_smw.entry_exit_seen &&
+      g_snes->ram[RR_SMW_EXIT_TYPE] == s_rr_smw.entry_exit_type)
+    return;
   s_rr_smw.completed = true;
   printf("[rr_smw] level_complete\n");
   fflush(stdout);
 }
 
-/* The level's first field: say so if a clear was already standing there, and
- * take it back. Nothing in the loader's own levers is touched -- $1493 and
- * $0DD5 are the level's result, not its input, and a level that has just been
- * entered has no result yet.
+/* The level's first field: remember what the level found, and take back the one
+ * value that is safe to take back.
  *
- * The write only happens when the value is already nonzero, so a normal entry
- * -- the case every run has had -- writes nothing at all. */
+ * $1493 is the goaltape/keyhole timer and reads zero on a healthy entry, so a
+ * nonzero value standing here is the previous level's and is cleared -- that is
+ * the whole of the write, and a normal entry writes nothing at all.
+ *
+ * $0DD5 is not cleared any more, because it is not only a result. It carries the
+ * entry as well as the exit: $80 is what the death routine stores ($00:D0CE),
+ * $E0 what a keyhole stores ($04:E624), and the level-end routine ($00:A269) and
+ * the map both read it back. Wiping it on the level's first field therefore told
+ * a level entered after a death -- the commonest way into a ghost house or a
+ * castle once the run has started -- that it had been entered cleanly. Its value
+ * is recorded instead, and the clear test asks whether the level changed it. */
 static void rr_smw_note_entry(uint8_t mode) {
   if (mode != RR_SMW_MODE_LEVEL) return;
   s_rr_smw.level_fields++;
   if (s_rr_smw.entry_checked) return;
   s_rr_smw.entry_checked = true;
+  /* Always, not only when something is standing: the value the level found is
+   * what the clear test compares against. */
+  s_rr_smw.entry_exit_type = g_snes->ram[RR_SMW_EXIT_TYPE];
+  s_rr_smw.entry_exit_seen = true;
   if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] == 0)
     return;
   fprintf(stderr,
           "[rr_smw] entry: a clear was standing before the level started "
-          "($1493=$%02X $0DD5=$%02X), cleared\n",
+          "($1493=$%02X $0DD5=$%02X); $1493 cleared, $0DD5 remembered\n",
           (unsigned)g_snes->ram[RR_SMW_CLEAR_FLAG],
           (unsigned)g_snes->ram[RR_SMW_EXIT_TYPE]);
   fflush(stderr);
   g_snes->ram[RR_SMW_CLEAR_FLAG] = 0;
-  g_snes->ram[RR_SMW_EXIT_TYPE] = 0;
 }
 
 /* ── one field ──────────────────────────────────────────────────────────── */
