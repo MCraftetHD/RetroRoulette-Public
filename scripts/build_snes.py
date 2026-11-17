@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-10"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-11"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -996,7 +996,10 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
                 (unsigned long long)cpu->master_cycles,
                 (unsigned long long)(cpu->master_cycles - spin_master_start),
                 (unsigned)apu_portQueueDepth(apu),
-                rd_now - spin_rd0, wr_now - spin_wr0);
+                rd_now - spin_rd0, wr_now - spin_wr0,
+                (unsigned)apu->ram[apu->spc->pc],
+                (unsigned)apu->ram[(uint16_t)(apu->spc->pc + 1u)],
+                (unsigned)apu->ram[(uint16_t)(apu->spc->pc + 2u)]);
         for (i = 0; i < spin_val_count; i++)
             fprintf(stderr, "[apu_spin] reads saw $%02X x%u\n",
                     (unsigned)spin_val[i], spin_hits[i]);
@@ -2163,7 +2166,8 @@ void apu_cycle(Apu* apu) {
                 "spc_rd=%llu spc_wr=%llu\n",
 ''',
         r'''                "spc_pc=$%04X spc_clk=%llu spcop=%llu master=%llu "
-                "span=%llu q=%u spc_rd=%llu spc_wr=%llu\n",
+                "span=%llu q=%u spc_rd=%llu spc_wr=%llu "
+                "spcb=%02X%02X%02X\n",
 ''',
     )
 
@@ -3433,13 +3437,17 @@ void apu_cycle(Apu* apu) {
         /* The ring is 64 lines per report: opt-in, not verbose default. */
 """,
         """        fflush(stderr);
-        /* Where the SPC has been: printed only when it wrote nothing to this
-         * port while the guest waited, which is the case timing theory cannot
-         * explain. Six dumps per run. */
-        if (wr_now == spin_wr0 && spin_pc_dumps < 6u) {
+        /* Where the SPC has been. A checkpoint that is not the first one is a
+         * guest that has read this same instruction tens of thousands of times:
+         * that is the stall worth documenting, and it is documented completely
+         * -- the SPC's own loop and the port events that led to it. Four dumps
+         * per run keeps a healthy upload's first checkpoint quiet. */
+        if (spin_reads >= 32768u && spin_pc_dumps < 4u) {
             void rr_spc_pc_dump(const Apu *apu, const char *tag);
+            void rr_port_ring_dump(const char *tag);
             spin_pc_dumps++;
             rr_spc_pc_dump(apu, "apu_spin");
+            rr_port_ring_dump("apu_spin");
         }
         /* The ring is 64 lines per report: opt-in, not verbose default. */
 """,
