@@ -2768,18 +2768,14 @@ private:
                     gameEnvironment.insert(QStringLiteral("RR_SMW_AUTO_ADVANCE"),
                                            QStringLiteral("1"));
                 }
-                // The run's hearts are SMW's lives. $0DB4/$0DB5/$0DBE in the
-                // game hold lives minus one, and the port only ever lowers
-                // them, so a death the game performs still counts while a
-                // 1-up cannot hand the run more attempts than it has left.
-                const int smwLives = std::clamp(lives_, 1, 99);
-                gameEnvironment.insert(QStringLiteral("RR_SMW_LIVES"),
-                                       QString::number(smwLives));
-                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 (gauntlet %2/%3, %4 lives)")
+                // Lives are the game's own counter, not the run's hearts: the
+                // hosted flow writes three once, at the level it injects, and
+                // then a death is a death. RR_SMW_LIVES overrides the count
+                // from the environment for anyone tuning it by hand.
+                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 (gauntlet %2/%3)")
                                            .arg(QString::number(targetLevel, 16))
                                            .arg(stage_ + 1)
-                                           .arg(stages_.size())
-                                           .arg(smwLives));
+                                           .arg(stages_.size()));
             }
         }
         process_.setProcessEnvironment(gameEnvironment);
