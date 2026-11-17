@@ -107,7 +107,11 @@ the hosted game and switches on the runtime trace added by
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
   outcome the driver cannot continue, is dropped after a few fields rather than
-  repeated forever.
+  repeated forever. `hstale=` counts records that turned out not to hold the
+  interrupt frame at all: their continuation was adopted as mainline code
+  instead, because mainline must never suppress the vblank. `hnap` does not
+  exist — the rev that printed it (0.13.26) parked 256 fields' worth of time per
+  field and wedged the game; see `### Interrupt runs`.
 - `[slice_wai]` — one line per handler suspension created by a `WAI`, with the
   continuation PC, the guest stack against the pre-interrupt level, the
   pre-interrupt stack, how much guest time the resumed runs consumed (`ran`),
@@ -219,6 +223,19 @@ that needs the vblank every field sees one frame where there should be ten.
 Donkey Kong Country plays that way: its in-game heartbeat shows `nmi=6` per 60
 fields with `hresume=54` and `handler=1`, at a host frame rate of 59.0 fps — the
 host is idle, the guest is waiting.
+
+A suspension also has to hold a frame. `hsp=` is the guest stack pointer, so
+`hsp` at or above the record's pre-interrupt `S` means the interrupt frame is
+*not* on the stack: what is being continued is mainline code, and a field spent
+continuing mainline code is a vblank the guest never sees. That was the whole of
+DKC's 0.13.27 slowdown — `nmi=6 hresume=54 hsp=$01FF`, with `habandon=6` equal to
+`nmi=6`: each stale record was resumed for eight fields until the stall guard
+dropped it, and only then did the next field deliver an NMI. Mainline never
+suppresses the vblank now: a record whose frame is back on the stack is adopted
+as a mainline continuation and the field delivers its NMI (`hstale=` counts it,
+and a `[slice_stale]` line names the adoption under `RR_VERBOSE`). A record that
+has been resumed four times is adopted the same way — a handler that has not
+finished by then is not going to.
 
 `rr-interrupt-slice-3` (launcher 0.13.26) tried to remove that cost by parking
 hardware time a line at a time inside the handler run and resuming the handler
