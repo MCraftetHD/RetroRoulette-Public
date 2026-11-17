@@ -4572,6 +4572,7 @@ private:
         auto* explanation = new QLabel(
             "SNESRecomp creates a ROM-specific project under application data and generates code from your exact catalogued image. "
             "The first build needs Python 3, Git, Bash (Git Bash on Windows), CMake, a C/C++ toolchain, Rust/Cargo, and SDL build dependencies. "
+            "On Linux, if Rust/Cargo is missing, Retro Roulette downloads and installs Rustup's minimal stable toolchain for your user; an internet connection is required. "
             "This generic frame-driver build is an experimental starting point; it does not provide roulette level selection, RAM completion detection, or save-state checkpoints.");
         explanation->setWordWrap(true);
         explanation->setStyleSheet("color:#a6aab0;font-size:10px;");

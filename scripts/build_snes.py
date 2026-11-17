@@ -19,6 +19,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 
 def configure_console_encoding() -> None:
@@ -95,42 +97,84 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def install_rustup_toolchain(env: dict[str, str], cargo_home: pathlib.Path) -> None:
+    """Install Rustup's minimal stable toolchain for this user when needed."""
+    if os.name == "nt":
+        raise RuntimeError(
+            "Cargo is missing from the Windows native-build environment. Close and reopen "
+            "Retro Roulette so its Rustup setup can update PATH, then retry."
+        )
+
+    rustup = shutil.which("rustup", path=env.get("PATH"))
+    rustup_candidate = cargo_home / "bin" / "rustup"
+    if not rustup and rustup_candidate.is_file() and os.access(rustup_candidate, os.X_OK):
+        rustup = str(rustup_candidate)
+
+    if rustup:
+        install_cwd = pathlib.Path(env.get("HOME") or env.get("USERPROFILE") or pathlib.Path.home())
+        emit("Rustup is installed; installing its minimal stable toolchain for this user.")
+        run([rustup, "toolchain", "install", "stable", "--profile", "minimal"], install_cwd, env)
+        run([rustup, "default", "stable"], install_cwd, env)
+        return
+
+    installer_url = "https://sh.rustup.rs"
+    emit(f"Rust/Cargo is missing. Downloading the official Rustup installer from {installer_url}")
+    request = urllib.request.Request(installer_url, headers={"User-Agent": "RetroRoulette native build"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        installer = response.read(2 * 1024 * 1024 + 1)
+    if len(installer) > 2 * 1024 * 1024:
+        raise RuntimeError("The Rustup installer download was unexpectedly large; refusing to run it.")
+    if not installer.startswith(b"#!/bin/sh"):
+        raise RuntimeError("The Rustup installer response was not a shell script; refusing to run it.")
+
+    with tempfile.TemporaryDirectory(prefix="retro-roulette-rustup-") as temp_dir:
+        installer_path = pathlib.Path(temp_dir) / "rustup-init.sh"
+        installer_path.write_bytes(installer)
+        emit("Installing Rustup and the minimal stable Rust toolchain for this user. This may take several minutes.")
+        install_cwd = pathlib.Path(env.get("HOME") or env.get("USERPROFILE") or pathlib.Path.home())
+        run([
+            "/bin/sh", str(installer_path), "-y", "--profile", "minimal",
+            "--default-toolchain", "stable", "--no-modify-path",
+        ], install_cwd, env)
+
+
 def configure_rust_build_environment(env: dict[str, str]) -> None:
-    """Expose Rustup's Cargo to GUI-launched builds and select MSVC's linker."""
+    """Find or bootstrap Cargo for GUI-launched builds and select MSVC's linker."""
+    home = env.get("HOME") or env.get("USERPROFILE")
+    if not home:
+        home = str(pathlib.Path.home())
+    cargo_home = pathlib.Path(env.get("CARGO_HOME") or (pathlib.Path(home) / ".cargo"))
+    env["CARGO_HOME"] = str(cargo_home)
+
     cargo = shutil.which("cargo", path=env.get("PATH"))
-    cargo_homes: list[pathlib.Path] = []
-    if env.get("CARGO_HOME"):
-        cargo_homes.append(pathlib.Path(env["CARGO_HOME"]))
-    for variable in ("HOME", "USERPROFILE"):
-        if env.get(variable):
-            cargo_homes.append(pathlib.Path(env[variable]) / ".cargo")
-    try:
-        cargo_homes.append(pathlib.Path.home() / ".cargo")
-    except (OSError, RuntimeError):
-        pass
+    cargo_homes = [cargo_home]
+    default_cargo_home = pathlib.Path(home) / ".cargo"
+    if default_cargo_home not in cargo_homes:
+        cargo_homes.append(default_cargo_home)
 
-    if not cargo:
+    def discover_cargo() -> str | None:
+        found = shutil.which("cargo", path=env.get("PATH"))
+        if found:
+            return found
         executable_names = ("cargo.exe", "cargo") if os.name == "nt" else ("cargo",)
-        seen: set[pathlib.Path] = set()
-        for cargo_home in cargo_homes:
-            if cargo_home in seen:
-                continue
-            seen.add(cargo_home)
+        for candidate_home in cargo_homes:
             for executable in executable_names:
-                candidate = cargo_home / "bin" / executable
+                candidate = candidate_home / "bin" / executable
                 if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
-                    cargo = str(candidate)
+                    path = str(candidate.parent)
                     current_path = env.get("PATH", "")
-                    env["PATH"] = str(candidate.parent) + (os.pathsep + current_path if current_path else "")
-                    break
-            if cargo:
-                break
+                    env["PATH"] = path + (os.pathsep + current_path if current_path else "")
+                    return str(candidate)
+        return None
 
+    cargo = discover_cargo()
+    if not cargo:
+        install_rustup_toolchain(env, cargo_home)
+        cargo = discover_cargo()
     if not cargo:
         raise RuntimeError(
-            "Cargo was not found on PATH or in the standard Rustup install location "
-            "(~/.cargo/bin). Install Rust with rustup (https://rustup.rs/), then restart "
-            "Retro Roulette and retry the SNES build."
+            f"Rustup finished but Cargo was not created in {cargo_home / 'bin'}. "
+            "Check the Rustup output above and retry the native build."
         )
     emit(f"Using Cargo for Rust builds: {pathlib.Path(cargo).resolve()}")
 
