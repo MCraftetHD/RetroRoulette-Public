@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-59"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-60"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1576,8 +1576,7 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_FLASH_FIELDS    2u        /* a dark field this short is a flash */
 #define RR_SMW_CLOCK           0x0F31u   /* hundreds, tens, ones of the timer      */
 #define RR_SMW_CLOCK_DEFAULT   300u
-#define RR_SMW_EXIT_TABLE      0x19B8u
-#define RR_SMW_EXIT_COUNT      32u
+#define RR_SMW_EXIT_TABLE      0x19B8u   /* read only, for the load trace      */
 #define RR_SMW_SCREEN          0x0095u
 #define RR_SMW_SUBMAP          0x1F11u
 #define RR_SMW_SUBMAP_COUNT    7u
@@ -1603,6 +1602,11 @@ typedef struct RrSmw {
   int  target_level;    /* the level this stage plays, 0..$1FF            */
   int  lives;           /* lives to hold the run to, 0 = the game's own   */
   bool seen_map;        /* the guest has been on the map at least once    */
+  bool from_map;        /* the last screen before this load was the map   */
+  bool ours;            /* this level entry is the one this module aimed  */
+  bool opening;         /* the picture is held across the opening screen  */
+  bool opening_noted;   /* ...and it has been reported                    */
+  unsigned opening_fields; /* fields spent holding the opening           */
   bool level_logged;    /* this entry's level number has been reported    */
   bool aimed;           /* the loader's inputs are ours, and saved        */
   uint8_t submap_real[RR_SMW_SUBMAP_COUNT]; /* the player's own submaps   */
@@ -1617,7 +1621,6 @@ typedef struct RrSmw {
   bool clock_set;       /* the level's clock has been checked              */
   bool flash_hold;      /* a one-field black frame is being covered        */
   unsigned dark_run;    /* consecutive fields not at full brightness       */
-  unsigned built;       /* the room the loader assembled, at the end of it */
   uint8_t trace_mode;   /* the mode the load trace last spoke for          */
   unsigned trace_count; /* fields traced in this mode                      */
   unsigned load_notes;  /* load lines already printed                      */
@@ -1760,11 +1763,48 @@ static void rr_smw_hold_flash(void) {
   s_rr_smw.flash_hold = s_rr_smw.dark_run <= RR_SMW_FLASH_FIELDS;
 }
 
+/* The opening screens.
+ *
+ * The title card, the file select, and the transition between them: that
+ * transition blanks the display on alternate fields, and it is the flicker a
+ * player reports before the run has even started. The fade-in hold below never
+ * covered it because it is not a level, and covering it was asked for directly
+ * -- *"can you just remove the transition in the titlescreen?"*. The picture
+ * stands still on the title card until the next screen is lit, so the transition
+ * is simply never seen and the file select is then simply there.
+ *
+ * Picture only: a press during the opening still reaches the game, because
+ * nothing is loading. The counter restarts on every lit field, so the cap bounds
+ * one dark run and not the whole opening. */
+#define RR_SMW_OPENING_FIELDS 300u
+
+static void rr_smw_hold_opening(void) {
+  if (s_rr_smw.seen_map || rr_smw_lit()) {
+    s_rr_smw.opening = false;
+    s_rr_smw.opening_fields = 0;
+    return;
+  }
+  if (s_rr_smw.opening_fields >= RR_SMW_OPENING_FIELDS) {
+    s_rr_smw.opening = false;
+    return;
+  }
+  ++s_rr_smw.opening_fields;
+  s_rr_smw.opening = true;
+  if (!s_rr_smw.opening_noted) {
+    s_rr_smw.opening_noted = true;
+    fprintf(stderr, "[rr_smw] opening: a dark screen before the map -- the "
+                    "picture is held until it is lit\n");
+    fflush(stderr);
+  }
+}
+
 /* The presenter's questions. `hold` is the load's fade-in and masks the guest's
  * controller; `repeat` is anything that should keep the last complete picture
  * on screen -- the fade-in, and a flash. */
 int rr_smw_present_hold(void) { return s_rr_smw.hold; }
-int rr_smw_present_repeat(void) { return s_rr_smw.hold || s_rr_smw.flash_hold; }
+int rr_smw_present_repeat(void) {
+  return s_rr_smw.hold || s_rr_smw.flash_hold || s_rr_smw.opening;
+}
 
 /* ── the level ──────────────────────────────────────────────────────────── */
 
@@ -1797,28 +1837,15 @@ int rr_smw_present_repeat(void) { return s_rr_smw.hold || s_rr_smw.flash_hold; }
  * no forced mode here any more: the guest enters a level when it wants to.
  *
  * The ninth bit is the one part that is not in a table, so it is borrowed for
- * the length of the load: the exit table is pointed while the player is on the
- * map (nothing reads it until a load), the submaps and the position index they
- * are read through are set from the fade to the moment the level runs, and the
- * player's own are put back on the first field of the level, so the map is
- * drawn as they left it afterwards.
+ * the length of the load: the submaps and the position index they are read
+ * through are set from the fade to the moment the level runs, and the player's
+ * own are put back on the first field of the level, so the map is drawn as they
+ * left it afterwards.
  *
  * $19D8 is left alone on purpose: it says "this exit is a secondary one", not
- * part of the room number, and so are $0100 and $1B93. $141A is the one lever
- * that is written, and only when it is clear: an entry that did not come from
- * the map leaves it at zero, and at zero the loader never reads the exit table
- * at all -- it takes the room from the level under Mario's feet, which is the
- * game's default level and exactly what a run's first stage was getting. */
-
-/* One byte per screen: the room's low 8 bits. Cheap enough to keep in place
- * every field the player is on the map, and that is what makes it stick -- the
- * map loader writes this table too. */
-static void rr_smw_point_exits(void) {
-  const uint8_t low = (uint8_t)(s_rr_smw.target_level & 0xFF);
-  unsigned i;
-  for (i = 0; i < RR_SMW_EXIT_COUNT; ++i)
-    g_snes->ram[RR_SMW_EXIT_TABLE + i] = low;
-}
+ * part of the room number, and so are $0100, $1B93 and the exit table $19B8.
+ * $141A is not written either: it is "entered through an exit", the flag a pipe
+ * sets, and the loader's own test on it also gates the level's time limit. */
 
 /* The overworld slot the loader would read for the player's position.
  *
@@ -1912,7 +1939,6 @@ static void rr_smw_aim_load(void) {
     g_snes->ram[RR_SMW_OW_LEVELS + slot] = (uint8_t)translevel;
   }
   g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;    /* "no level named here": plays the music */
-  rr_smw_point_exits();
 }
 
 /* The player's own submaps, position index and $0109, back where they were. */
@@ -1948,9 +1974,10 @@ static void rr_smw_trace_load(uint8_t mode) {
   s_rr_smw.trace_count++;
   s_rr_smw.load_notes++;
   fprintf(stderr,
-          "[rr_smw] load: mode=$%02X game[$141A=$%02X $0109=$%02X] pos=$%04X "
+          "[rr_smw] load%s: mode=$%02X game[$141A=$%02X $0109=$%02X] pos=$%04X "
           "sub[$%u]=$%02X slot=$%03X screen=$%02X exit=$%02X $0E=$%02X $0F=$%02X "
           "$13BF=$%02X $0DDA=$%02X $1DFF=$%02X\n",
+          s_rr_smw.from_map ? "" : " (not the map's)",
           mode, s_rr_smw.raw_entry, s_rr_smw.raw_origin, pos, index,
           g_snes->ram[RR_SMW_SUBMAP + index], rr_smw_ow_slot(index), screen,
           g_snes->ram[RR_SMW_EXIT_TABLE + screen], g_snes->ram[RR_SMW_ROOM],
@@ -1959,21 +1986,32 @@ static void rr_smw_trace_load(uint8_t mode) {
   fflush(stderr);
 }
 
-/* What the loader built, sampled in the load itself: $0E is scratch once the
- * level is running, so the last field of the load is the one that knows. */
-static void rr_smw_sample_level(uint8_t mode) {
-  if (mode == RR_SMW_LOAD_LAST)
-    s_rr_smw.built = (unsigned)(g_snes->ram[RR_SMW_ROOM_HI] & 1u) * 0x100u +
-                     g_snes->ram[RR_SMW_ROOM];
+/* The translevel the loader computed, back into a room: $05:D8A2 subtracts the
+ * $24 that a room above $0FF carries, so the inverse is the same step. */
+static unsigned rr_smw_room_of_translevel(unsigned translevel) {
+  return translevel < 0x25u ? translevel : (translevel - 0x24u) + 0x100u;
 }
 
+/* What the load did with it. $0E/$0F are scratch by the time a field ends -- the
+ * background loader writes them -- so the room is read back from $13BF, which is
+ * the translevel the loader stored and nothing else writes. That also stops the
+ * old line from reporting MISMATCH on a load that was perfectly right. */
 static void rr_smw_note_level(uint8_t mode) {
+  unsigned translevel;
+  unsigned room;
   if (mode != RR_SMW_MODE_LEVEL || s_rr_smw.level_logged) return;
   s_rr_smw.level_logged = true;
-  fprintf(stderr, "[rr_smw] level: asked $%03X, loader built $%03X (%s), $13BF=$%02X\n",
-          s_rr_smw.target_level, s_rr_smw.built,
-          s_rr_smw.built == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH",
-          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL]);
+  if (!s_rr_smw.ours) {
+    fprintf(stderr, "[rr_smw] level: a pipe, a bonus area or a death -- "
+                    "the game's own, left alone\n");
+    fflush(stderr);
+    return;
+  }
+  translevel = (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL];
+  room = rr_smw_room_of_translevel(translevel);
+  fprintf(stderr, "[rr_smw] level: asked $%03X, $13BF=$%02X -> $%03X (%s)\n",
+          s_rr_smw.target_level, translevel, room,
+          room == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH");
   fflush(stderr);
 }
 
@@ -1999,7 +2037,7 @@ static void rr_smw_apply_music(uint8_t mode) {
   uint8_t flags;
   uint8_t track;
 
-  if (mode != RR_SMW_MODE_LEVEL) return;
+  if (mode != RR_SMW_MODE_LEVEL || !s_rr_smw.ours) return;
   if (s_rr_smw.music_checks >= RR_SMW_MUSIC_CHECKS) return;
   s_rr_smw.music_checks++;
   flags = g_snes->ram[RR_SMW_MUSIC];
@@ -2037,7 +2075,7 @@ static void rr_smw_apply_music(uint8_t mode) {
  * after a map entry is the level's own answer -- index 0 is "no time limit" --
  * and is left alone. */
 static void rr_smw_apply_clock(uint8_t mode) {
-  if (mode != RR_SMW_MODE_LEVEL || s_rr_smw.clock_set) return;
+  if (mode != RR_SMW_MODE_LEVEL || !s_rr_smw.ours || s_rr_smw.clock_set) return;
   s_rr_smw.clock_set = true;
   if (g_snes->ram[RR_SMW_CLOCK] || g_snes->ram[RR_SMW_CLOCK + 1] ||
       g_snes->ram[RR_SMW_CLOCK + 2]) {
@@ -2064,8 +2102,14 @@ static void rr_smw_apply_clock(uint8_t mode) {
 /* ── the map ────────────────────────────────────────────────────────────── */
 
 static void rr_smw_track_map(uint8_t mode) {
-  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD)
+  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD) {
     s_rr_smw.seen_map = true;
+    s_rr_smw.from_map = true;      /* the next load is a level from the map  */
+    s_rr_smw.ours = false;
+  }
+  /* Inside a level -- or being handed to a pipe, a bonus area or a death -- the
+   * next load is not this stage's, and nothing here is ours to aim or repair. */
+  if (mode == RR_SMW_MODE_LEVEL) s_rr_smw.from_map = false;
   /* $0109 is one of the loader's own room sources and is written in the load
    * window and put back on the level's first field; nothing is written to it
    * here. $0DDA is never written outside the music check: bit 7 of it is the
@@ -2105,23 +2149,37 @@ static void rr_smw_step(void) {
   mode = g_snes->ram[RR_SMW_MODE];
   rr_smw_track_map(mode);
 
-  /* The player is on the map: point every screen's exit at this stage's room,
-   * and keep pointing it, because the map loader writes this table too. */
-  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD) {
-    rr_smw_point_exits();
+  /* The player is on the map: the run's lives are written once, and that is all
+   * that happens here. The exit table ($19B8) used to be pointed from this field
+   * so the loader would read this stage's room out of it, and that turned out to
+   * be the worst kind of lever: a map entry never reads it ($141A is zero there,
+   * as the load trace shows), but a PIPE inside a level does -- so every pipe in
+   * every stage led back to this stage's room, and Mario arrived at a position
+   * that was never a pipe exit. That is the "entering a pipe insta killed me"
+   * report, and the table is not touched at all any more. */
+  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD)
     rr_smw_apply_lives();
-  }
 
   /* The game's own transfer into a level, whatever the player walked into: the
-   * loader's two questions are answered in here, in the field it asks them in. */
+   * loader's two questions are answered in here, in the field it asks them in --
+   * but only for a load that came from the map. A pipe inside a level runs the
+   * same handler with $141A set, and aiming that one rebuilds the pipe's room
+   * out of the exit table: the pipe then leads wherever this stage's room is,
+   * and Mario arrives in it at a position that was never a pipe exit. That is
+   * the "entering a pipe insta killed me" report, and a pipe is the game's own
+   * business. */
   if (mode >= RR_SMW_MODE_LEVEL_LOAD && mode <= RR_SMW_LOAD_LAST) {
     if (!s_rr_smw.aimed) {
       s_rr_smw.raw_entry = g_snes->ram[RR_SMW_ENTRY];
       s_rr_smw.raw_origin = g_snes->ram[RR_SMW_LOAD_ORIGIN];
     }
-    rr_smw_aim_load();
+    if (s_rr_smw.from_map) {
+      rr_smw_aim_load();
+      s_rr_smw.ours = true;
+    } else {
+      s_rr_smw.ours = false;   /* a pipe's entry is not this stage's */
+    }
     rr_smw_trace_load(mode);
-    rr_smw_sample_level(mode);
   }
 
   /* The picture is held only once the screen is dark, which is the fade-in
@@ -2144,6 +2202,7 @@ static void rr_smw_step(void) {
 
   rr_smw_hold_picture(mode);
   rr_smw_hold_flash();
+  rr_smw_hold_opening();
   rr_smw_note_clear(mode);
 }
 '''

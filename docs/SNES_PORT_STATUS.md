@@ -435,7 +435,7 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
 that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
-table, `rr-interrupt-slice-59` (launcher 0.14.52) is the one that makes the
+table, `rr-interrupt-slice-60` (launcher 0.14.53) is the one that makes the
 loader actually read it; launcher 0.14.49 changes only the level pool and the
 line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
 behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
@@ -447,7 +447,7 @@ addresses with the instruction that establishes each one, one `RrSmw` state
 struct instead of eight file-scope flags, and one function per concern
 (`rr_smw_apply_lives`, `rr_smw_hold_picture`, `rr_smw_point_exits`,
 `rr_smw_aim_load`, `rr_smw_ow_slot`, `rr_smw_apply_music`, `rr_smw_apply_clock`,
-`rr_smw_hold_flash`,
+`rr_smw_hold_flash`, `rr_smw_hold_opening`,
 `rr_smw_track_map`, `rr_smw_note_clear`) driven by
 `rr_smw_step`. The presenter
 asks it one question, `rr_smw_present_hold()`, and nothing else.
@@ -512,55 +512,64 @@ and it gates two other things that cost this port a revision each:
 | `$00:96DB` `LDA $141A / BNE` | the level-entrance overworld setup (`JSL $04DC09`, the map's BG registers for this submap) is skipped |
 
 An earlier revision set `$141A` to 1 for the length of the load in order to reach
-the exit table. That is what made custom levels load — and it is also exactly
-what emptied the clock, which is the *"time is at 0 permanently, it should be
-300"* report. The flag is no longer written at all. All three room sources are
-filled instead, each one worth its own lever:
+the exit table. That is what made custom levels load — and it is also exactly what
+emptied the clock, which is the *"time is at 0 permanently, it should be 300"*
+report. The flag is no longer written, and neither is the exit table:
 
-- **The exit table** (`$19B8`, one byte per screen, all 32 of them) is written
-  with the room's low byte every field the player spends on the map, because the
-  map loader writes that table too. Nothing reads it until a load; it is right
-  if the game ever does take that route, as a pipe does.
-- **`$7E:D000`** — the overworld's position-to-translevel table — gets the room
-  at the player's own slot. The slot is the ten-bit index the loader builds at
-  `$05:D84D`, plus `$0400` when the submap byte is set, and the byte written is
-  the translevel the loader turns back into a room at `$05:D8A2`: the room
-  itself below `$100`, and `room & $FF + $24` above it. `$0400`'s half of the
-  table is memory the main map never uses, and the byte is put back on the first
-  field of the level, so the map draws as the player left it when they die.
-- **`$0109` is held at zero**, not used as a lever: the two above already cover
-  both values of `$141A`, and `$0109` is also what the load reads to decide
-  whether to request the level's music (`$00:971B`). Writing a translevel there
-  is what made the revision before this one play the title screen's music in a
-  level — the request was skipped and the previous track simply carried on. The
-  player's own value is back before the level's first field.
+- **`$19B8` is not written at all.** It used to be filled with the room's low byte
+  on every map field, on the theory that nothing reads it before a load. Something
+  does: a **pipe**. A map entry leaves `$141A` at zero — the load trace prints it
+  on every line — so the table was not the thing selecting the room on the way in,
+  but a pipe inside a level *is* an exit entry with `$141A` set, and it read the
+  pointed byte, rebuilt the pipe's room as this stage's room, and dropped Mario at
+  a position that was never a pipe exit. That is the *"entering a pipe in a level
+  insta killed me"* report.
+- **`$7E:D000`** — the overworld's position-to-translevel table — is the one lever
+  that selects the room. It is written at the player's own slot, for the length of
+  a load that **came from the map**, and nothing else. The slot is the ten-bit
+  index the loader builds at `$05:D84D`, plus `$0400` when the submap byte is set,
+  and the byte written is the translevel the loader turns back into a room at
+  `$05:D8A2`: the room itself below `$100`, and `room & $FF + $24` above it.
+  `$0400`'s half of the table is memory the main map never uses, and the byte is
+  put back on the first field of the level, so the map draws as the player left it
+  when they die.
+- **`$0109` is held at zero**, not used as a lever: it is also what the load reads
+  to decide whether to request the level's music (`$00:971B`). Writing the room
+  there silenced the level and left the previous track playing — the *"it's the
+  title screen music, and after dying it's the overworld music"* report.
+
+A load that did **not** come from the map — a pipe, a bonus area, a death — is
+left entirely alone. The module tracks which screen the transfer started from and
+aims only the ones the map hands over; `[rr_smw] load (not the map's)` marks the
+others in the log.
 
 Bit 8 of the room is not a table: the game takes it from the submap byte
-(`$1F11`, indexed by `$0DD6>>2` for the table route and by 0 for the `$0109`
-route), and the load clears `$1F11[0]` on its way in (`$00:96D2`). Both bytes are
-therefore written for the length of the load and restored on the level's first
-field. `$0E` and `$13BF` are *outputs* of the load, which is why writing them
-cannot select a level — an earlier revision did exactly that, and the report is
-worth keeping in full: *"its trowing me into the Test level now shich should not
-happen. maybe dont try a teleport but if trying to go to a level it should lead
-to the level for the gauntlett"*. `$19D8` (secondary exit) and `$1B93` are never
-written either.
+(`$1F11`, indexed by `$0DD6>>2`), and the load clears `$1F11[0]` on its way in
+(`$00:96D2`). That byte is written for the length of the load and restored on the
+level's first field. `$0E` and `$13BF` are *outputs* of the load, which is why
+writing them cannot select a level — an earlier revision did exactly that, and the
+report is worth keeping in full: *"its trowing me into the Test level now shich
+should not happen. maybe dont try a teleport but if trying to go to a level it
+should lead to the level for the gauntlett"*. `$19D8` (secondary exit), `$1B93`,
+`$0100` and `$0DD6` are never written either.
 
-The loader is traced and its answer is logged. `[rr_smw] load:` prints what the
-loader is looking at, three lines per mode change — `mode`, the value the *game*
-left in `$141A` and `$0109` before this module touched either, the position
-index and its submap byte, the slot, the screen, the exit byte, and
-`$0E`/`$0F`/`$13BF` — and then, once per entry:
+The loader is traced and its answer is logged. `[rr_smw] load%s:` prints what the
+loader is looking at, three lines per mode change — whether the transfer came from
+the map, `mode`, the value the *game* left in `$141A` and `$0109` before this
+module touched either, the position index and its submap byte, the slot, the
+screen, the exit byte, `$0E`/`$0F`/`$13BF`, and the music byte with what the sound
+driver was last handed. Then, once per entry:
 
 ```
-[rr_smw] level: asked $127, loader built $127 (match), $13BF=$4B
+[rr_smw] level: asked $009, $13BF=$09 -> $009 (match)
 ```
 
-`$0E` is scratch once the level runs, so the built room is sampled in the last
-field of the load, not at the level start. A `MISMATCH` there means the mapping
-is wrong, not the routing. `game[$141A=...]` is the one line worth reading
-first: `$141A` zero is the map-entry route (the clock is initialised), non-zero
-is an exit entry.
+`$0E` is scratch by the time a field ends (the background loader writes it), so
+the room is read back from `$13BF` instead — the translevel the loader stored,
+which nothing else writes. `game[$141A=...]` is the line worth reading first:
+zero is the map-entry route (the clock is initialised, the position table is read),
+non-zero is an exit entry — a pipe.
+
 
 ### The level clock
 
@@ -610,6 +619,19 @@ at most, and nothing at all when the game's own request landed.
 star/P-switch flag and `$4535` is `LDA $0DDA / BMI / STA $1DFB`, so a value left
 there silences the map and every level after it. The load trace carries `$0DDA`
 and `$1DFF` on every line, so a silent level can be read off one line.
+
+### The opening screens
+
+The title card, the file select, and the transition between them — that transition
+blanks the display on alternate fields, and it is the flicker a player reports
+before the run has even started. The fade-in hold below never covered it because
+it is not a level, so the picture now simply stands still on the title card until
+the next screen is lit: the transition is never seen at all, and the file select
+is then simply there. `[rr_smw] opening:` says so once.
+
+Picture only, unlike the fade-in hold: a press during the opening still reaches the
+game, because nothing is loading. The counter restarts on every lit field, so the
+300-field cap bounds one dark run rather than the whole opening.
 
 ### A flash is not a fade
 
