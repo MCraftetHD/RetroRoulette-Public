@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-wai-exit-2"
+_FRAMEWORK_PATCH_REVISION = "rr-wai-exit-3"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -236,9 +236,16 @@ def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
         """        if (in.waiting) {
             in.waiting = false;
             if (auto_quiescent || yield_pc || stop_on_rti) {
-                static unsigned s_wai_trace_count;
-                if (getenv("RR_VERBOSE") && s_wai_trace_count < 128) {
-                    s_wai_trace_count++;
+                static unsigned s_wai_trace_sched;
+                static unsigned s_wai_trace_interrupt;
+                unsigned *trace_budget = stop_on_rti ? &s_wai_trace_interrupt
+                                                     : &s_wai_trace_sched;
+                /* Separate budgets: a guest that yields once per frame from
+                 * the mainline must not exhaust the trace before the
+                 * interrupt host reports its own WAI continuation. */
+                if (getenv("RR_VERBOSE") &&
+                    *trace_budget < (stop_on_rti ? 48u : 128u)) {
+                    (*trace_budget)++;
                     fprintf(stderr,
                             "[wai_trace] kind=%s entry=$%06X pc=$%06X "
                             "resume=$%06X stop_on_rti=%d sched=%d depth=%d "
