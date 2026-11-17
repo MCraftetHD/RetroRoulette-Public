@@ -435,7 +435,7 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
 that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
-table, `rr-interrupt-slice-60` (launcher 0.14.53) is the one that makes the
+table, `rr-interrupt-slice-61` (launcher 0.14.54) is the one that makes the
 loader actually read it; launcher 0.14.49 changes only the level pool and the
 line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
 behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
@@ -447,7 +447,7 @@ addresses with the instruction that establishes each one, one `RrSmw` state
 struct instead of eight file-scope flags, and one function per concern
 (`rr_smw_apply_lives`, `rr_smw_hold_picture`, `rr_smw_point_exits`,
 `rr_smw_aim_load`, `rr_smw_ow_slot`, `rr_smw_apply_music`, `rr_smw_apply_clock`,
-`rr_smw_hold_flash`, `rr_smw_hold_opening`,
+`rr_smw_hold_flash`, `rr_smw_hold_opening`, `rr_smw_note_exit`,
 `rr_smw_track_map`, `rr_smw_note_clear`) driven by
 `rr_smw_step`. The presenter
 asks it one question, `rr_smw_present_hold()`, and nothing else.
@@ -619,6 +619,27 @@ at most, and nothing at all when the game's own request landed.
 star/P-switch flag and `$4535` is `LDA $0DDA / BMI / STA $1DFB`, so a value left
 there silences the map and every level after it. The load trace carries `$0DDA`
 and `$1DFF` on every line, so a silent level can be read off one line.
+
+### Pipes, bonus areas and deaths
+
+A load that came from **inside** a level is the game's own, and this module writes
+nothing at all on that path. The level sets its own exit up before the loader
+runs: `$05:DBA5` — the in-level twin of the map's `$0D:A52B` — reads `$1B95`,
+takes one of the two bytes in the table at `$05:DBA9` (`{ $00, $C8 }`), stores it
+in `$19B8` for the player's screen and sets `$141A` (`INC $141A`). That is why a
+pipe is also the one thing the old exit-table lever could not survive: the aim
+rewrote all 32 bytes at the end of the very field the pipe had written its own in.
+
+`[rr_smw] exit entry:` records what the game chose, once per entry:
+
+```
+[rr_smw] exit entry: the level's own -- $141A=$01, exit[$05]=$C8 ($1B93=$00 $1B95=$01), $13BF=$59 kept
+[rr_smw] load (not the map's): mode=$13 ... screen=$05 exit=$C8 ... $13BF=$59
+```
+
+`$13BF` is the level the run is in, so it staying put is the answer to *"did that
+pipe take me to another level?"*: the clock is not re-initialised either
+(`$05:857D` is skipped for an exit entry), so the HUD's timer carries straight on.
 
 ### The opening screens
 

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-60"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-61"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1577,6 +1577,8 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_CLOCK           0x0F31u   /* hundreds, tens, ones of the timer      */
 #define RR_SMW_CLOCK_DEFAULT   300u
 #define RR_SMW_EXIT_TABLE      0x19B8u   /* read only, for the load trace      */
+#define RR_SMW_SUB_EXIT        0x1B93u   /* what the map chose for this level  */
+#define RR_SMW_SUB_EXIT2       0x1B95u   /* what the level chose for its exit  */
 #define RR_SMW_SCREEN          0x0095u
 #define RR_SMW_SUBMAP          0x1F11u
 #define RR_SMW_SUBMAP_COUNT    7u
@@ -1608,6 +1610,7 @@ typedef struct RrSmw {
   bool opening_noted;   /* ...and it has been reported                    */
   unsigned opening_fields; /* fields spent holding the opening           */
   bool level_logged;    /* this entry's level number has been reported    */
+  bool exit_noted;      /* this exit entry's bytes have been reported     */
   bool aimed;           /* the loader's inputs are ours, and saved        */
   uint8_t submap_real[RR_SMW_SUBMAP_COUNT]; /* the player's own submaps   */
   unsigned pos_real;    /* ...and their own position index                */
@@ -1801,7 +1804,10 @@ static void rr_smw_hold_opening(void) {
 /* The presenter's questions. `hold` is the load's fade-in and masks the guest's
  * controller; `repeat` is anything that should keep the last complete picture
  * on screen -- the fade-in, and a flash. */
-int rr_smw_present_hold(void) { return s_rr_smw.hold; }
+/* Only this stage's own load masks the guest's controller: a pipe's fade-in is
+ * held too -- it flickers just the same -- but the player is mid-level there and
+ * a masked press is a missed jump. */
+int rr_smw_present_hold(void) { return s_rr_smw.hold && s_rr_smw.ours; }
 int rr_smw_present_repeat(void) {
   return s_rr_smw.hold || s_rr_smw.flash_hold || s_rr_smw.opening;
 }
@@ -1986,6 +1992,33 @@ static void rr_smw_trace_load(uint8_t mode) {
   fflush(stderr);
 }
 
+/* A load that came from inside a level -- a pipe, a bonus area, a death.
+ *
+ * The level writes its own exit byte: $05:DBA5 is the in-level twin of the map's
+ * $0D:A52B. It reads $1B95, takes one of the two bytes in the table at $05:DBA9
+ * ({ $00, $C8 }), stores it in $19B8 for the player's screen and sets $141A
+ * (`INC $141A`). A pipe therefore never needed this module to point that table,
+ * and writing it from the load window used to hijack one: the aim rewrote all 32
+ * bytes at the end of the very field the pipe had written its own in.
+ *
+ * Nothing here is written. This line records what the game chose, so "did the
+ * pipe go where that level meant?" can be read off a log: $13BF is the level the
+ * run is in and should be unchanged, and $19B8[$95] is the byte the level stored. */
+static void rr_smw_note_exit(void) {
+  const unsigned screen = (unsigned)g_snes->ram[RR_SMW_SCREEN] & 0x1Fu;
+  if (s_rr_smw.exit_noted) return;
+  s_rr_smw.exit_noted = true;
+  fprintf(stderr,
+          "[rr_smw] exit entry: the level's own -- $141A=$%02X, exit[$%02X]=$%02X "
+          "($1B93=$%02X $1B95=$%02X), $13BF=$%02X kept\n",
+          (unsigned)g_snes->ram[RR_SMW_ENTRY], screen,
+          (unsigned)g_snes->ram[RR_SMW_EXIT_TABLE + screen],
+          (unsigned)g_snes->ram[RR_SMW_SUB_EXIT],
+          (unsigned)g_snes->ram[RR_SMW_SUB_EXIT2],
+          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL]);
+  fflush(stderr);
+}
+
 /* The translevel the loader computed, back into a room: $05:D8A2 subtracts the
  * $24 that a room above $0FF carries, so the inverse is the same step. */
 static unsigned rr_smw_room_of_translevel(unsigned translevel) {
@@ -2109,7 +2142,10 @@ static void rr_smw_track_map(uint8_t mode) {
   }
   /* Inside a level -- or being handed to a pipe, a bonus area or a death -- the
    * next load is not this stage's, and nothing here is ours to aim or repair. */
-  if (mode == RR_SMW_MODE_LEVEL) s_rr_smw.from_map = false;
+  if (mode == RR_SMW_MODE_LEVEL) {
+    s_rr_smw.from_map = false;
+    s_rr_smw.exit_noted = false;   /* the next exit entry gets its own line */
+  }
   /* $0109 is one of the loader's own room sources and is written in the load
    * window and put back on the level's first field; nothing is written to it
    * here. $0DDA is never written outside the music check: bit 7 of it is the
@@ -2178,6 +2214,7 @@ static void rr_smw_step(void) {
       s_rr_smw.ours = true;
     } else {
       s_rr_smw.ours = false;   /* a pipe's entry is not this stage's */
+      rr_smw_note_exit();
     }
     rr_smw_trace_load(mode);
   }
