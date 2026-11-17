@@ -2,6 +2,12 @@
 
 This document holds implementation detail, validation notes, and experimental behavior that is intentionally kept out of the quick-start README.
 
+## Launcher window
+
+The launcher opens on a single screen: the Retro Roulette wordmark on the left, a centred **The Retro Game Gauntlet** title, and **Settings** at the top right for General Settings. Below it, **Your Cartridges** holds the filters, the sort controls and the library table on the left; **Run Settings** with the run seed, blind-seed actions, soundboard, **Spin Up a Run** and **Resume Saved Level** on the right, with the launcher version at its foot.
+
+The table reads as a catalogue: Name, Publisher and Release Year are separate columns, so a publisher or a year sorts or scans on its own instead of living in a subtitle line; Difficulty is the 1–5 star reference rating, and Weight is the editable selection percentage. Each installed row carries the game's **Rebuild Native** button, a ⋯ menu for the other build actions (report an issue, decompile only), and ✕ to remove it. Missing catalogued ROMs stay listed with **Import ROM to Play** so the gap is visible.
+
 ## Catalog and runtime notes
 
 Uncatalogued ROMs are rejected; there is no fallback rating or “try anyway” path. Donkey Kong Classics is catalogued by its original hash; its obsolete `DiskDude!` iNES header tail is cleared in a private derived file, and its damaged mapper field is repaired to mapper 3 (CNROM), required for the cartridge's four CHR banks. The imported original is never modified. The Library tools settings include a clearly marked **Experimental** section: sequential (default) or simultaneous (up to two games at once) native builds, plus opt-in auto-advance. It uses game-specific RAM signals for Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, Contra, and Castlevania. Other titles retain the experimental stable-scene-change fallback, which can confuse room/menu/death transitions with completion; it remains off by default. The per-game evidence review and known limitations are recorded below. Public releases must remove the private test ROM files; CMake installs the launcher and pinned recompilation sources/tools, not the ROM images.
