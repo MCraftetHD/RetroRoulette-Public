@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-64"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-65"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1160,7 +1160,10 @@ def patch_framework_field_baseline(framework: pathlib.Path) -> None:
         "static int s_raster_hdmaen_pending;\n",
         "static int s_raster_hdmaen_pending;\n"
         "/* Retro Roulette: this field\'s baseline is still to be taken, at V=0. */\n"
-        "static int s_raster_baseline_pending;\n",
+        "static int s_raster_baseline_pending;\n"
+        "/* Retro Roulette: how many baselines have been reported, so the trace\n"
+        " * says the baseline happened without saying it sixty times a second. */\n"
+        "static unsigned s_rr_baseline_notes;\n",
     )
 
     # The new hook, next to the boundary it completes.
@@ -1188,7 +1191,8 @@ void ppu_rasterFieldVisible(void) {
   f->hdmaen = g_snesrecomp_last_hdmaen;
   f->skip = f->count;
   s_raster_baseline_pending = 0;
-  if (rr_raster_trace_wanted()) {
+  if (rr_raster_trace_wanted() && s_rr_baseline_notes < 4u) {
+    s_rr_baseline_notes++;
     fprintf(stderr, "[raster] baseline at V=0: %d vblank write(s) already in it\\n",
             f->skip);
     fflush(stderr);
