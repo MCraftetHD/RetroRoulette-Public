@@ -3514,6 +3514,7 @@ void rr_port_event_counts(unsigned long long *reads, unsigned long long *writes)
 /* Retro Roulette: the same total, as of the previous field. Handlers do not
  * exist before the first one, so it starts clear. */
 static unsigned long long s_rr_age_port_events;
+static unsigned s_rr_idle_age = 0;
 
 /* Retro Roulette: the NMITIMEN NMI bit as a record found it.
 """,
@@ -3531,7 +3532,6 @@ static unsigned long long s_rr_age_port_events;
     const unsigned long long port_events = port_reads + port_writes;
     const int port_progress = s_rr_age_port_events != port_events;
     s_rr_age_port_events = port_events;
-    static unsigned s_rr_idle_age = 0;
     if (port_progress) {
         s_rr_idle_age = 0;
     } else {
