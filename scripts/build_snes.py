@@ -3542,9 +3542,9 @@ static void rr_smw_step(void) {
         const uint8_t mode = g_snes->ram[0x0100];
         if (mode == 0x0B || mode == 0x0E) {
             s_rr_smw_seen_overworld = 1;
-            if (mode == 0x0E) {
-                g_snes->ram[0x0109] = 0;
-            }
+        }
+        if (s_rr_smw_seen_overworld) {
+            g_snes->ram[0x0109] = 0;
         }
         if (s_rr_smw_warped && mode == 0x0E) {
             s_rr_smw_warped = 0;
