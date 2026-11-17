@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-54"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-55"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -977,8 +977,11 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
          * cannot be stuck; if it is not, the two sides are one token apart and
          * the latch merely looks busy. Both look identical without this. */
         const unsigned dp = (unsigned)cpu->D;
-        const unsigned expected = (unsigned)cpu_read8(cpu, 0, (uint16)(cpu->D + 0));
-        const unsigned flag = (unsigned)cpu_read8(cpu, 0, (uint16)(cpu->D + 1));
+        /* cpu_read8 predates const-correctness and only reads; the trace holds a
+         * const pointer because it must not write, so say so once here. */
+        CpuState *const readable = (CpuState *)cpu;
+        const unsigned expected = (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + 0));
+        const unsigned flag = (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + 1));
         fprintf(stderr,
                 "[apu_spin] pc=$%06X adr=$%04X reads=%u last=$%02X "
                 "dp=$%04X expected=$%02X flag=$%02X xor=$%02X "
@@ -1543,10 +1546,10 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_MODE_LEVEL_LOAD 0x0Fu
 #define RR_SMW_MODE_LEVEL      0x14u
 
-/* Lives, stored as lives MINUS ONE: $D0D8 is DEC $0DBE / BPL, and the game-over
- * test at $1772 reads $0DB4 and $0DB5 the same way. */
-#define RR_SMW_LIVES_MARIO     0x0DB4u
-#define RR_SMW_LIVES_LUIGI     0x0DB5u
+/* The live lives counter, stored as lives MINUS ONE: $0F48 draws it as INC A,
+ * $D0D8 decrements it on a death, and $20C4 copies it into the per-character
+ * slots $0DB4/$0DB5 at map entry. It is the only one of the three a host should
+ * write, and only before the level starts. */
 #define RR_SMW_LIVES_CURRENT   0x0DBEu
 
 /* The level table the loader reads, and the two flags the injection sets. */
@@ -1564,14 +1567,8 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_CLEAR_FLAG      0x1493u
 #define RR_SMW_EXIT_TYPE       0x0DD5u
 
-/* A reload the guest starts from inside a level, and the flag that arms it. */
-#define RR_SMW_RELOAD_FLAG     0x0071u
-#define RR_SMW_RELOAD_ARM      0x1496u
-
 /* How long the picture may be held with no release in sight. */
 #define RR_SMW_HOLD_FIELDS     300u
-/* How many lit play fields end a hold: the load's fade-in, not a timer. */
-#define RR_SMW_HOLD_LIT        4u
 
 typedef struct RrSmw {
   bool loaded;          /* the environment has been read                  */
@@ -1583,11 +1580,10 @@ typedef struct RrSmw {
   bool seen_map;        /* the guest has been on the map at least once    */
   bool init_done;       /* the injected level has started                 */
   bool completed;       /* a clear has been reported                      */
+  bool lives_set;       /* the run's lives have been written, once        */
   bool hold;            /* the picture is standing still                  */
   unsigned hold_fields; /* fields spent holding                           */
-  unsigned hold_lit;    /* consecutive lit play fields                    */
   unsigned hold_notes;  /* hold lines already printed                     */
-  unsigned lives_notes; /* lives lines already printed                    */
 } RrSmw;
 
 static RrSmw s_rr_smw;
@@ -1624,28 +1620,23 @@ static void rr_smw_load(void) {
 
 /* ── lives ──────────────────────────────────────────────────────────────── */
 
-static void rr_smw_hold_lives(uint8_t mode) {
-  uint8_t room;
-  if (s_rr_smw.lives <= 0) return;
-  if (mode != RR_SMW_MODE_LEVEL && mode != RR_SMW_MODE_MAP &&
-      mode != RR_SMW_MODE_MAP_LOAD)
-    return;
-  room = (uint8_t)(s_rr_smw.lives - 1);
-  if (g_snes->ram[RR_SMW_LIVES_MARIO] > room ||
-      g_snes->ram[RR_SMW_LIVES_LUIGI] > room ||
-      g_snes->ram[RR_SMW_LIVES_CURRENT] > room) {
-    if (s_rr_smw.lives_notes < 4u) {
-      s_rr_smw.lives_notes++;
-      fprintf(stderr,
-              "[rr_smw] lives: $0DB4=$%02X $0DB5=$%02X $0DBE=$%02X held at %d\n",
-              g_snes->ram[RR_SMW_LIVES_MARIO], g_snes->ram[RR_SMW_LIVES_LUIGI],
-              g_snes->ram[RR_SMW_LIVES_CURRENT], s_rr_smw.lives);
-      fflush(stderr);
-    }
-    if (g_snes->ram[RR_SMW_LIVES_MARIO] > room) g_snes->ram[RR_SMW_LIVES_MARIO] = room;
-    if (g_snes->ram[RR_SMW_LIVES_LUIGI] > room) g_snes->ram[RR_SMW_LIVES_LUIGI] = room;
-    if (g_snes->ram[RR_SMW_LIVES_CURRENT] > room) g_snes->ram[RR_SMW_LIVES_CURRENT] = room;
-  }
+/* Written once, at the injection, and then the game owns the counter.
+ *
+ * A per-field clamp cannot work here, and the run that tried it says why. The
+ * HUD draws $0F48 -- LDA $0DBE / INC A / draw -- so the displayed number is the
+ * live counter plus one; $0DB4/$0DB5 are only the per-character COPIES the map
+ * keeps ($20C4 copies $0DBE into them at map entry). Holding all three at a
+ * value therefore shows that value plus one -- four when three were asked for --
+ * and, worse, it keeps the counter standing at the value a death just left it
+ * at, so the displayed number never moves. One write, before the level starts,
+ * is the whole requirement. */
+static void rr_smw_apply_lives(void) {
+  if (s_rr_smw.lives <= 0 || s_rr_smw.lives_set) return;
+  s_rr_smw.lives_set = true;
+  g_snes->ram[RR_SMW_LIVES_CURRENT] = (uint8_t)(s_rr_smw.lives - 1);
+  fprintf(stderr, "[rr_smw] lives: %d (counter $0DBE=$%02X, the HUD draws +1)\n",
+          s_rr_smw.lives, g_snes->ram[RR_SMW_LIVES_CURRENT]);
+  fflush(stderr);
 }
 
 /* ── the picture ────────────────────────────────────────────────────────── */
@@ -1665,31 +1656,29 @@ static void rr_smw_hold_note(const char *what, uint8_t mode) {
   fflush(stderr);
 }
 
-static void rr_smw_hold_picture(uint8_t mode) {
-  if (mode == RR_SMW_MODE_LEVEL_LOAD || mode == RR_SMW_MODE_MAP_LOAD) {
-    if (!s_rr_smw.hold) {
-      s_rr_smw.hold = true;
-      s_rr_smw.hold_fields = 0;
-      s_rr_smw.hold_lit = 0;
-      if (s_rr_smw.hold_notes < 8u) {
-        s_rr_smw.hold_notes++;
-        fprintf(stderr, "[rr_smw] hold: mode=$%02X, the picture stands still "
-                        "until the new one is lit\n", mode);
-        fflush(stderr);
-      }
-    }
-    return;
+/* Armed by the injection and by nothing else. A load the guest starts on its
+ * own -- the map after a death, the level the player walked into -- is the
+ * game's picture and is shown as the game draws it. */
+static void rr_smw_hold_start(uint8_t mode) {
+  if (s_rr_smw.hold) return;
+  s_rr_smw.hold = true;
+  s_rr_smw.hold_fields = 0;
+  if (s_rr_smw.hold_notes < 8u) {
+    s_rr_smw.hold_notes++;
+    fprintf(stderr, "[rr_smw] hold: injected level, the picture stands still "
+                    "until it is lit (mode=$%02X)\n", mode);
+    fflush(stderr);
   }
+}
+
+static void rr_smw_hold_picture(uint8_t mode) {
   if (!s_rr_smw.hold) return;
   ++s_rr_smw.hold_fields;
-  if ((mode == RR_SMW_MODE_LEVEL || mode == RR_SMW_MODE_MAP) && rr_smw_lit()) {
-    if (++s_rr_smw.hold_lit < RR_SMW_HOLD_LIT) return;
+  if (mode == RR_SMW_MODE_LEVEL && rr_smw_lit()) {
     s_rr_smw.hold = false;
-    s_rr_smw.hold_lit = 0;
     rr_smw_hold_note("released", mode);
     return;
   }
-  s_rr_smw.hold_lit = 0;
   /* A guest that never comes back must not leave the picture frozen. */
   if (s_rr_smw.hold_fields >= RR_SMW_HOLD_FIELDS) {
     s_rr_smw.hold = false;
@@ -1697,16 +1686,8 @@ static void rr_smw_hold_picture(uint8_t mode) {
   }
 }
 
-/* The presenter's one question: is the picture being held right now? The
- * injection writes $0F and returns, and the field it wrote during is presented
- * before the next step runs, so the guest is asked directly as well. */
-int rr_smw_present_hold(void) {
-  if (!s_rr_smw.enabled) return 0;
-  if (s_rr_smw.hold) return 1;
-  if (!g_snes || !g_snes->ram) return 0;
-  return g_snes->ram[RR_SMW_MODE] == RR_SMW_MODE_LEVEL_LOAD ||
-         g_snes->ram[RR_SMW_MODE] == RR_SMW_MODE_MAP_LOAD;
-}
+/* The presenter's one question: is the picture being held right now? */
+int rr_smw_present_hold(void) { return s_rr_smw.hold; }
 
 /* ── the level ──────────────────────────────────────────────────────────── */
 
@@ -1723,6 +1704,8 @@ static void rr_smw_inject_level(void) {
   g_snes->ram[RR_SMW_LEVEL_TAIL] = 0;
   g_snes->ram[RR_SMW_LEVEL_ENTER] = 1;
   g_snes->ram[RR_SMW_MODE] = RR_SMW_MODE_LEVEL_LOAD;
+  rr_smw_apply_lives();
+  rr_smw_hold_start(RR_SMW_MODE_LEVEL_LOAD);
   /* $0DDA is deliberately left alone. It is the game's own copy of the music
    * register, bit 7 of it is the star/P-switch flag, and the restart routine at
    * $4535 is LDA $0DDA / BMI / STA $1DFB: a value left there silences the map
@@ -1730,26 +1713,18 @@ static void rr_smw_inject_level(void) {
    * report, and nothing on the port side was wrong. */
 }
 
+/* Once per entry from the map. The flow used to also catch the guest starting
+ * the loader from inside a level ($0071 = 9 with $1496 = 1) and re-inject
+ * there, which looked like a retry and was not: those flags are the last field
+ * of the death animation ($D0C3 counts $1496 down and the death routine does
+ * DEC $0DBE on the next one), so the hijack fired before the game could spend
+ * the life. A death now plays out -- the counter drops, the map reloads, and
+ * the next level entered is injected again. */
 static void rr_smw_choose_level(uint8_t mode) {
-  if (!s_rr_smw.seen_map) return;
-  if (!s_rr_smw.injected) {
-    if (mode != RR_SMW_MODE_LEVEL) return;
-    rr_smw_inject_level();
-    s_rr_smw.injected = true;
-    return;
-  }
-  if (!s_rr_smw.init_done) {
-    if (mode == RR_SMW_MODE_LEVEL) s_rr_smw.init_done = true;
-    return;
-  }
-  /* The guest starting the loader from inside a level, with the reload flag
-   * armed, is put back on this stage's level. */
-  if (mode == RR_SMW_MODE_LEVEL && g_snes->ram[RR_SMW_RELOAD_FLAG] == 0x09 &&
-      g_snes->ram[RR_SMW_RELOAD_ARM] == 1) {
-    g_snes->ram[RR_SMW_RELOAD_FLAG] = 0;
-    rr_smw_inject_level();
-    s_rr_smw.init_done = false;
-  }
+  if (!s_rr_smw.seen_map || s_rr_smw.injected) return;
+  if (mode != RR_SMW_MODE_LEVEL) return;
+  rr_smw_inject_level();
+  s_rr_smw.injected = true;
 }
 
 /* ── the map ────────────────────────────────────────────────────────────── */
@@ -1790,7 +1765,6 @@ static void rr_smw_step(void) {
   if (!g_snes || !g_snes->ram) return;
   mode = g_snes->ram[RR_SMW_MODE];
   rr_smw_track_map(mode);
-  rr_smw_hold_lives(mode);
   rr_smw_hold_picture(mode);
   rr_smw_choose_level(mode);
   rr_smw_note_clear(mode);
@@ -1830,6 +1804,20 @@ static int g_frozen_w, g_frozen_h;
  * thing the presenter has to ask. */
 int rr_smw_present_hold(void);
 
+""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12);
+""",
+        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12);
+
+    /* Retro Roulette: while the hosted flow holds the picture over the level it
+     * injected, no press reaches the guest. A press during a load skips the
+     * intro out from under the loader, which is the flicker a player causes by
+     * pressing A at exactly the wrong moment; the overlays keep their own word
+     * in `human`, so this masks the guest and nothing else. */
+    if (rr_smw_present_hold()) inputs = 0;
 """,
     )
     replace_once(

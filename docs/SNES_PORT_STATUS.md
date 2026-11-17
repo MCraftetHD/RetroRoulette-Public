@@ -414,8 +414,9 @@ catalogued ROM (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
 
 | Address | Actually is | Evidence in the ROM |
 | --- | --- | --- |
-| `$0DB4` / `$0DB5` | Mario's / Luigi's lives, **minus one** | `$1772`: `LDA $0DB4 / ORA $0DB5 / BPL` — game over is both going negative |
-| `$0DBE` | Current player's lives, **minus one** | `$D0D8`: `DEC $0DBE / BPL` on death; `$10AD2`: `INC $0DBE` for a 1-up |
+| `$0DBE` | The **live** lives counter, lives minus one | `$0F48`: `LDA $0DBE / INC A / JSR $9045` — the HUD draws counter + 1; `$D0D8`: `DEC $0DBE / BPL` on death |
+| `$0DB4` / `$0DB5` | Per-character **copies** of `$0DBE` | `$20C4`: `STA $0DB4,X` at map entry; `$1E24`: `LDA #$04 / STA $0DB4,X` is a new game's five lives. Nothing else writes them |
+| `$1496` / `$0071` | The death animation's frame counter and the reload flag | `$D0C3`: `LDA $13 / AND #$03 / BNE / DEC $1496`; the death routine spends the life only once the counter reaches zero |
 | `$0F31-$0F33` | Level timer's hundreds / tens / ones digits | `$D0F5`: `LDA $0F31 / ORA $0F32 / ORA $0F33` decides the time-out |
 | `$0DDA` | The game's own copy of the music register | `$4535`: `LDA $0DDA / BMI / STA $1DFB` — bit 7 is the star/P-switch flag |
 | `$1DFB` | The music request the sound driver plays | 33 sites; `$8780` sets the copy and plays the level's own music |
@@ -450,12 +451,27 @@ The three defects it fixes:
   sets its own music.
 - **Three lives were written to the level timer.** The old code wrote `3, 0, 0`
   into `$0F31/$0F32/$0F33` when they were zero, which sets the timer to 300 and
-  never touched lives at all. Lives now come from `RR_SMW_LIVES` (the launcher
-  sends the run's remaining hearts) and are **only ever lowered** on
-  `$0DB4/$0DB5/$0DBE`: a death the game performs stands, a 1-up cannot hand the
-  run more attempts than it has, and the counter is never raised back to the
-  game's five-life default. `RR_SMW_LIVES=0` leaves the game's own counter
-  alone.
+  never touched lives at all.
+
+Three lives then took two more revisions to get right, and both failures are
+worth keeping:
+
+- **A per-field clamp shows one life too many and freezes the count.** The HUD
+  draws `$0DBE + 1` (`$0F48`), and `$0DB4/$0DB5` are only the copies the map
+  makes at entry (`$20C4`). Holding all three at "three lives" therefore showed
+  four, and holding them *every field* meant the value a death left behind was
+  immediately stood back up again — the displayed count never moved. Lives are
+  now one write to `$0DBE`, made once when the stage's level is injected; the
+  game owns the counter from then on. `RR_SMW_LIVES` overrides the number (3 by
+  default, `0` leaves the game alone).
+- **The reload hijack ate the death.** The flow also re-injected whenever
+  `$0071 = 9` with `$1496 = 1`, reading that as "the guest is reloading the
+  level". It is the last field of the death animation (`$D0C3` counts `$1496`
+  down; the routine spends the life on the next one), so the injection fired
+  before `DEC $0DBE` could run: the level restarted and the life was never
+  spent. That branch is gone. A death now plays out — the counter drops, the map
+  reloads, and the next level entered is injected again, because returning to
+  the map re-arms the injection.
 
 ### Freezing the picture across a level load
 
@@ -465,13 +481,13 @@ sees as the background flickering at the start of a level. Keeping the
 simulation exact and the *picture* still is the fix, so the flow holds the
 presented frame instead of the guest: `beam_frame_driver.c` exports
 `rr_smw_present_hold()`, and `host_main.c`'s `DrawPpuFrameWithPerf` uploads the
-last complete frame while it reports a load in progress. The hold arms on mode
-`$0F` (load a level, including the forced reload) or `$0B` (load the map after a
-death or a level exit), and releases four fields after the guest is back in a
-play mode (`$14` / `$0E`) with INIDISP at full brightness — that is the new
-picture's own fade-in finishing, not a timer. A guest that never comes back
-releases at 300 fields (`RR_SMW_HOLD_FIELDS`) after four lit fields
-(`RR_SMW_HOLD_LIT`). The log says which happened:
+last complete frame while it reports a load in progress. It arms in exactly one
+place — the injection — and by nothing else: a load the guest starts on its own
+(the map after a death, the level the player walked into) is the game's picture
+and is shown as the game draws it. It releases on the first field back in the
+level (`$14`) with INIDISP lit, which is the fade-in finishing, and a guest that
+never comes back releases at 300 fields (`RR_SMW_HOLD_FIELDS`). The log says
+which happened:
 
 ```
 [rr_smw] hold: mode=$0F, the picture stands still until the new one is lit
@@ -482,12 +498,19 @@ Both lines are capped at eight per run. The guest keeps running the whole time:
 only the pixels uploaded are held, so a save state, a rewind or a screenshot
 taken during a load still describes the real machine.
 
+While the hold is up the guest is also given a **zero controller word**. A press
+during a load skips the intro out from under the loader, and that is the flicker
+a player causes by pressing A at the wrong moment: the picture they then see is
+the intro being torn down, not the hold failing. The overlays keep their own
+word (`human`), so nothing but the guest is masked, and the mask ends with the
+hold.
+
 Everything the hosted flow reads from the environment, in one place:
 
 | Variable | Meaning |
 | --- | --- |
 | `RR_SMW_TARGET_LEVEL` | Hex level number to inject, `0`–`$1FF`. Unset means "not a hosted SMW run" and the whole module is inert. |
-| `RR_SMW_LIVES` | Lives to hold the run to, 1–99; `0` leaves the game's own counter alone. The launcher sends the hearts the run has left. |
+| `RR_SMW_LIVES` | Lives the injected level starts with, 1–99 (default 3); `0` leaves the game's own counter alone. Written once to `$0DBE`, then the game owns it. |
 | `RR_SMW_AUTO_ADVANCE` | `1` reports `[rr_smw] level_complete` for auto-advance. |
 
 ### SPC timeline
