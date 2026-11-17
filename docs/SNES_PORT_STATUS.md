@@ -97,10 +97,21 @@ the hosted game and switches on the runtime trace added by
   counter and both clocks. Unlike `[apu_poll]` it does not require the value to
   stop changing: a handshake whose latch flips between two values spins just as
   hard, and that is what a desynchronised token looks like.
+  `dp=` names the guest's direct page and `expected=`/`flag=` the two bytes
+  there — the token and the byte the protocol keeps beside it — with `xor=` the
+  difference to what the port returned. A `xor` of `$80` means the guest and
+  the SPC are one token apart (a phase desync); a `xor` that is neither token
+  means the guest is waiting for something the SPC never sends. `last=` alone
+  cannot tell those apart.
 - `[apu_ring]` — the 64 port events that led to an `[apu_spin]` report: CPU
   writes into `$2140-$2143` as they became visible to the SPC (`c`), the SPC's
   own writes to `$F4-$F7` (`w`) and its reads of them (`r`), each with the SPC
-  clock and program counter. A stuck upload is a short sequence — a token the
+  clock, program counter and the opcode in progress (`spc=$04C3/$A9`), which
+  separates a receive loop from a delay loop. `exec=` is the number of cycles
+  the SPC actually ran and must track `clk=`; a widening gap means APU time is
+  being skipped rather than executed, which throttles every handshake. The
+  clock distance between a `c` line and the `r` line that answers it is the
+  echo latency the guest pays per byte. A stuck upload is a short sequence — a token the
   SPC echoed twice, a byte it never saw — and this prints it in order.
 - `[apu_poll]` and `[apu_spin]` are taken at the B-bus funnel every guest read
   of `$2140-$2143` passes through, not in the interpreter's read path: a title

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-heartbeat-1"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-token-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -964,11 +964,21 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
         unsigned i;
         spin_reports++;
         spin_threshold = spin_reads * 8u;
+        /* The guest's own comparison target: `LDA $2140 / EOR $00 / BNE`
+         * compares against direct-page $00, which the loader keeps the token
+         * in. If `expected` is one of the values the latch carries, the poll
+         * cannot be stuck; if it is not, the two sides are one token apart and
+         * the latch merely looks busy. Both look identical without this. */
+        const unsigned dp = (unsigned)cpu->D;
+        const unsigned expected = (unsigned)cpu_read8(cpu, 0, (uint16)(cpu->D + 0));
+        const unsigned flag = (unsigned)cpu_read8(cpu, 0, (uint16)(cpu->D + 1));
         fprintf(stderr,
                 "[apu_spin] pc=$%06X adr=$%04X reads=%u last=$%02X "
+                "dp=$%04X expected=$%02X flag=$%02X xor=$%02X "
                 "in=%02X%02X%02X%02X out=%02X%02X%02X%02X "
                 "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u\n",
                 (unsigned)pc, (unsigned)adr, spin_reads, (unsigned)value,
+                dp, expected, flag, (unsigned)(value ^ expected),
                 (unsigned)apu->inPorts[0], (unsigned)apu->inPorts[1],
                 (unsigned)apu->inPorts[2], (unsigned)apu->inPorts[3],
                 (unsigned)apu->outPorts[0], (unsigned)apu->outPorts[1],
@@ -1233,8 +1243,11 @@ typedef struct {
   uint8_t kind;   /* 'c' CPU write, 'w' SPC write, 'r' SPC read */
   uint8_t port;
   uint8_t val;
+  uint8_t spc_op; /* the SPC instruction in progress, to tell a receive loop
+                   * from a delay loop */
   uint16_t spc_pc;
-  uint64_t clock;
+  uint64_t clock;    /* the SPC's time base (apu->portClock) */
+  uint64_t exec;     /* SPC cycles actually EXECUTED (apu->cycles) */
 } RrPortEvent;
 static RrPortEvent s_rr_port_ring[RR_PORT_RING];
 static unsigned s_rr_port_ring_n;
@@ -1252,8 +1265,10 @@ static void rr_port_event(Apu *apu, char kind, unsigned port, uint8_t val) {
   e->kind = (uint8_t)kind;
   e->port = (uint8_t)port;
   e->val = val;
-  e->spc_pc = (apu && apu->spc) ? (uint16_t)apu->spc->pc : 0;
+  e->spc_pc = (apu && apu->spc) ? (uint16_t)apu->spc->opPc : 0;
+  e->spc_op = (apu && apu->spc) ? apu->spc->op : 0;
   e->clock = apu ? apu->portClock + apu->spc->accessCycle : 0;
+  e->exec = apu ? (uint64_t)apu->cycles : 0;
 }
 
 /* Oldest first. The newest event is the one the dump ends on, so it sits
@@ -1264,9 +1279,15 @@ void rr_port_ring_dump(const char *tag) {
   for (i = 0; i < n; i++) {
     const RrPortEvent *e =
         &s_rr_port_ring[(s_rr_port_ring_n - n + i) & (RR_PORT_RING - 1)];
-    fprintf(stderr, "[apu_ring] %s %c port=%u val=$%02X spc_pc=$%04X clk=%llu\n",
+    /* exec is what the SPC actually ran; clock is the time base its ports are
+     * stamped with. A clock gap far ahead of the exec gap means SPC time is
+     * being skipped rather than executed, which throttles every handshake. */
+    fprintf(stderr,
+            "[apu_ring] %s %c port=%u val=$%02X spc=$%04X/$%02X clk=%llu "
+            "exec=%llu\n",
             tag, (char)e->kind, (unsigned)e->port, (unsigned)e->val,
-            (unsigned)e->spc_pc, (unsigned long long)e->clock);
+            (unsigned)e->spc_pc, (unsigned)e->spc_op,
+            (unsigned long long)e->clock, (unsigned long long)e->exec);
   }
   fflush(stderr);
 }
