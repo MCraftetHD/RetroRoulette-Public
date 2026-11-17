@@ -107,7 +107,12 @@ the hosted game and switches on the runtime trace added by
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
   outcome the driver cannot continue, is dropped after a few fields rather than
-  repeated forever.
+  repeated forever, as is a handler whose WAI wait has now spanned four fields.
+  `hnap=` counts the WAI waits that were ended inside their own field (see
+  `### Interrupt runs`): a handler that synchronises with the scanline this way
+  costs no field, so a title that plays slowly with `hnap` near `hresume` is
+  doing per-line work, and one that plays slowly with `hnap=0` is waiting for
+  something that never arrives inside a field.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
@@ -202,6 +207,21 @@ dropped after a few fields with the guest stack and interrupt mask restored, so
 a handler that cannot be continued costs a few fields instead of the run. The
 `[interrupt_slice]` trace names which happened, and `hgone=`/`habandon=` count
 them in the heartbeat.
+
+Continuing a handler across a field is correct but not free: a field spent
+continuing a handler is a field whose vblank NMI is not delivered, and the game
+sees one frame where there should be ten. Donkey Kong Country's in-game code
+waits inside its handler for the scanline: `WAI` there is the CPU halting until
+the next raster IRQ, which on hardware happens *within* the same field, and the
+wait costs nothing at all. A driver that returns to the host on that `WAI`
+instead spends a whole field per wait — the shape 0.13.25 shipped, which played
+DKC at about a tenth of its speed with `nmi=6` per 60 fields and `hresume=54`.
+Handlers now park hardware time a line at a time after a `WAI` and continue as
+soon as an interrupt line is asserted, so a scanline wait stays inside its field
+and finishes there (`hnap=` counts these wake-ups). A wait that survives four
+fields is abandoned, because it is not going to finish and every field it spans
+costs a vblank; slice pauses are never capped this way, since they consume guest
+time.
 
 ### SPC timeline
 
