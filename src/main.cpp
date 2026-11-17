@@ -2724,23 +2724,49 @@ private:
                                    "apu");
             if (game.title == "Super Mario World") {
                 static const int kSmwLevels[] = {
-                    0x105, 0x106, 0x103, 0x102, // Yoshi's Island 1-4
-                    0x015, 0x009, 0x005, 0x006, // Donut Plains 1-4
-                    0x11A, 0x118, 0x10A, 0x119, // Vanilla Dome 1-4
-                    0x00C, 0x00D,               // Butter Bridge 1-2
-                    0x11E, 0x120, 0x123, 0x11F, // Forest of Illusion 1-4
-                    0x022, 0x024, 0x023, 0x01D, 0x01C, // Chocolate Island 1-5
-                    0x116, 0x115, 0x113, 0x112  // Valley of Bowser 1-4
+                    // Yoshi's Island
+                    0x105, 0x106, 0x103, 0x102, 0x101,
+                    // Donut Plains
+                    0x015, 0x009, 0x005, 0x006, 0x00A, 0x004, 0x007,
+                    // Vanilla Dome
+                    0x11A, 0x118, 0x10A, 0x119, 0x10B, 0x117, 0x10E,
+                    // Twin Bridges
+                    0x00C, 0x00D, 0x00B, 0x00E, 0x00F,
+                    // Forest of Illusion
+                    0x11E, 0x120, 0x123, 0x11F, 0x122, 0x11D, 0x11B,
+                    // Chocolate Island
+                    0x022, 0x024, 0x023, 0x01D, 0x01C, 0x021, 0x01A,
+                    // Valley of Bowser
+                    0x116, 0x115, 0x113, 0x112, 0x110, 0x10F,
+                    // Star World & Special World
+                    0x136, 0x134, 0x132, 0x130, 0x12E,
+                    0x12A, 0x129, 0x128, 0x127, 0x126, 0x125, 0x124
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 const double progress = (stages_.size() > 1)
                     ? std::clamp(double(stage_) / double(stages_.size() - 1), 0.0, 1.0)
                     : 0.0;
                 const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
-                const int minIdx = std::max(0, baseIdx - 6);
-                const int maxIdx = std::min(kCount - 1, baseIdx + 6);
-                const int chosenIdx = QRandomGenerator::global()->bounded(minIdx, maxIdx + 1);
-                const int targetLevel = kSmwLevels[chosenIdx];
+                const int minIdx = std::max(0, baseIdx - 8);
+                const int maxIdx = std::min(kCount - 1, baseIdx + 8);
+                static QSet<int> s_usedSmwLevels;
+                if (stage_ == 0) {
+                    s_usedSmwLevels.clear();
+                }
+                QVector<int> candidates;
+                for (int i = minIdx; i <= maxIdx; ++i) {
+                    if (!s_usedSmwLevels.contains(kSmwLevels[i])) {
+                        candidates.push_back(kSmwLevels[i]);
+                    }
+                }
+                if (candidates.isEmpty()) {
+                    for (int i = minIdx; i <= maxIdx; ++i) {
+                        candidates.push_back(kSmwLevels[i]);
+                    }
+                }
+                const int targetLevel = candidates.at(
+                    QRandomGenerator::global()->bounded(candidates.size()));
+                s_usedSmwLevels.insert(targetLevel);
                 gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
