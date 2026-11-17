@@ -2737,9 +2737,9 @@ private:
                     ? std::clamp(double(stage_) / double(stages_.size() - 1), 0.0, 1.0)
                     : 0.0;
                 const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
-                const int luckOffset = QRandomGenerator::global()->bounded(-3, 4) +
-                                       QRandomGenerator::global()->bounded(-3, 4);
-                const int chosenIdx = std::clamp(baseIdx + luckOffset, 0, kCount - 1);
+                const int minIdx = std::max(0, baseIdx - 6);
+                const int maxIdx = std::min(kCount - 1, baseIdx + 6);
+                const int chosenIdx = QRandomGenerator::global()->bounded(minIdx, maxIdx + 1);
                 const int targetLevel = kSmwLevels[chosenIdx];
                 gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
