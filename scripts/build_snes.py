@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-55"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-56"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1514,9 +1514,11 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 
     module = r'''/* ── Retro Roulette: hosted Super Mario World ───────────────────────────────
  *
- * The launcher names one level per stage (RR_SMW_TARGET_LEVEL). When the guest
- * reaches a level, this module injects the named one, and around that it does
- * the three things a roulette run needs:
+ * The launcher names one level per stage (RR_SMW_TARGET_LEVEL). While the
+ * player is on the map this module points the game's own exit table at that
+ * level, so walking into any level plays the named one -- no teleport, no
+ * forced game mode, the guest's own transition -- and around that it does the
+ * three things a roulette run needs:
  *
  *   lives    the run's hearts are the game's lives. They are only ever
  *            lowered, so a death the guest performs stands and a 1-up cannot
@@ -1548,16 +1550,26 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 
 /* The live lives counter, stored as lives MINUS ONE: $0F48 draws it as INC A,
  * $D0D8 decrements it on a death, and $20C4 copies it into the per-character
- * slots $0DB4/$0DB5 at map entry. It is the only one of the three a host should
- * write, and only before the level starts. */
+ * slots $0DB4/$0DB5 at map entry. The counter is the one a host may write, and
+ * only once; the two copies are written with it so the map's own status bar
+ * agrees with the level's before the first level, since the copy is made at map
+ * entry, before this module has ever seen a field. */
 #define RR_SMW_LIVES_CURRENT   0x0DBEu
+#define RR_SMW_LIVES_COPY      0x0DB4u
+#define RR_SMW_LIVES_COPIES    2u
 
-/* The level table the loader reads, and the two flags the injection sets. */
-#define RR_SMW_LEVEL_TABLE_LO  0x19B8u
-#define RR_SMW_LEVEL_TABLE_HI  0x19D8u
-#define RR_SMW_LEVEL_TABLE_LEN 32u
-#define RR_SMW_LEVEL_TAIL      0x1B93u
-#define RR_SMW_LEVEL_ENTER     0x141Au
+/* What the loader reads when it picks a level, and the mode window it reads it
+ * in. $19B8 is the exit table (one byte per screen, the room's low 8 bits);
+ * $1F11 is the current submap per world ($0DD6>>2 picks the entry) and decides
+ * bit 8 of the room; $0E/$0F is where the loader assembles the room number. */
+#define RR_SMW_ROOM            0x000Eu
+#define RR_SMW_ROOM_HI         0x000Fu
+#define RR_SMW_EXIT_TABLE      0x19B8u
+#define RR_SMW_EXIT_COUNT      32u
+#define RR_SMW_SUBMAP          0x1F11u
+#define RR_SMW_SUBMAP_COUNT    7u
+#define RR_SMW_TRANSLEVEL      0x13BFu
+#define RR_SMW_LOAD_LAST       0x13u
 
 /* Where the level was entered from. Zero routes the level-init music routine at
  * $9717 through the music the loader chose; $E9 makes it force its own. */
@@ -1576,11 +1588,13 @@ typedef struct RrSmw {
   bool auto_advance;    /* report a clear so the launcher can move on      */
   int  target_level;    /* the level this stage plays, 0..$1FF            */
   int  lives;           /* lives to hold the run to, 0 = the game's own   */
-  bool injected;        /* this stage's level has been forced             */
   bool seen_map;        /* the guest has been on the map at least once    */
-  bool init_done;       /* the injected level has started                 */
+  bool level_logged;    /* this entry's level number has been reported    */
+  unsigned level_notes; /* level lines already printed                     */
   bool completed;       /* a clear has been reported                      */
   bool lives_set;       /* the run's lives have been written, once        */
+  bool submap_faked;    /* the submaps hold the ninth bit, not the truth  */
+  uint8_t submap_real[RR_SMW_SUBMAP_COUNT]; /* the player's own submaps   */
   bool hold;            /* the picture is standing still                  */
   unsigned hold_fields; /* fields spent holding                           */
   unsigned hold_notes;  /* hold lines already printed                     */
@@ -1620,7 +1634,8 @@ static void rr_smw_load(void) {
 
 /* ── lives ──────────────────────────────────────────────────────────────── */
 
-/* Written once, at the injection, and then the game owns the counter.
+/* Written once, on the first field of the first map or level, and then the game
+ * owns the counter.
  *
  * A per-field clamp cannot work here, and the run that tried it says why. The
  * HUD draws $0F48 -- LDA $0DBE / INC A / draw -- so the displayed number is the
@@ -1631,9 +1646,12 @@ static void rr_smw_load(void) {
  * at, so the displayed number never moves. One write, before the level starts,
  * is the whole requirement. */
 static void rr_smw_apply_lives(void) {
+  unsigned i;
   if (s_rr_smw.lives <= 0 || s_rr_smw.lives_set) return;
   s_rr_smw.lives_set = true;
   g_snes->ram[RR_SMW_LIVES_CURRENT] = (uint8_t)(s_rr_smw.lives - 1);
+  for (i = 0; i < RR_SMW_LIVES_COPIES; ++i)
+    g_snes->ram[RR_SMW_LIVES_COPY + i] = g_snes->ram[RR_SMW_LIVES_CURRENT];
   fprintf(stderr, "[rr_smw] lives: %d (counter $0DBE=$%02X, the HUD draws +1)\n",
           s_rr_smw.lives, g_snes->ram[RR_SMW_LIVES_CURRENT]);
   fflush(stderr);
@@ -1656,16 +1674,17 @@ static void rr_smw_hold_note(const char *what, uint8_t mode) {
   fflush(stderr);
 }
 
-/* Armed by the injection and by nothing else. A load the guest starts on its
- * own -- the map after a death, the level the player walked into -- is the
- * game's picture and is shown as the game draws it. */
+/* Armed by the guest's own transition into a level -- the fade the player
+ * started by entering it -- and released when the new level is lit. Nothing
+ * else holds the picture: the map, a death and a clear are shown as the game
+ * draws them. */
 static void rr_smw_hold_start(uint8_t mode) {
   if (s_rr_smw.hold) return;
   s_rr_smw.hold = true;
   s_rr_smw.hold_fields = 0;
   if (s_rr_smw.hold_notes < 8u) {
     s_rr_smw.hold_notes++;
-    fprintf(stderr, "[rr_smw] hold: injected level, the picture stands still "
+    fprintf(stderr, "[rr_smw] hold: level entry, the picture stands still "
                     "until it is lit (mode=$%02X)\n", mode);
     fflush(stderr);
   }
@@ -1691,40 +1710,90 @@ int rr_smw_present_hold(void) { return s_rr_smw.hold; }
 
 /* ── the level ──────────────────────────────────────────────────────────── */
 
-/* Point the loader at this stage's level. $19B8/$19D8 is the table it reads;
- * $0F is the mode the map uses to load one. */
-static void rr_smw_inject_level(void) {
-  const uint8_t lo = (uint8_t)(s_rr_smw.target_level & 0xFF);
-  const uint8_t hi = (uint8_t)((s_rr_smw.target_level >> 8) & 0x01);
+/* A level's number is chosen when the level is LOADED, not when the player
+ * enters it. Mode $13 calls $05:D796 (JSL from $00:16F4), and that routine reads
+ * two tables:
+ *
+ *   $D7AB   LDA $141A / BNE    entered from the map?  (no: $D83E, the pipe path)
+ *   $D7B3   LDX $95            the player's screen ($97 when $5B bit 0 is set)
+ *   $D7BD   LDA $19B8,X        the exit table: the room's LOW 8 BITS
+ *   $D7C3   STA $0E
+ *   $D7C5   LDA $0DD6 / LSR / LSR / TAY    the submap index
+ *   $D7CB   LDA $1F11,Y        nonzero => bit 8 of the room
+ *   $D7D2   STA $0F            so $0F = 1 exactly when the player is on a small map
+ *   $D7D4   LDA $1B93 / BEQ    a secondary exit is remapped through $F800/$FA00
+ *   $D7E0   LDY $0E            the 9-bit room number, now the level's identity
+ *   $D89F   STA $13BF          and the translevel, derived from it
+ *
+ * Pointing those two tables at the room the launcher named is therefore the way
+ * to play that level, and it is the game's own way: the map fills the exit slot
+ * and $1B93 from the exit the player took ($0D:A52B), increments $141A and sets
+ * $0100 = $0F ($00:D273), and the loader reads what the map wrote. Nothing about
+ * the player moves.
+ *
+ * Writing $0E or $13BF directly cannot work, and an earlier version of this
+ * module did exactly that: it wrote $0E, $13BF, $1B93 and $141A, re-pointed the
+ * mode at $0F and let the game fade in. Both values are overwritten from these
+ * two tables before the level is picked, so the load reproduced a plain entry
+ * into whatever the current screen's exit pointed at -- the test level. There is
+ * no forced mode here any more: the guest enters a level when it wants to.
+ *
+ * The ninth bit is the one part that is not in a table, so it is borrowed for
+ * the length of the load: the exit table is pointed while the player is on the
+ * map (nothing reads it until a load), the submaps are set from the fade to the
+ * moment the level runs, and the player's own submaps are put back on the first
+ * field of the level, so the map is drawn as they left it afterwards.
+ *
+ * $19D8 is left alone on purpose: it says "this exit is a secondary one", not
+ * part of the room number. So are $0100, $141A and $1B93 -- the player's own
+ * entry sets those, and a forced one is what put an earlier revision in the
+ * wrong level. */
+
+/* One byte per screen: the room's low 8 bits. Cheap enough to keep in place
+ * every field the player is on the map, and that is what makes it stick -- the
+ * map loader writes this table too. */
+static void rr_smw_point_exits(void) {
+  const uint8_t low = (uint8_t)(s_rr_smw.target_level & 0xFF);
   unsigned i;
-  for (i = 0; i < RR_SMW_LEVEL_TABLE_LEN; ++i) {
-    g_snes->ram[RR_SMW_LEVEL_TABLE_LO + i] = lo;
-    g_snes->ram[RR_SMW_LEVEL_TABLE_HI + i] = hi;
-  }
-  g_snes->ram[RR_SMW_LEVEL_TAIL] = 0;
-  g_snes->ram[RR_SMW_LEVEL_ENTER] = 1;
-  g_snes->ram[RR_SMW_MODE] = RR_SMW_MODE_LEVEL_LOAD;
-  rr_smw_apply_lives();
-  rr_smw_hold_start(RR_SMW_MODE_LEVEL_LOAD);
-  /* $0DDA is deliberately left alone. It is the game's own copy of the music
-   * register, bit 7 of it is the star/P-switch flag, and the restart routine at
-   * $4535 is LDA $0DDA / BMI / STA $1DFB: a value left there silences the map
-   * and every level loaded after it. That was the "no music after a death"
-   * report, and nothing on the port side was wrong. */
+  for (i = 0; i < RR_SMW_EXIT_COUNT; ++i)
+    g_snes->ram[RR_SMW_EXIT_TABLE + i] = low;
 }
 
-/* Once per entry from the map. The flow used to also catch the guest starting
- * the loader from inside a level ($0071 = 9 with $1496 = 1) and re-inject
- * there, which looked like a retry and was not: those flags are the last field
- * of the death animation ($D0C3 counts $1496 down and the death routine does
- * DEC $0DBE on the next one), so the hijack fired before the game could spend
- * the life. A death now plays out -- the counter drops, the map reloads, and
- * the next level entered is injected again. */
-static void rr_smw_choose_level(uint8_t mode) {
-  if (!s_rr_smw.seen_map || s_rr_smw.injected) return;
-  if (mode != RR_SMW_MODE_LEVEL) return;
-  rr_smw_inject_level();
-  s_rr_smw.injected = true;
+/* Borrow the ninth bit, or give the player their submaps back. */
+static void rr_smw_fake_submap(bool fake) {
+  const uint8_t ninth = s_rr_smw.target_level >= 0x100 ? 1u : 0u;
+  unsigned i;
+  if (fake == s_rr_smw.submap_faked) return;
+  for (i = 0; i < RR_SMW_SUBMAP_COUNT; ++i) {
+    if (fake) {
+      s_rr_smw.submap_real[i] = g_snes->ram[RR_SMW_SUBMAP + i];
+      g_snes->ram[RR_SMW_SUBMAP + i] = ninth;
+    } else {
+      g_snes->ram[RR_SMW_SUBMAP + i] = s_rr_smw.submap_real[i];
+    }
+  }
+  s_rr_smw.submap_faked = fake;
+  if (fake && s_rr_smw.level_notes < 8u) {
+    s_rr_smw.level_notes++;
+    fprintf(stderr, "[rr_smw] level: asked room $%03X, exit byte $%02X, ninth bit %u\n",
+            s_rr_smw.target_level, (unsigned)(s_rr_smw.target_level & 0xFF),
+            (unsigned)ninth);
+    fflush(stderr);
+  }
+}
+
+/* The proof, once per entry: what the loader actually built out of the tables.
+ * If this ever disagrees with the ask, the mapping is wrong, not the routing. */
+static void rr_smw_note_level(void) {
+  const unsigned loaded = (unsigned)(g_snes->ram[RR_SMW_ROOM_HI] & 1u) * 0x100u +
+                          g_snes->ram[RR_SMW_ROOM];
+  if (s_rr_smw.level_logged) return;
+  s_rr_smw.level_logged = true;
+  fprintf(stderr, "[rr_smw] level: asked $%03X, loaded $%03X (%s), $13BF=$%02X\n",
+          s_rr_smw.target_level, loaded,
+          loaded == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH",
+          (unsigned)g_snes->ram[RR_SMW_TRANSLEVEL]);
+  fflush(stderr);
 }
 
 /* ── the map ────────────────────────────────────────────────────────────── */
@@ -1733,12 +1802,15 @@ static void rr_smw_track_map(uint8_t mode) {
   if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD)
     s_rr_smw.seen_map = true;
   /* Zero, not $E9: the level-init music routine at $9717 then restores the
-   * music the loader chose instead of forcing its own. */
+   * music the loader chose instead of forcing its own. $0DDA is never written:
+   * bit 7 of it is the star/P-switch flag, and $4535 is LDA $0DDA / BMI / STA
+   * $1DFB, so a value left there silences the map and every level after it. */
   if (s_rr_smw.seen_map) g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;
-  /* Back on the map: the next level entered is this stage's target again. */
-  if (s_rr_smw.injected && mode == RR_SMW_MODE_MAP) {
-    s_rr_smw.injected = false;
-    s_rr_smw.init_done = false;
+  /* Back on the map -- after a death, or after a clear -- the next level
+   * entered is this stage's room again, and it has not been reported yet. */
+  if (mode == RR_SMW_MODE_MAP) {
+    s_rr_smw.level_logged = false;
+    s_rr_smw.completed = false;
   }
 }
 
@@ -1765,8 +1837,33 @@ static void rr_smw_step(void) {
   if (!g_snes || !g_snes->ram) return;
   mode = g_snes->ram[RR_SMW_MODE];
   rr_smw_track_map(mode);
+
+  /* The player is on the map: point every screen's exit at this stage's room,
+   * and keep pointing it, because the map loader writes this table too. */
+  if (mode == RR_SMW_MODE_MAP || mode == RR_SMW_MODE_MAP_LOAD) {
+    rr_smw_point_exits();
+    rr_smw_apply_lives();
+  }
+
+  /* The game's own fade into a level, whatever the player walked into. The
+   * loader reads both tables in here, so both are in place before it runs, and
+   * the picture is held until the level is lit. */
+  if (mode >= RR_SMW_MODE_LEVEL_LOAD && mode <= RR_SMW_LOAD_LAST) {
+    rr_smw_point_exits();
+    rr_smw_fake_submap(true);
+    rr_smw_hold_start(mode);
+  }
+
+  /* The level is running: the player's submaps go back before the map is ever
+   * drawn again, the run's lives are written once, and the loader's answer is
+   * reported. */
+  if (mode == RR_SMW_MODE_LEVEL) {
+    rr_smw_fake_submap(false);
+    rr_smw_apply_lives();
+    rr_smw_note_level();
+  }
+
   rr_smw_hold_picture(mode);
-  rr_smw_choose_level(mode);
   rr_smw_note_clear(mode);
 }
 '''

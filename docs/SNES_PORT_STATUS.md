@@ -407,10 +407,11 @@ and a record cannot both be suspended and have taken a `WAI`.
 
 ### Hosted Super Mario World
 
-The hosted SMW flow injects a level by rewriting the level tables and forcing
-`$0100 = $0F` from inside a running level. What that flow may touch in game RAM
-is not guesswork any more: every address below was read out of the exact
-catalogued ROM (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
+The hosted SMW flow plays the level the launcher names by pointing the game's
+own exit table at it while the player is on the map, and then letting the player
+enter a level in the game's own way. What that flow may touch in game RAM is not
+guesswork any more: every address below was read out of the exact catalogued ROM
+(`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
 
 | Address | Actually is | Evidence in the ROM |
 | --- | --- | --- |
@@ -420,10 +421,17 @@ catalogued ROM (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
 | `$0F31-$0F33` | Level timer's hundreds / tens / ones digits | `$D0F5`: `LDA $0F31 / ORA $0F32 / ORA $0F33` decides the time-out |
 | `$0DDA` | The game's own copy of the music register | `$4535`: `LDA $0DDA / BMI / STA $1DFB` — bit 7 is the star/P-switch flag |
 | `$1DFB` | The music request the sound driver plays | 33 sites; `$8780` sets the copy and plays the level's own music |
-| `$0100` | Game mode. `$0B` load the map, `$0E` map, `$0F` load a level, `$14` level | `$D0F8`: `LDY #$0B / STY $0100` on a death with lives left |
+| `$0100` | Game mode. `$0B` load the map, `$0E` map, `$0F` fade into a level, `$13` load it, `$14` level | `$D0F8`: `LDY #$0B / STY $0100` on a death with lives left |
+| `$19B8` | Exit table, 32 bytes, one per map screen: the destination room's **low 8 bits** | `$05:D7B3`: `LDX $95` (`$97` if `$5B` bit 0), `$05:D7BD`: `LDA $19B8,X`, `$D7C3 STA $0E` — unconditionally, before the secondary-exit branch |
+| `$19D8` | Written beside `$19B8` with "this exit is a secondary one"; **not** part of the room number | `$0D:A52B`: `LDA $0A / AND #$1F / TAX / LDA $5A / STA $19B8,X / LDA $0B / AND #$01 / STA $19D8,X / LDA $0B / LSR / STA $1B93` — the map's own exit setup. There is no `LDA $19D8` anywhere in the ROM, so the loader never sees it |
+| `$1B93` | The **secondary exit's number**, not a flag: `0` for a normal exit | same routine: `LDA $0B / LSR / STA $1B93`; `$05:D7D4`: `LDA $1B93 / BEQ $D83B` picks the plain path |
+| `$1F11` | Current submap per world (0 main, 1 Yoshi … 6 Star) | `$05:D7CB`: `LDA $1F11,Y` with `Y = $0DD6>>2`, `BEQ` / `LDA #$01` / `$05:D7D2 STA $0F` — a non-zero submap *is* bit 8 of the room |
+| `$0E` / `$0F` | Room number, low byte and ninth bit, assembled by the loader | `$05:D7E0`: `LDY $0E` then `LDA $F800,Y` — read straight after the two writes above |
+| `$13BF` | The level's translevel, for the beaten/secret flags | `$2D89F`: `STA $13BF`, derived from the room number; nothing outside the loader writes it |
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
-that table. `rr-interrupt-slice-54` (launcher 0.14.46) is the same behaviour as
+that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the one that picks
+the level from it correctly. `rr-interrupt-slice-54` (launcher 0.14.46) is the same behaviour as
 one module, `patch_framework_smw_host` in `scripts/build_snes.py`, which emits
 the block at the head of this section into `beam_frame_driver.c` and owns both
 of its call sites; before that the flow was spread across the heartbeat patch
@@ -431,8 +439,9 @@ and the interrupt-slice patch, with the entry point inside the heartbeat's own
 verbose gate. The module is built the way this port's other decisions are: named
 addresses with the instruction that establishes each one, one `RrSmw` state
 struct instead of eight file-scope flags, and one function per concern
-(`rr_smw_hold_lives`, `rr_smw_hold_picture`, `rr_smw_choose_level`,
-`rr_smw_track_map`, `rr_smw_note_clear`) driven by `rr_smw_step`. The presenter
+(`rr_smw_apply_lives`, `rr_smw_hold_picture`, `rr_smw_point_exits`,
+`rr_smw_fake_submap`, `rr_smw_track_map`, `rr_smw_note_clear`) driven by
+`rr_smw_step`. The presenter
 asks it one question, `rr_smw_present_hold()`, and nothing else.
 
 The three defects it fixes:
@@ -461,8 +470,8 @@ worth keeping:
   makes at entry (`$20C4`). Holding all three at "three lives" therefore showed
   four, and holding them *every field* meant the value a death left behind was
   immediately stood back up again — the displayed count never moved. Lives are
-  now one write to `$0DBE`, made once when the stage's level is injected; the
-  game owns the counter from then on. `RR_SMW_LIVES` overrides the number (3 by
+  now one write to `$0DBE` (with the two map copies beside it), made once on
+  the first field of the run; the game owns the counter from then on. `RR_SMW_LIVES` overrides the number (3 by
   default, `0` leaves the game alone).
 - **The reload hijack ate the death.** The flow also re-injected whenever
   `$0071 = 9` with `$1496 = 1`, reading that as "the guest is reloading the
@@ -470,27 +479,74 @@ worth keeping:
   down; the routine spends the life on the next one), so the injection fired
   before `DEC $0DBE` could run: the level restarted and the life was never
   spent. That branch is gone. A death now plays out — the counter drops, the map
-  reloads, and the next level entered is injected again, because returning to
-  the map re-arms the injection.
+  reloads, and the next level entered is redirected again, because the exit
+  table is pointed at the stage's room on every field the player spends on the
+  map.
+
+### Choosing the level
+
+A level's number is chosen when the level is **loaded**, not when the player
+enters it. Mode `$13` calls `$05D796`, and that routine reads the exit table for
+the player's screen (`$05:D7BD`), takes bit 8 from the submap the player
+stands on (`$05:D7CB`), assembles the room number in `$0E`/`$0F`, and only then
+reads the level's pointers (`$05:D7E2`) and stores the translevel (`$05:D89F`).
+It gets there at all only because the map incremented `$141A` (`$05:D7AB`). Both `$0E` and
+`$13BF` are therefore *outputs* of the load, which is why writing them cannot
+select a level.
+
+That is exactly what an earlier revision did, and the report that came back is
+worth keeping in full: *"its trowing me into the Test level now shich should not
+happen. maybe dont try a teleport but if trying to go to a level it should lead
+to the level for the gauntlett"*. That revision wrote `$0E`, `$0F`, `$13BF`,
+`$1B93` and `$141A`, pointed every exit-table slot at the target's low byte,
+pushed `$0100 = $0F` from inside a running level, and let the game fade in. The
+forced fade re-ran the loader, the loader rebuilt `$0E` from the current
+screen's exit, bit 8 came from whatever submap its index happened to select while
+a level was running — and the room that came out was the test level. No amount of
+care around `$0E` could have worked.
+
+The routing is now the game's own — the map fills the exit slot and `$1B93` from
+the exit the player took (`$0D:A52B`), increments `$141A` and sets `$0100 = $0F`
+(`$00:D273`: `INC $141A / LDA #$0F / STA $0100`), and the loader reads what the map wrote — and there is no teleport
+anywhere in it:
+
+- **While the player is on the map** every one of the 32 exit slots is written
+  with the room's low byte, every field, because the map loader writes that table
+  too. Nothing reads it until a load.
+- **Bit 8 is borrowed for the length of the load.** It is not a table: the game
+  takes it from the submap (`$1F11`, indexed by `$0DD6>>2`), so a room above
+  `$0FF` is only reachable from a small map and one below it only from the main
+  map. The player's seven submap bytes are saved on the first fade field and set
+  to the bit; the map is never drawn in that window and the real values are put
+  back on the first field of the level, so the map is drawn as the player left
+  it when they die.
+- **`$19D8` is never written.** It says "this exit is a secondary one", and it
+  is not part of the room number; an earlier revision wrote the ninth bit there.
+- **`$0100`, `$141A` and `$1B93` are never written.** The player enters a level
+  when they want to, by the exit they took; the module only decides which room
+  that entry plays.
+- **The loader's answer is logged**, once per entry: `[rr_smw] level: asked
+  $105, loaded $105 (match), $13BF=$29`. A `MISMATCH` there means the mapping is
+  wrong, not the routing.
 
 ### Freezing the picture across a level load
 
-A forced reload renders its way in — VRAM and CGRAM rebuilt a field at a time,
-the intro's palette ramping up with them — and those fields are what a player
-sees as the background flickering at the start of a level. Keeping the
+A level's first fields render their way in — VRAM and CGRAM rebuilt a field at
+a time, the intro's palette ramping up with them — and those fields are what a
+player sees as the background flickering at the start of a level. Keeping the
 simulation exact and the *picture* still is the fix, so the flow holds the
 presented frame instead of the guest: `beam_frame_driver.c` exports
 `rr_smw_present_hold()`, and `host_main.c`'s `DrawPpuFrameWithPerf` uploads the
-last complete frame while it reports a load in progress. It arms in exactly one
-place — the injection — and by nothing else: a load the guest starts on its own
-(the map after a death, the level the player walked into) is the game's picture
-and is shown as the game draws it. It releases on the first field back in the
+last complete frame while it reports a load in progress. It arms on the game's own
+transition into a level — the fade the player started by entering it, mode `$0F`
+onward — and by nothing else: the map, a death and a clear are the game's picture
+and are shown as the game draws them. It releases on the first field back in the
 level (`$14`) with INIDISP lit, which is the fade-in finishing, and a guest that
 never comes back releases at 300 fields (`RR_SMW_HOLD_FIELDS`). The log says
 which happened:
 
 ```
-[rr_smw] hold: mode=$0F, the picture stands still until the new one is lit
+[rr_smw] hold: level entry, the picture stands still until it is lit (mode=$0F)
 [rr_smw] hold: released after 78 fields (mode=$14 inidisp=$0F)
 ```
 
@@ -509,8 +565,8 @@ Everything the hosted flow reads from the environment, in one place:
 
 | Variable | Meaning |
 | --- | --- |
-| `RR_SMW_TARGET_LEVEL` | Hex level number to inject, `0`–`$1FF`. Unset means "not a hosted SMW run" and the whole module is inert. |
-| `RR_SMW_LIVES` | Lives the injected level starts with, 1–99 (default 3); `0` leaves the game's own counter alone. Written once to `$0DBE`, then the game owns it. |
+| `RR_SMW_TARGET_LEVEL` | Hex level (room) number to play, `0`–`$1FF`. Unset means "not a hosted SMW run" and the whole module is inert. |
+| `RR_SMW_LIVES` | Lives the first level starts with, 1–99 (default 3); `0` leaves the game's own counter alone. Written once to `$0DBE`, then the game owns it. |
 | `RR_SMW_AUTO_ADVANCE` | `1` reports `[rr_smw] level_complete` for auto-advance. |
 
 ### SPC timeline
