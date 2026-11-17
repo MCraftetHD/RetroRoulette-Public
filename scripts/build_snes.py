@@ -3559,9 +3559,8 @@ static void rr_smw_step(void) {
                 g_snes->ram[0x0F32] = 0;
                 g_snes->ram[0x0F33] = 0;
             }
-            if (g_snes->ram[0x1DFB] == 0) {
-                g_snes->ram[0x1DFB] = 0x02;
-            }
+            g_snes->ram[0x0DDA] = 0x02;
+            g_snes->ram[0x1DFB] = 0x02;
             s_rr_smw_warped = 1;
         }
     }
