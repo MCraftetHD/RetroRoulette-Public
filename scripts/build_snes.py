@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-4"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-5"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2251,6 +2251,168 @@ static unsigned long long rr_spc_ops(void) {
             "[interrupt_driver] end completed=%d wai=%d balanced_wai=%d "
 ''',
     )
+
+    # ── rr-interrupt-slice-5: a suspension without its frame is mainline ────
+    #
+    # 0.13.27 restored the 0.13.25 behaviour and DKC was in game again -- but the
+    # heartbeat says where the speed goes: nmi=6 per 60 fields with hresume=54,
+    # and, crucially, hsp=$01FF. S is back at its pre-interrupt level, so the
+    # interrupt frame is NOT on the guest stack: the thing being continued is
+    # mainline code, and every field spent continuing it is a field whose vblank
+    # NMI is not delivered. habandon=6 == nmi=6 is the same story told twice --
+    # each stale record was resumed 8 fields until the stall guard dropped it,
+    # and only then did the next field deliver an NMI.
+    #
+    # Mainline must never suppress the vblank. A suspension whose frame is back
+    # on the stack is adopted as a mainline continuation instead of being
+    # resumed as a handler, and a record that has survived four fields is not a
+    # handler either.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static unsigned s_interrupt_stalled_fields;
+''',
+        '''static unsigned s_interrupt_stalled_fields;
+static unsigned s_interrupt_age;        /* fields this record has been resumed */
+static unsigned s_rr_beat_stale;        /* stale records adopted as mainline  */
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  const bool resuming = s_interrupt_suspended;
+  const uint16_t entry_s = resuming ? s_interrupt_entry_s : g_cpu.S;
+''',
+        '''  const bool resuming = s_interrupt_suspended;
+  const uint16_t entry_s = resuming ? s_interrupt_entry_s : g_cpu.S;
+  if (resuming) s_interrupt_age++;
+''',
+    )
+
+    # A freshly created record starts its life at zero.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = true;
+''',
+        '''    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = true;
+    s_interrupt_age = 0;
+''',
+    )
+
+    # The field-start decision is where the vblank is either delivered or spent.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  /* NMITIMEN gates NMI; nothing is delivered before reset has run, since
+   * there is no instruction stream to interrupt yet. */
+  if (booting) {
+''',
+        '''  /* Retro Roulette: a suspension means a handler is holding the interrupt
+   * frame. If the frame is already back on the guest stack (S at or above its
+   * pre-interrupt level), what is being continued is mainline code, and
+   * mainline must never suppress the vblank -- DKC lost 54 of every 60 fields
+   * that way. Adopt the continuation as mainline and let this field deliver its
+   * NMI. The same goes for a record that has been resumed four times over: a
+   * handler that has not finished by then is not going to. */
+  if (s_interrupt_suspended && s_interrupt_entry_s &&
+      (g_cpu.S >= s_interrupt_entry_s || s_interrupt_age >= 4u)) {
+    const unsigned age = s_interrupt_age;
+    const unsigned entry_sp = (unsigned)s_interrupt_entry_s;
+    s_resume_pc = s_interrupt_resume_pc;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_stalled_fields = 0;
+    s_interrupt_last_pc = 0;
+    s_interrupt_age = 0;
+    s_rr_beat_stale++;
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+      static unsigned s_stale_diag;
+      if (s_stale_diag < 32u) {
+        fprintf(stderr,
+                "[slice_stale] age=%u sp=$%04X entry=$%04X adopt=$%06X "
+                "frames=%u cycles=%llu\\n",
+                age, (unsigned)g_cpu.S, entry_sp,
+                (unsigned)s_resume_pc, s_rr_beat_frames,
+                (unsigned long long)g_cpu.master_cycles);
+        s_stale_diag++;
+      }
+    }
+  }
+
+  /* NMITIMEN gates NMI; nothing is delivered before reset has run, since
+   * there is no instruction stream to interrupt yet. */
+  if (booting) {
+''',
+    )
+
+    # Report it: a heartbeat with hresume near 60 and hstale at 0 means the stale
+    # path is not what is holding the fields back.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u\\n",
+''',
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hstale=%u\\n",
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned);
+''',
+        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned, s_rr_beat_stale);
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_rr_beat_frame_gone = 0;
+  s_rr_beat_abandoned = 0;
+}
+''',
+        '''  s_rr_beat_frame_gone = 0;
+  s_rr_beat_abandoned = 0;
+  s_rr_beat_stale = 0;
+}
+''',
+    )
+
+    # Every place a record dies takes the age with it.
+    for _old, _new in (
+        ('''    s_interrupt_slice_pause = false;
+  } else if (took_wai) {
+''', '''    s_interrupt_slice_pause = false;
+    s_interrupt_age = 0;
+  } else if (took_wai) {
+'''),
+        ('''    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+  } else if (!completed && stop_pc && frame_gone) {
+''', '''    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_age = 0;
+  } else if (!completed && stop_pc && frame_gone) {
+'''),
+        ('''      s_interrupt_stalled_fields = 0;
+      s_interrupt_last_pc = 0;
+      if (trace)
+''', '''      s_interrupt_stalled_fields = 0;
+      s_interrupt_last_pc = 0;
+      s_interrupt_age = 0;
+      if (trace)
+'''),
+        ('''  s_interrupt_slice_pause = false;
+  s_interrupt_last_pc = 0;
+  s_interrupt_stalled_fields = 0;
+}
+''', '''  s_interrupt_slice_pause = false;
+  s_interrupt_last_pc = 0;
+  s_interrupt_stalled_fields = 0;
+  s_interrupt_age = 0;
+}
+'''),
+    ):
+        replace_once("runner/src/beam_frame_driver.c", _old, _new)
 
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
