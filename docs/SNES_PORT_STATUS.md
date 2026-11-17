@@ -765,6 +765,54 @@ The log line that names it:
 [rr_smw] entry: a clear was standing before the level started ($1493=$00 $0DD5=$80); $1493 cleared, $0DD5 remembered
 ```
 
+### The wrong warp: `$1F11` is a cache, and the ninth bit lives in `$13C3`
+
+0.14.60 (`rr-interrupt-slice-67`) is the fix for the reported wrong warp — a
+ghost house or a castle entered from the map dropping the player into a switch
+palace instead — and it is the ninth bit, exactly as the module's own note
+predicted, with one detail that note had wrong.
+
+A room number above `$0FF` is carried in two pieces: the low eight bits in the
+overworld's position table (`$7E:D000`) and the ninth in `$1F11[player]`. The
+module lent `$1F11` the value for the length of the load. But `$1F11` is not the
+source of that bit — it is a **cache**, and the overworld refills it:
+
+```
+$04:9A93  LDA $0DD6 / LSR / LSR / TAX
+$04:9A9C  LDA $1F11,X
+$04:9A9F  AND #$FF00            keep the high byte only
+$04:9AA2  ORA $13C3             merge the submap's own ninth bit
+$04:9AA5  STA $1F11,X           and write the cache back
+```
+
+So a ninth bit written into `$1F11` alone is undone the next time the guest syncs
+the cache from `$13C3`, which for a room on an ordinary submap is zero. The
+loader then reads what the cache says:
+
+```
+$05:D8B7  LDA $1F11,Y / BEQ / LDA #$01 / STA $0F     the ninth bit of the room
+```
+
+Valley Ghost House is room `$114`, which travels as translevel `$38`;
+`$05:D8AB` strips the `$24` back to `$14`, and with the ninth bit gone the room
+is `$014` — the yellow switch palace, a level that is already beaten, so it opens
+on its message screen and ends by itself. That is the wrong warp: every room in
+the pool at `$100` and above can do it, which is most of the ghost houses, most
+of the castles, and the fortresses.
+
+`$13C3` is now pinned for the load as well as `$1F11`, to the same value, and
+both are put back on the level's first field. Whatever order the guest syncs them
+in, the cache and its source agree.
+
+The level line now reports both halves, so a wrong warp names itself:
+
+```
+[rr_smw] level: asked $114, $13BF=$38 -> $114 (match); ninth bit $1F11[0]=$01 ($13C3=$01) makes the room $114
+```
+
+With the ninth bit lost the same line reads `$1F11[0]=$00 ($13C3=$00) ... makes
+the room $014  <- not this stage's`.
+
 ### What 0.14.56 changes, and why it is not another diagnostic
 
 The 0.14.55 log answered the question it was built to answer — every level
