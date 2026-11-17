@@ -727,6 +727,13 @@ writes they recorded — one write landing on either side of the boundary, which
 the stroke's signature — and it names the register and the beam line it was filed
 at. If the strobe ever survives a future revision, that line is the one to read.
 
+0.14.58 (`rr-interrupt-slice-65`) leaves all of that alone and only stops the
+baseline line from repeating: it is worth reading once per run, not sixty times a
+second, so it prints for the first four fields and then stays quiet. The
+journal-difference report keeps its own cap. The investigation record, with the
+measurements and the theories that were ruled out, is in
+[`raster-field-baseline.md`](raster-field-baseline.md).
+
 ### What 0.14.56 changes, and why it is not another diagnostic
 
 The 0.14.55 log answered the question it was built to answer — every level
