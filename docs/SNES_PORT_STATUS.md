@@ -734,6 +734,37 @@ journal-difference report keeps its own cap. The investigation record, with the
 measurements and the theories that were ruled out, is in
 [`raster-field-baseline.md`](raster-field-baseline.md).
 
+### The death flag was being wiped on the way into a level
+
+0.14.59 (`rr-interrupt-slice-66`) removes a guest write rather than adding one.
+The clear detector's entry guard used to clear **`$0DD5`** as well as `$1493` on
+a level's first field, on the reading that both are the level's *result*. Only
+one of them is.
+
+`$0DD5` carries the entry too. Read out of the catalogued ROM:
+
+| address | instruction | meaning |
+| --- | --- | --- |
+| `$00:D0CE` | `LDA #$80 / STA $0DD5` | the death routine: this entry was a death |
+| `$04:E624` | `LDA #$E0 / STA $0DD5` | a keyhole entry |
+| `$05:B165` | `LDA #$00 / STA $0DD5 / STA $0100` | a normal level end |
+| `$00:A269` | `LDA $0DD5 / BEQ / BPL` | the level-end routine, reading it back |
+
+Wiping it on the first field of the next level therefore told a level entered
+after a death that it had been entered cleanly, which is the ordinary way back
+into a ghost house or a castle once a run has started. `$0DD5` is now recorded
+at entry instead of cleared, and the clear test asks whether the level *changed*
+it: a value standing at the first field that is still standing thirty fields
+later is not that level's answer, and a value that moved is. `$1493` -- the
+goaltape/keyhole timer, which reads zero on a healthy entry -- is still cleared,
+so the false-clear guard the slice-63 revision added is unchanged.
+
+The log line that names it:
+
+```
+[rr_smw] entry: a clear was standing before the level started ($1493=$00 $0DD5=$80); $1493 cleared, $0DD5 remembered
+```
+
 ### What 0.14.56 changes, and why it is not another diagnostic
 
 The 0.14.55 log answered the question it was built to answer — every level
