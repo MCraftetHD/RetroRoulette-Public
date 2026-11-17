@@ -3536,7 +3536,11 @@ static void rr_smw_step(void) {
     }
     if (!g_snes || !g_snes->ram) return;
     if (s_rr_smw_target_level >= 0) {
-        if (g_snes->ram[0x0100] == 0x0E && g_snes->ram[0x13BF] != (uint8_t)s_rr_smw_target_level) {
+        if (g_snes->ram[0x0109] != 0) {
+            g_snes->ram[0x0109] = 0;
+        }
+        if ((g_snes->ram[0x0100] == 0x0E || g_snes->ram[0x0100] == 0x14) &&
+            g_snes->ram[0x13BF] != (uint8_t)s_rr_smw_target_level) {
             g_snes->ram[0x13BF] = (uint8_t)s_rr_smw_target_level;
             g_snes->ram[0x0100] = 0x0F;
         }
