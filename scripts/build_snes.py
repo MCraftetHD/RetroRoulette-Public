@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-11"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-12"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3450,6 +3450,128 @@ void apu_cycle(Apu* apu) {
             rr_port_ring_dump("apu_spin");
         }
         /* The ring is 64 lines per report: opt-in, not verbose default. */
+""",
+    )
+
+
+    # ── rr-interrupt-slice-12: cap a handler that stalls, not one that works ─
+    #
+    # Slice 8 ends a suspended handler after eight fields, because a handler
+    # that never yields spends the field and the vblank with it. The first run
+    # with the SPC program counter dump showed what that does to a handler that
+    # is NOT stuck: DKC's sound upload runs inside the NMI handler, handshakes
+    # one byte at a time through $2140, and legitimately needs several fields.
+    # The cap ended it mid-transfer:
+    #
+    #   [slice_age] age=8 cap=8 dropped=$8AB51C sp=$01FF entry=$01FF ... nmi_en=1
+    #
+    # and the field then resumes mainline code at a point inside the upload with
+    # the handler's own frame gone. The port ring from the same run shows the
+    # handshake working the whole time -- every CPU byte is read by the SPC and
+    # echoed back a few dozen SPC cycles later -- so "eight fields" was never the
+    # right measure. Progress is.
+    #
+    # A field in which the SPC touched its ports at all is a field the handler
+    # spent doing protocol work: keep counting the record's age, but do not end
+    # it. A field with no port traffic at all is the case slice 8 was written
+    # for, and eight of those still end the record. A hard cap keeps a handler
+    # that dribbles out one byte per field from running for a minute.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  return (unsigned)s_rr_suspend_cap;
+}
+""",
+        """  return (unsigned)s_rr_suspend_cap;
+}
+
+/* Retro Roulette: the absolute limit, in fields, for a suspended handler that
+ * keeps making APU progress: 600 fields is ten seconds, long enough for a real
+ * transfer and short enough that a guest cannot hide in one forever. */
+static int s_rr_suspend_hard = -1;
+
+static unsigned rr_suspend_hard_cap(void) {
+  if (s_rr_suspend_hard < 0) {
+    const char *env = getenv("RR_SUSPEND_HARD_CAP");
+    long value = (env && *env) ? strtol(env, NULL, 10) : 600L;
+    if (value < 0) value = 0;
+    if (value > 100000L) value = 100000L;
+    s_rr_suspend_hard = (int)value;
+  }
+  return (unsigned)s_rr_suspend_hard;
+}
+""",
+    )
+
+    # Retire the build marker for the helper that supplies the counters.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """/* Retro Roulette: the NMITIMEN NMI bit as a record found it.
+""",
+        """/* Retro Roulette: APU port traffic, counted in apu.c. A field that moved
+ * these counters is a field the handler spent on the handshake. */
+void rr_port_event_counts(unsigned long long *reads, unsigned long long *writes);
+
+/* Retro Roulette: the same total, as of the previous field. Handlers do not
+ * exist before the first one, so it starts clear. */
+static unsigned long long s_rr_age_port_events;
+
+/* Retro Roulette: the NMITIMEN NMI bit as a record found it.
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    const unsigned cap = rr_suspend_field_cap();
+    if (g_cpu.S >= s_interrupt_entry_s) {
+""",
+        """    const unsigned cap = rr_suspend_field_cap();
+    const unsigned hard = rr_suspend_hard_cap();
+    unsigned long long port_reads = 0, port_writes = 0;
+    rr_port_event_counts(&port_reads, &port_writes);
+    const unsigned long long port_events = port_reads + port_writes;
+    const int port_progress = s_rr_age_port_events != port_events;
+    s_rr_age_port_events = port_events;
+    if (g_cpu.S >= s_interrupt_entry_s) {
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    } else if (cap && age >= cap) {
+""",
+        """    } else if (cap && age >= cap &&
+               (!port_progress || (hard && age >= hard))) {
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """                  \"[slice_age] age=%u cap=%u dropped=$%06X sp=$%04X \"
+                  \"entry=$%04X frames=%u nmi_en=%d cycles=%llu\\n\",
+                  age, cap, (unsigned)dropped_pc, (unsigned)g_cpu.S, entry_sp,
+                  s_rr_beat_frames, (int)g_snes->nmiEnabled,
+                  (unsigned long long)g_cpu.master_cycles);
+""",
+        """                  \"[slice_age] age=%u cap=%u hard=%u dropped=$%06X sp=$%04X \"
+                  \"entry=$%04X frames=%u nmi_en=%d events=%llu cycles=%llu\\n\",
+                  age, cap, hard, (unsigned)dropped_pc, (unsigned)g_cpu.S,
+                  entry_sp, s_rr_beat_frames, (int)g_snes->nmiEnabled,
+                  port_events, (unsigned long long)g_cpu.master_cycles);
+""",
+    )
+
+    # A new record starts its own accounting: whatever the ports did before it
+    # existed is not progress it made.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    s_interrupt_entry_s = g_cpu.S;
+    s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
+""",
+        """    s_interrupt_entry_s = g_cpu.S;
+    s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
+    { unsigned long long r = 0, w = 0;
+      rr_port_event_counts(&r, &w);
+      s_rr_age_port_events = r + w; }
 """,
     )
 

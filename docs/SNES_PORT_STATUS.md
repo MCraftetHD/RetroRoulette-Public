@@ -112,7 +112,10 @@ the hosted game and switches on the runtime trace added by
   field is spent continuing it and no vblank is ever delivered. `hage=` counts
   records ended by the field cap (`rr-interrupt-slice-8`, see `### Interrupt
   runs`); if it climbs alongside `hresume`, the handler is spinning and the cap
-  is doing its job. `hmask=` counts records that were ended *and* had the
+  is doing its job — but only when it fires: since `rr-interrupt-slice-12` a
+  field in which the SPC touched its ports at all counts as progress and does
+  not end the record, so `hage=` climbing now means the handshake really is
+  dead, not merely slow. `hmask=` counts records that were ended *and* had the
   NMITIMEN NMI bit put back for them, and `hpark=` counts `WAI` parks the driver
   woke by force after four fields with no interrupt delivered at all
   (`rr-interrupt-slice-9`); both are recoveries, not progress, and a run with
@@ -339,6 +342,34 @@ coprocessor stop was armed, so a title that legitimately waits on something else
 is untouched. The cost when the guess is wrong is one extra NMI in a field the
 guest had asked not to be interrupted in, against a frozen picture that lasts
 until the game is closed.
+
+`rr-interrupt-slice-12` (launcher 0.13.39) fixes what slice 10's dump found by
+accident: the field cap was ending handlers that were working. DKC's sound
+upload runs inside the NMI handler and handshakes one byte at a time through
+`$2140`; the port ring shows every CPU byte read by the SPC and echoed back a
+few dozen SPC cycles later, so the transfer was healthy and simply needed
+several fields. The cap ended it anyway —
+
+```
+[slice_age] age=8 cap=8 dropped=$8AB51C sp=$01FF entry=$01FF frames=34 nmi_en=1
+```
+
+— leaving mainline resumed at a point inside the upload with the handler's frame
+gone. The measure is now progress, not duration: a field that moved the APU
+port-event counters is a field spent on the handshake, so the record keeps its
+age but is not ended (eight *idle* fields still end it, which is the case slice 8
+was written for). `RR_SUSPEND_HARD_CAP` (default 600 fields) stops a handler that
+dribbles one byte per field from running for a minute. `[slice_age]` reports
+`events=` and `hard=` so a log says which of the two limits fired and how much
+port traffic the record had made.
+
+The same run corrected a misreading worth recording: `[apu_spin] reads=32768` at
+`$8AB517` is **not** a stall. That loop's PC and port never change for the whole
+transfer, so the counter accumulates across hundreds of *successful* bytes; the
+half-and-half value histogram ($81 / $01, $29 / $A9) is the poll seeing the
+previous byte's echo between bytes, which is what a working handshake looks like
+sampled at powers of two. `[apu_poll]` — 20,000 consecutive reads with no change
+of value — is the line that means stuck.
 
 `rr-interrupt-slice-10` (launcher 0.13.37) is diagnostics only, for the half of
 DKC's stall no interrupt-side change can reach: the SPC itself. With slice-9 in
