@@ -21,6 +21,17 @@ import subprocess
 import sys
 
 
+def configure_console_encoding() -> None:
+    """Keep Windows build logs printable even when tools emit non-ACP text."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            try:
+                reconfigure(errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
+
+
 def emit(message: str) -> None:
     print(message, flush=True)
 
@@ -129,6 +140,7 @@ def expected_project_hash(identity: pathlib.Path) -> str:
 
 
 def main() -> int:
+    configure_console_encoding()
     parser = argparse.ArgumentParser()
     parser.add_argument("--rom", required=True, type=pathlib.Path)
     parser.add_argument("--projects-root", required=True, type=pathlib.Path)
