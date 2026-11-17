@@ -654,6 +654,64 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 `id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
 `$0DD5` — because a load that never becomes a level is decided entirely by them.
 
+### The room the level loads for itself
+
+`rr-interrupt-slice-69` (launcher 0.14.62) is the ghost-house report: *"the ghost
+level never shows up and I go to the bugged switch palace"*. The 0.14.61 log has
+it in one byte.
+
+Valley Ghost House is room `$114`, which travels as translevel `$38` with the
+ninth bit set. The loader reads `$1F11[$0DD6>>2]` **twice** — once to add `$0400`
+to the position slot the overworld table is indexed with (`$05:D88B`), and once
+as the room's ninth bit (`$05:D8B7 LDA $1F11,Y / BEQ / LDA #$01 / STA $0F`). The
+aimed load:
+
+```
+load: mode=$10 ... sub[$0]=$01 slot=$476 ... $13BF=$00
+load: mode=$11 ... sub[$0]=$01 slot=$476 ... $13BF=$38
+level: asked $114, $13BF=$38 -> $114 (match); ninth bit $1F11[0]=$01 ($13C3=$01) makes the room $114
+```
+
+and then, four seconds in, the level's own door:
+
+```
+flow: mode=$0F was=$14 trans=$00/01 ...
+exit entry: the level's own -- $141A=$00, exit[$01]=$00 ($1B93=$00 $1B95=$00), $13BF=$38 kept
+load (not the map's): mode=$0F ... sub[$0]=$00 slot=$076 ... $13BF=$38
+```
+
+`sub[$0]=$00 slot=$076`: the ninth bit is back to the map's zero, so the slot
+falls back to the map's own `$D076` and the room derives as `$014` — the yellow
+switch palace, which is already beaten and ends itself at once. Every one of the
+twenty loads after that first one carries `sub[$0]=$00`, and the run never
+reaches mode `$14` again. That is the *"bugged switch palace"*.
+
+The byte was correct on the way in and released on the level's first field, on
+the argument that everything the aim touches belongs to the map. The loader
+disagrees: a level that loads a room **for itself** — a door, a pipe, a boss
+door, a death — runs the same derivation again, out of the same three bytes, and
+it runs it while the run is still inside the level.
+
+So the three bytes now stay lent until the run is back on the map:
+
+| byte | why it stays |
+| --- | --- |
+| `$7E:D000[slot]` | the room's low eight bits, read for the slot `$1F11` selects |
+| `$1F11[index]` | the ninth bit **and** which half of the position table is read |
+| `$13C3` | the byte `$1F11` is a cache of (`$04:9AA2`), refilled on every overworld setup |
+
+They are re-asserted on every field of the stay, because the overworld's setup
+merges `$13C3` into `$1F11` and a byte put back after this module's last write is
+a room whose ninth bit is gone. They are released the moment the mode is the map
+(`$0B` or `$0E`), which is before the map reads `$1F11` itself. `$0109` and the
+overworld position are still released on the level's first field: `$0109` is a
+music lever in the loader (`$00:971B`) and has no business standing in a level
+that is already running.
+
+The line that says it is fixed is the one that used to say `sub[$0]=$00`: every
+load inside the level should now read `sub[$0]=$01 slot=$476`, and the `level:`
+line after a re-entry should still report `makes the room $114`.
+
 ### A load that never becomes a level
 
 The castle report this revision answers is not the room being wrong: the load
