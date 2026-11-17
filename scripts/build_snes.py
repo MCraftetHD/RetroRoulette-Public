@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-44"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-46"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3542,6 +3542,9 @@ static void rr_smw_step(void) {
         const uint8_t mode = g_snes->ram[0x0100];
         if (mode == 0x0B || mode == 0x0E) {
             s_rr_smw_seen_overworld = 1;
+            if (mode == 0x0E) {
+                g_snes->ram[0x0109] = 0;
+            }
         }
         if (s_rr_smw_warped && mode == 0x0E) {
             s_rr_smw_warped = 0;
