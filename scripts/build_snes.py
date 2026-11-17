@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-14"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-15"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1397,6 +1397,7 @@ static int s_rr_beat_on = -1;
 static void rr_beat_frame(void) {
   if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
   if (!s_rr_beat_on) return;
+  rr_smw_step();
   if (++s_rr_beat_frames < 60u) return;
   fprintf(stderr,
           "[heartbeat] frames=%u pc=$%06X wai=%d nmi=%u irq=%u master=%llu\n",
@@ -3515,6 +3516,41 @@ void rr_port_event_counts(unsigned long long *reads, unsigned long long *writes)
  * exist before the first one, so it starts clear. */
 static unsigned long long s_rr_age_port_events;
 static unsigned s_rr_idle_age = 0;
+static int s_rr_smw_target_level = -2;
+static int s_rr_smw_auto_advance = -1;
+static int s_rr_smw_completed = 0;
+
+static void rr_smw_step(void) {
+    if (s_rr_smw_target_level == -2) {
+        const char* env = getenv("RR_SMW_TARGET_LEVEL");
+        if (env && *env) {
+            char* end = NULL;
+            long v = strtol(env, &end, 16);
+            s_rr_smw_target_level = (end != env && v >= 0 && v <= 0x5F) ? (int)v : -1;
+        } else {
+            s_rr_smw_target_level = -1;
+        }
+        const char* aa = getenv("RR_SMW_AUTO_ADVANCE");
+        s_rr_smw_auto_advance = (aa && *aa && strcmp(aa, "0") != 0) ? 1 : 0;
+    }
+    if (!g_snes || !g_snes->ram) return;
+    if (s_rr_smw_target_level >= 0) {
+        if (g_snes->ram[0x0100] == 0x0E && g_snes->ram[0x13BF] != (uint8_t)s_rr_smw_target_level) {
+            g_snes->ram[0x13BF] = (uint8_t)s_rr_smw_target_level;
+            g_snes->ram[0x0100] = 0x0F;
+        }
+    }
+    if (s_rr_smw_auto_advance && !s_rr_smw_completed) {
+        if (g_snes->ram[0x0100] == 0x14 &&
+            (s_rr_smw_target_level < 0 || g_snes->ram[0x13BF] == (uint8_t)s_rr_smw_target_level)) {
+            if (g_snes->ram[0x1493] != 0 || g_snes->ram[0x0DD5] == 0x01 || g_snes->ram[0x0DD5] == 0x02) {
+                s_rr_smw_completed = 1;
+                printf("[rr_smw] level_complete\n");
+                fflush(stdout);
+            }
+        }
+    }
+}
 
 /* Retro Roulette: the NMITIMEN NMI bit as a record found it.
 """,
