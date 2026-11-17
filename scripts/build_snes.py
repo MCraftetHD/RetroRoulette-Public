@@ -190,6 +190,12 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
         emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
+# Runtime compatibility patch applied on top of the pinned framework. The
+# launcher bakes this string into each SNES build flavour (CMake reads it from
+# here), so bumping it retires every existing SNES build and turns its library
+# button back into BUILD NATIVE instead of launching a binary built before the
+# fix. The helper also reports the revision it actually applied so the launcher
+# can refuse to record a build made by a mismatched script.
 _FRAMEWORK_PATCH_REVISION = "rr-wai-exit-2"
 
 
@@ -817,7 +823,12 @@ def main() -> int:
     generated_manifest = generated_dir / ".retro-roulette-rom-sha256"
     generated_manifest.write_text(rom_digest + "\n", encoding="ascii")
     if args.generate_only:
-        payload = {"project": str(project), "generated": str(generated_dir), "rom_sha256": rom_digest}
+        payload = {
+            "project": str(project),
+            "generated": str(generated_dir),
+            "rom_sha256": rom_digest,
+            "framework_patch": _FRAMEWORK_PATCH_REVISION,
+        }
     else:
         # Keep MSBuild's intermediate/TLog paths short. The source tree sits
         # under a game/flavor-specific AppData directory, so nesting `build`
@@ -840,6 +851,7 @@ def main() -> int:
             "generated": str(generated_dir),
             "executable": str(executable.resolve()),
             "rom_sha256": rom_digest,
+            "framework_patch": _FRAMEWORK_PATCH_REVISION,
         }
 
     result_path.parent.mkdir(parents=True, exist_ok=True)

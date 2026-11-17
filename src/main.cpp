@@ -278,13 +278,28 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
 }
+QString snesPatchRevision() {
+#ifdef RR_SNES_PATCH_REVISION
+    return QStringLiteral(RR_SNES_PATCH_REVISION);
+#else
+    return QStringLiteral("unknown");
+#endif
+}
 QString buildFlavorFor(const rr::Game& game) {
     if (game.console == "SNES") {
+        // Keyed to the framework pin *and* the runtime compatibility patch that
+        // scripts/build_snes.py applies on top of it. Bumping the patch
+        // revision therefore retires every existing SNES build: the library
+        // drops the stale executable and shows BUILD NATIVE again rather than
+        // launching a binary built before the fix. Both halves also key the
+        // app-data build directory, so the patched framework is regenerated in
+        // a fresh tree instead of being reused.
 #ifdef RR_SNESRECOMP_REF
-        return QStringLiteral("snesrecomp-" RR_SNESRECOMP_REF "-generic-frame-v1");
+        const QString frameworkRef = QStringLiteral(RR_SNESRECOMP_REF);
 #else
-        return QStringLiteral("snesrecomp-80a41241-generic-frame-v1");
+        const QString frameworkRef = QStringLiteral("80a41241e39bfffd384506fbe7ca65b386e03050");
 #endif
+        return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2").arg(frameworkRef, snesPatchRevision());
     }
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
@@ -302,6 +317,26 @@ QString buildFlavorFor(const rr::Game& game) {
 QString buildFlavorDirectoryKey(const QString& buildFlavor) {
     // Keep deeply nested MSBuild intermediates below Windows' legacy MAX_PATH limit.
     return QString::fromLatin1(QCryptographicHash::hash(buildFlavor.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+}
+/* A build directory whose key is not the current flavour can never be launched
+ * again: that flavour names a framework pin and runtime patch this launcher no
+ * longer produces. Reclaim those trees when the replacement build starts so a
+ * few patch cycles do not leave gigabytes of dead native builds behind.
+ * Best effort — a directory still in use by a running game is skipped. */
+void pruneStaleNativeBuilds(const QString& gameId, const QString& keepKey) {
+    const QDir root(appDataRoot() + "/native-builds/" + gameId);
+    if (!root.exists()) return;
+    static const QRegularExpression buildKey(QStringLiteral("^[0-9a-f]{16}$"));
+    const auto entries = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const auto& entry : entries) {
+        const QString name = entry.fileName();
+        if (name == keepKey || !buildKey.match(name).hasMatch()) continue;
+        const QString path = QDir::toNativeSeparators(entry.absoluteFilePath());
+        if (QDir(entry.absoluteFilePath()).removeRecursively())
+            writeDiagnosticMessage(QString("Removed stale native build %1").arg(path), "native-build");
+        else
+            writeDiagnosticMessage(QString("Could not remove stale native build %1").arg(path), "native-build", true);
+    }
 }
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
@@ -4552,8 +4587,10 @@ private:
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDirKey = buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildDirKey;
         writeDiagnosticMessage(QString("SNES native build directory: %1").arg(buildDir), "native-build");
+        pruneStaleNativeBuilds(qs(game->id), buildDirKey);
         if (!QDir().mkpath(buildDir)) {
             const QString message = "The private native-build directory could not be created.";
             if (closeWhenDone && buildAllRunning_) {
@@ -4650,6 +4687,20 @@ private:
                 auto* builtGame = findGame(gameId);
                 if (executable.isEmpty() || !QFileInfo::exists(executable) || !builtGame) {
                     const QString message = "Build finished but the SNES game executable could not be found.";
+                    outputView->appendPlainText("\n" + message);
+                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
+                    finishDialog();
+                    return;
+                }
+                /* Never record a build the helper made with a different runtime
+                 * patch than this launcher keys its build flavour to: it would
+                 * show up as current and run code that predates this release. */
+                const QString appliedPatch = result.value("framework_patch").toString();
+                if (appliedPatch != snesPatchRevision()) {
+                    const QString message = QString(
+                        "The SNES build helper applied runtime patch %1, but this launcher expects %2. "
+                        "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
+                        .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch, snesPatchRevision());
                     outputView->appendPlainText("\n" + message);
                     if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
                     finishDialog();
@@ -4760,9 +4811,11 @@ private:
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
-        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDirKey = buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildDirKey;
         writeDiagnosticMessage(QString("NES native build directory: %1").arg(buildDir), "native-build");
         QDir().mkpath(QFileInfo(buildDir).absolutePath());
+        pruneStaleNativeBuilds(qs(game->id), buildDirKey);
         QString staleCacheError;
         if (!resetBuildDirectoryIfCMakeSourceMoved(buildDir, project, staleCacheError)) {
             reportBuildError("Could not reset native build cache", staleCacheError);
