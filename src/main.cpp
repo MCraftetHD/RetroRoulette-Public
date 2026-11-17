@@ -2743,24 +2743,19 @@ private:
                     0x12A, 0x129, 0x128, 0x127, 0x126, 0x125, 0x124
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
-                const double progress = (stages_.size() > 1)
-                    ? std::clamp(double(stage_) / double(stages_.size() - 1), 0.0, 1.0)
-                    : 0.0;
-                const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
-                const int minIdx = std::max(0, baseIdx - 18);
-                const int maxIdx = std::min(kCount - 1, baseIdx + 18);
                 static QSet<int> s_usedSmwLevels;
                 if (stage_ == 0) {
                     s_usedSmwLevels.clear();
                 }
                 QVector<int> candidates;
-                for (int i = minIdx; i <= maxIdx; ++i) {
+                for (int i = 0; i < kCount; ++i) {
                     if (!s_usedSmwLevels.contains(kSmwLevels[i])) {
                         candidates.push_back(kSmwLevels[i]);
                     }
                 }
                 if (candidates.isEmpty()) {
-                    for (int i = minIdx; i <= maxIdx; ++i) {
+                    s_usedSmwLevels.clear();
+                    for (int i = 0; i < kCount; ++i) {
                         candidates.push_back(kSmwLevels[i]);
                     }
                 }
