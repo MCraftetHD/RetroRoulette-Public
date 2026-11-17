@@ -407,9 +407,10 @@ and a record cannot both be suspended and have taken a `WAI`.
 
 ### Hosted Super Mario World
 
-The hosted SMW flow plays the level the launcher names by pointing the game's
-own exit table at it while the player is on the map, and then letting the player
-enter a level in the game's own way. What that flow may touch in game RAM is not
+The hosted SMW flow plays the level the launcher names by putting that room's
+level number into the overworld's own position table — and the room's ninth bit
+into `$1F11` — while the player is on the map, and then letting the player enter
+a level in the game's own way. The exit table is not touched: a pipe writes it. What that flow may touch in game RAM is not
 guesswork any more: every address below was read out of the exact catalogued ROM
 (`6b47bb75…`, LoROM, bank 0 at file offset `addr - 0x8000`).
 
@@ -425,19 +426,21 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 | `$19B8` | Exit table, 32 bytes, one per map screen: the destination room's **low 8 bits** | `$05:D7B3`: `LDX $95` (`$97` if `$5B` bit 0), `$05:D7BD`: `LDA $19B8,X`, `$D7C3 STA $0E` — unconditionally, before the secondary-exit branch |
 | `$19D8` | Written beside `$19B8` with "this exit is a secondary one"; **not** part of the room number | `$0D:A52B`: `LDA $0A / AND #$1F / TAX / LDA $5A / STA $19B8,X / LDA $0B / AND #$01 / STA $19D8,X / LDA $0B / LSR / STA $1B93` — the map's own exit setup. There is no `LDA $19D8` anywhere in the ROM, so the loader never sees it |
 | `$1B93` | The **secondary exit's number**, not a flag: `0` for a normal exit | same routine: `LDA $0B / LSR / STA $1B93`; `$05:D7D4`: `LDA $1B93 / BEQ $D83B` picks the plain path |
-| `$1F11` | Current submap per world (0 main, 1 Yoshi … 6 Star) | `$05:D7CB`: `LDA $1F11,Y` with `Y = $0DD6>>2`, `BEQ` / `LDA #$01` / `$05:D7D2 STA $0F` — a non-zero submap *is* bit 8 of the room |
+| `$1F11` | The room's **ninth bit**, one byte **per player** — and the same byte picks which half of the position table is read | `$05:D88B`: `LDA $0DD6 / LSR / LSR / TAY / LDA $1F11,Y / AND #$000F / BEQ` else `ADC #$0400`; `$05:D8AE`: `LDA $1F11,Y` (8-bit) `BEQ` / `LDA #$01` / `STA $0F`. The index is the character, not the world: `$04:8E55`: `LDA $0DB3 / AND #$00FF / ASL A / ASL A / STA $0DD6` |
 | `$0109` | The room, when the load was not entered from the map: a translevel the loader makes a room of (`< $25` as it is, else `-$24`) | `$05:D842`: `LDA $0109 / BNE $D8A2`; `$D8A2`: `CMP #$25 / SEC / SBC #$24` |
-| `$7E:D000` | Overworld position to translevel, one byte per position slot, `+$0400` for a submap | `$05:D89B`: `LDA $7E:D000,X` with X built from `$1F1F,X`/`$1F21,X` at `$D850`, `+$0400` at `$D895` |
+| `$7E:D000` | Overworld position to translevel, one byte per position slot, `+$0400` for a submap | `$05:D89B`: `LDA $7E:D000,X` with X built from `$1F1F,X`/`$1F21,X` at `$D850` (`$D87E`), `+$0400` at `$D895` |
+| `$1F17` / `$1F19` / `$1F1F` / `$1F21` | The **position words**, four bytes apart, one set per player (`$1F17,X` with `X = $0DD6`) — not submap bytes | `$04:8540`: `LDX $0DD6 / LDA $849D,Y / AND #$01FF / STA $1F17,X / LSR / LSR / LSR / LSR / STA $1F1F,X`, and the same for `$1F19`/`$1F21` from `$84D3,Y` |
 | `$0F31` init | The level's time limit, from the header byte's bottom two bits | `$05:857D`: `LDA $141A / BNE` skips `LDA $05:84D7,X / STA $0F31 / STZ $0F32 / STZ $0F33`; the table is `00 02 03 04` |
 | `$141A` | "Entered through an exit", not "came from the map": also gates the time limit and the entrance setup | `$05:857D`, `$05:D7AB`, `$00:96DB` — three `LDA $141A` tests, one meaning |
 | `$0E` / `$0F` | Room number, low byte and ninth bit, assembled by the loader | `$05:D7E0`: `LDY $0E` then `LDA $F800,Y` — read straight after the two writes above |
-| `$13BF` | The level's translevel, for the beaten/secret flags | `$2D89F`: `STA $13BF`, derived from the room number; nothing outside the loader writes it |
+| `$13BF` | The translevel that was **read**, stored for the beaten/secret flags — *before* the room is derived, so it does not say which room's data was loaded | `$05:D899`: `LDA $7E:D000,X / STA $13BF / CMP #$25 / SEC / SBC #$24 / STA $0E` — `$38` for a room `$114`, and `$0E` is what indexes the level data |
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
-that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
-table, `rr-interrupt-slice-61` (launcher 0.14.54) is the one that makes the
-loader actually read it; launcher 0.14.49 changes only the level pool and the
-line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
+that table, `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
+table, `rr-interrupt-slice-61` (launcher 0.14.54) is the one that stops pointing
+it, and `rr-interrupt-slice-62` (launcher 0.14.55) is the one that stops
+substituting frames and reads the room's ninth bit out of `$1F11` per player;
+launcher 0.14.49 changes only the level pool and the line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
 behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
 which emits the block at the head of this section into `beam_frame_driver.c` and
 owns both of its call sites; before that the flow was spread across the heartbeat patch
@@ -445,12 +448,11 @@ and the interrupt-slice patch, with the entry point inside the heartbeat's own
 verbose gate. The module is built the way this port's other decisions are: named
 addresses with the instruction that establishes each one, one `RrSmw` state
 struct instead of eight file-scope flags, and one function per concern
-(`rr_smw_apply_lives`, `rr_smw_hold_picture`, `rr_smw_point_exits`,
-`rr_smw_aim_load`, `rr_smw_ow_slot`, `rr_smw_apply_music`, `rr_smw_apply_clock`,
-`rr_smw_hold_flash`, `rr_smw_hold_opening`, `rr_smw_note_exit`,
-`rr_smw_track_map`, `rr_smw_note_clear`) driven by
-`rr_smw_step`. The presenter
-asks it one question, `rr_smw_present_hold()`, and nothing else.
+(`rr_smw_apply_lives`, `rr_smw_aim_load`, `rr_smw_ow_slot`,
+`rr_smw_apply_music`, `rr_smw_apply_clock`, `rr_smw_note_exit`,
+`rr_smw_note_level`, `rr_smw_track_map`, `rr_smw_note_clear`) driven by
+`rr_smw_step`. The presenter asks it nothing: since 0.14.55 the module has no
+say in what reaches the screen.
 
 The three defects it fixes:
 
@@ -543,10 +545,12 @@ left entirely alone. The module tracks which screen the transfer started from an
 aims only the ones the map hands over; `[rr_smw] load (not the map's)` marks the
 others in the log.
 
-Bit 8 of the room is not a table: the game takes it from the submap byte
-(`$1F11`, indexed by `$0DD6>>2`), and the load clears `$1F11[0]` on its way in
-(`$00:96D2`). That byte is written for the length of the load and restored on the
-level's first field. `$0E` and `$13BF` are *outputs* of the load, which is why
+Bit 8 of the room is not a table: the game takes it from `$1F11[$0DD6>>2]`, the
+room's ninth bit — one byte per player, and not a submap-per-world table. The
+level init clears it on its way in (`$00:96D8 STY $1F11` with `Y = 0`, three
+bytes before its own `JSL $05:D796`), which is the open question in
+`### Where the room comes from`. That byte is written for the length of the load
+and restored on the level's first field. `$0E` and `$13BF` are *outputs* of the load, which is why
 writing them cannot select a level — an earlier revision did exactly that, and the
 report is worth keeping in full: *"its trowing me into the Test level now shich
 should not happen. maybe dont try a teleport but if trying to go to a level it
@@ -561,12 +565,13 @@ screen, the exit byte, `$0E`/`$0F`/`$13BF`, and the music byte with what the sou
 driver was last handed. Then, once per entry:
 
 ```
-[rr_smw] level: asked $009, $13BF=$09 -> $009 (match)
+[rr_smw] level: asked $009, $13BF=$09 -> $009 (match); ninth bit $1F11[0]=$01 makes the room $109  <- not this stage's
 ```
 
 `$0E` is scratch by the time a field ends (the background loader writes it), so
-the room is read back from `$13BF` instead — the translevel the loader stored,
-which nothing else writes. `game[$141A=...]` is the line worth reading first:
+the room is read back from `$13BF` — the translevel the loader stored, which
+nothing else writes — **and** from `$1F11`, because `$13BF` alone cannot tell a
+room's ninth bit (see `### Where the room comes from`). `game[$141A=...]` is the line worth reading first:
 zero is the map-entry route (the clock is initialised, the position table is read),
 non-zero is an exit entry — a pipe.
 
@@ -641,34 +646,67 @@ rewrote all 32 bytes at the end of the very field the pipe had written its own i
 pipe take me to another level?"*: the clock is not re-initialised either
 (`$05:857D` is skipped for an exit entry), so the HUD's timer carries straight on.
 
-### The opening screens
+### The picture is the guest's
 
-The title card, the file select, and the transition between them — that transition
-blanks the display on alternate fields, and it is the flicker a player reports
-before the run has even started. The fade-in hold below never covered it because
-it is not a level, so the picture now simply stands still on the title card until
-the next screen is lit: the transition is never seen at all, and the file select
-is then simply there. `[rr_smw] opening:` says so once.
+Three revisions substituted a frame of their own for the guest's, and all three
+are gone in `rr-interrupt-slice-62` (launcher 0.14.55):
 
-Picture only, unlike the fade-in hold: a press during the opening still reaches the
-game, because nothing is loading. The counter restarts on every lit field, so the
-300-field cap bounds one dark run rather than the whole opening.
+| What was substituted | Why it was there | Why it went |
+| --- | --- | --- |
+| the last complete frame across the title card's transition | that transition blanks the display on alternate fields | a held frame, released when the next screen is lit, is itself a jump from one picture to another — the same flicker, one field later |
+| the last complete frame over a short dark run (two fields or fewer) | a present that lands inside the NMI draws the blanked field (`$00:81A4: LDA #$80 / STA $2100`) | the cover ran out after two fields, so a longer transition snapped from frozen picture to black and back |
+| the last complete frame across a level's fade-in, with a zero controller word | VRAM and CGRAM are rebuilt a field at a time | the freeze outlasted the flicker, and a masked controller during a level's opening is a missed jump |
 
-### A flash is not a fade
+What reaches the screen is now exactly the field the guest drew, and the
+controller is the player's on every field. If a transition still flickers it is
+the guest's own blanking, and the answer is to run the guest *faster* through
+those fields, not to paint over them.
 
-A screen change in this game blanks the display every other field: the NMI
-forces blank on its way in and restores the brightness on its way out (`$00:81A4`
-`LDA #$80 / STA $2100`), and the presenter draws whatever the PPU holds at the
-moment it presents. A present that lands inside the handler draws the blanked
-field, so the screen alternates black / picture — the flicker reported at screen
-changes, and the reason it stops when the animation is allowed to play out.
+### Where the room comes from
 
-The picture that reaches the screen is this port's choice, so a dark field is
-covered with the last complete frame **while the dark run is at most two fields**.
-Two fields is a flash; a real fade is longer than that after two fields and is
-shown as the game draws it, so this never stands a fade still. It is separate
-from the fade-in hold below, which masks the controller too — covering a flash
-must not eat a button press.
+The loader has two ways in, and both end in the same two bytes: `$0E`/`$0F`, the
+room number whose low byte indexes the level-data pointers.
+
+```
+$141A != 0   the exit table:  $05:D7BD LDA $19B8,X / STA $17BB / STA $0E
+$141A == 0   $0109 non-zero:  $05:D842 LDA $0109 / BNE $D8A2
+             otherwise:       $05:D89B LDA $7E:D000,X     (the level under Mario)
+
+both:        $05:D899 STA $13BF ; CMP #$25 / SEC / SBC #$24 / STA $0E
+             $05:D8AE LDA $1F11,Y / BEQ / LDA #$01 / STA $0F
+```
+
+Two things follow, and both bit this port:
+
+- **`$13BF` is not the room.** It is the level number that was *read*, stored
+  before the room is derived: `$38` for a room `$114`. A line that reads the
+  room back out of `$13BF` therefore says "match" for a room the game never
+  loaded.
+- **The ninth bit is `$1F11[$0DD6>>2]`, and it also picks the half of
+  `$7E:D000`.** `$0DD6` is the player's own offset (`$04:8E55`), so `$1F11` is
+  one byte per player. Miss it and `$38` becomes room `$014`: the yellow switch
+  palace, message screen and all — and it ends by itself, because that switch is
+  already pressed.
+
+That is the "a haunted level turned into the switch palace" report, and the
+module now prints both halves on the level's first field, before `$1F11` is
+released:
+
+```
+[rr_smw] level: asked $114, $13BF=$38 -> $114 (match); ninth bit $1F11[0]=$01 makes the room $114
+[rr_smw] level: asked $114, $13BF=$38 -> $114 (match); ninth bit $1F11[0]=$00 makes the room $014  <- not this stage's
+```
+
+The second line is a load whose ninth bit did not survive, and it is what a
+report needs to name. It is not yet known which write does it: the byte is set
+per position by the overworld (`$04:9A93` merges `$13C3` into `$1F11`), and the
+mode-`$13` handler itself writes `$00:96D8 STY $1F11` with `Y = 0` in the same
+straight line as its `JSL $05:D796` — inside the one field a per-field hook
+cannot reach. 0.14.55 therefore stops *depending* on the byte being ours for
+anything but the report, and stops saving and restoring seven bytes from
+`$1F11`: `$1F13` onwards is the position data `$1F17`/`$1F19`/`$1F1F`/`$1F21`
+holds, four bytes apart (`$04:8540`), so writing it back was writing the
+player's own overworld position.
 
 ### The level pool
 
@@ -697,50 +735,6 @@ screen the port used to land on. Three things changed:
 
 That is 61 rooms for a 53-stage run, so the no-repeat rule (`s_usedSmwLevels`)
 never has to reset in a normal run.
-
-### Freezing the picture across a level load
-
-A level's first fields render their way in — VRAM and CGRAM rebuilt a field at
-a time, the intro's palette ramping up with them — and those fields are what a
-player sees as the background flickering at the start of a level. Keeping the
-simulation exact and the *picture* still is the fix, so the flow holds the
-presented frame instead of the guest: `beam_frame_driver.c` exports
-`rr_smw_present_hold()`, and `host_main.c`'s `DrawPpuFrameWithPerf` uploads the
-last complete frame while it reports a load in progress. It arms once the transfer has reached the load and the
-screen is still dark (`$13` or `$14`, INIDISP not at full brightness) and by
-nothing else, and it is the only hold that masks the controller — an earlier revision armed on any mode from `$13` onward, and a
-hold taken after the level (mode `$17`, the exit walk) had no fade-in left to
-release it and stood the picture still for the whole 120-field cap. The fade **out** and the load are the game's own picture and are
-shown as it draws them: holding from the first field of the fade froze a bright
-map for the length of a whole fade — 168 fields, nearly three seconds — which is
-the freeze a player reports. What is held is the fade **in**, which is the
-flicker. It releases on the first field back in the level (`$14`) with INIDISP
-lit, and a guest that never comes back releases at 120 fields
-(`RR_SMW_HOLD_FIELDS`). The log says which happened:
-
-```
-[rr_smw] hold: the level's fade-in, the picture stands still until it is lit (mode=$13)
-[rr_smw] hold: released after 34 fields (mode=$14 inidisp=$0F)
-```
-
-Both lines are capped at eight per run. The guest keeps running the whole time:
-only the pixels uploaded are held, so a save state, a rewind or a screenshot
-taken during a load still describes the real machine.
-
-While the hold is up the guest is also given a **zero controller word**. A press
-during a load skips the intro out from under the loader, and that is the flicker
-a player causes by pressing A at the wrong moment: the picture they then see is
-the intro being torn down, not the hold failing. The overlays keep their own
-word (`human`), so nothing but the guest is masked, and the mask ends with the
-hold.
-
-Everything the hosted flow reads from the environment, in one place:
-
-| Variable | Meaning |
-| --- | --- |
-| `RR_SMW_TARGET_LEVEL` | Hex level (room) number to play, `0`–`$1FF`. Unset means "not a hosted SMW run" and the whole module is inert. |
-| `RR_SMW_LIVES` | Lives the first level starts with, 1–99 (default 3); `0` leaves the game's own counter alone. Written once to `$0DBE`, then the game owns it. |
-| `RR_SMW_AUTO_ADVANCE` | `1` reports `[rr_smw] level_complete` for auto-advance. |
 
 ### SPC timeline
 
