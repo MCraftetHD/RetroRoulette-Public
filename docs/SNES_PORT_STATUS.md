@@ -177,6 +177,15 @@ the hosted game and switches on the runtime trace added by
   clock distance between a `c` line and the `r` line that answers it is the
   echo latency the guest pays per byte. A stuck upload is a short sequence — a token the
   SPC echoed twice, a byte it never saw — and this prints it in order.
+- `[spc_pc]` — **automatic, not opt-in**: printed with an `[apu_spin]`
+  checkpoint when the SPC wrote *nothing* to the polled port since that spin
+  began, up to six times per run (`rr-interrupt-slice-10`). Sixteen lines, one
+  per distinct SPC program counter the core executed, oldest first, each with the
+  opcode and three operand bytes at that address plus `a=`, `x=`, `y=`, `sp=`.
+  This is the SPC's own loop, and SPC700 opcodes read straight out of the bytes:
+  `E5 F4` is `MOV A,$F4` (read the CPU's latch), `C4 xx` is `MOV $xx,A`, `D0 FB`
+  is `BNE -5`, `78 xx yy` is `CMP $xxyy`. A driver that has left its receive loop
+  shows a loop with no `$F4-$F7` access in it, which is the whole question.
 - `[interrupt_slice]` — a handler paused at its field slice (`reason=slice`) or
   at the interrupt step cap (`reason=step-cap`), with the PC it continues from,
   the guest stack pointer, the CPU clock and the slice it was given. Each pause
@@ -328,6 +337,16 @@ coprocessor stop was armed, so a title that legitimately waits on something else
 is untouched. The cost when the guess is wrong is one extra NMI in a field the
 guest had asked not to be interrupted in, against a frozen picture that lasts
 until the game is closed.
+
+`rr-interrupt-slice-10` (launcher 0.13.37) is diagnostics only, for the half of
+DKC's stall no interrupt-side change can reach: the SPC itself. With slice-9 in
+place the field loop keeps running, but the guest still waits on a byte the SPC
+never sends, and "the SPC never read the latch" and "the SPC read it and would
+not answer" need opposite fixes. `[apu_spin]` already reports `spc_rd=`/`spc_wr=`
+for the window; the new `[spc_pc]` dump prints the SPC's own loop — sixteen
+program counters with the bytes at each — whenever the SPC wrote nothing at all
+while the guest polled. That names the code the driver is stuck in instead of
+leaving it to inference from the CPU side.
 
 `rr-interrupt-slice-7` (launcher 0.13.30) is a cleanup of the six revisions that
 built this: no behaviour change, and the state machine is smaller. Ending a

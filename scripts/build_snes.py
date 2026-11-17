@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-9"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-10"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3350,6 +3350,99 @@ static unsigned s_rr_field_interrupts;   /* interrupts delivered this field  */
   s_rr_beat_park = 0;
 }
 ''',
+    )
+
+
+    # ── rr-interrupt-slice-10: name the SPC loop a handshake dies in ─────────
+    #
+    # Every SPC-handshake diagnosis so far has been an argument from the CPU
+    # side: the guest polled, the latch carried the wrong value, the SPC wrote
+    # nothing. What is missing is where the SPC actually is. Its PC at one
+    # instant is not enough -- a driver that has left its receive loop is stuck
+    # in some other loop, and a loop is only readable as a sequence. So keep the
+    # last 16 distinct SPC program counters the core executed, with the bytes at
+    # each, and print them when a spin checkpoint is taken and the SPC has
+    # written NOTHING to the polled port since the spin began. Those bytes are
+    # the loop, and SPC700 opcodes can be read straight out of them.
+    #
+    # Capped at six dumps per run: a stuck instruction reports three times, and
+    # a title that stalls in several places does not need to reproduce the ring
+    # for each of them.
+    replace_once(
+        "runner/src/snes/apu.c",
+        """uint64_t g_rr_spc_ops;
+
+void apu_cycle(Apu* apu) {
+""",
+        """uint64_t g_rr_spc_ops;
+
+/* Retro Roulette: the last distinct SPC program counters executed, with the
+ * bytes at each, so a driver that has left its port loop can be read out of its
+ * own code. Ring of 16; consecutive repeats are dropped. */
+static uint16_t s_rr_spc_pc_ring[16];
+static unsigned s_rr_spc_pc_n;
+static uint16_t s_rr_spc_pc_last;
+
+static void rr_spc_pc_note(uint16_t pc) {
+  if (pc == s_rr_spc_pc_last) return;
+  s_rr_spc_pc_last = pc;
+  s_rr_spc_pc_ring[s_rr_spc_pc_n++ & 15u] = pc;
+}
+
+void rr_spc_pc_dump(const Apu *apu, const char *tag) {
+  unsigned i;
+  unsigned n = s_rr_spc_pc_n < 16u ? s_rr_spc_pc_n : 16u;
+  for (i = 0; i < n; i++) {
+    unsigned pc = s_rr_spc_pc_ring[(s_rr_spc_pc_n - n + i) & 15u];
+    const uint8_t *ram = apu->ram;
+    fprintf(stderr, "[spc_pc] %s %u pc=$%04X op=$%02X %02X %02X %02X a=%02X x=%02X y=%02X sp=$%02X\\n",
+            tag, i, pc, ram[pc], ram[(pc + 1) & 0xffff], ram[(pc + 2) & 0xffff],
+            ram[(pc + 3) & 0xffff], apu->spc->a, apu->spc->x, apu->spc->y,
+            apu->spc->sp);
+  }
+  fflush(stderr);
+}
+
+void apu_cycle(Apu* apu) {
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/apu.c",
+        """    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+    g_rr_spc_ops++;
+""",
+        """    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+    g_rr_spc_ops++;
+    rr_spc_pc_note(apu->spc->pc);
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """    static unsigned spin_reads, spin_reports, spin_threshold;
+""",
+        """    static unsigned spin_reads, spin_reports, spin_threshold;
+    static unsigned spin_pc_dumps;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """        fflush(stderr);
+        /* The ring is 64 lines per report: opt-in, not verbose default. */
+""",
+        """        fflush(stderr);
+        /* Where the SPC has been: printed only when it wrote nothing to this
+         * port while the guest waited, which is the case timing theory cannot
+         * explain. Six dumps per run. */
+        if (wr_now == spin_wr0 && spin_pc_dumps < 6u) {
+            void rr_spc_pc_dump(const Apu *apu, const char *tag);
+            spin_pc_dumps++;
+            rr_spc_pc_dump(apu, "apu_spin");
+        }
+        /* The ring is 64 lines per report: opt-in, not verbose default. */
+""",
     )
 
 
