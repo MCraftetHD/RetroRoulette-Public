@@ -190,9 +190,67 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
         emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
+_FRAMEWORK_PATCH_REVISION = "rr-wai-unwind-1"
+
+
+def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
+    """Let a WAI in nested interpreted code unwind to the frame scheduler.
+
+    Some generated AOT call paths enter LLE without their own scheduler yield
+    contract. A WAI there otherwise behaves like an ordinary opcode and a
+    WAI/BRA idle loop spins until the interpreter's million-step safety cap.
+    The owning frame scheduler can resume at the WAI continuation and service
+    hardware time/interrupts normally.
+    """
+    bridge = framework / "runner" / "src" / "snes" / "interp_bridge.c"
+    source = bridge.read_text(encoding="utf-8")
+    old = """        if (in.waiting) {
+            in.waiting = false;
+            if (auto_quiescent || yield_pc) {
+                lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_WAI, in.sp);
+                s_lle_wai_yield = 1;
+                sync_interp_to_cpu(&in, cpu);
+                bridge_apu_flush(cpu);
+                return 1;
+            }
+        }
+"""
+    new = """        if (in.waiting) {
+            in.waiting = false;
+            if (auto_quiescent || yield_pc) {
+                lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_WAI, in.sp);
+                s_lle_wai_yield = 1;
+                sync_interp_to_cpu(&in, cpu);
+                bridge_apu_flush(cpu);
+                return 1;
+            }
+            /* A nested fallback (yield_pc == 0) inside the frame scheduler
+             * cannot spin in a WAI loop: the host is below this call stack and
+             * must advance hardware time before the guest can wake. Hand the
+             * post-WAI continuation outward; the scheduler's own interpreter
+             * frame will observe WAI and publish its resume point. Do not
+             * unwind architectural interrupt handlers, which have their own
+             * RTI boundary and cannot be suspended this way. */
+            if (!stop_on_rti && s_lle_sched_depth > 0 &&
+                s_interp_bridge_depth > 1) {
+                return bridge_cooperative_yield(
+                    cpu, &in, ((uint32_t)in.k << 16) | in.pc, 0,
+                    INTERP_RESUME_SITE_WAI);
+            }
+        }
+"""
+    count = source.count(old)
+    if count != 1:
+        raise RuntimeError(
+            f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one WAI bridge block in {bridge}, found {count}"
+        )
+    bridge.write_text(source.replace(old, new), encoding="utf-8")
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
+    effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
-    if marker.is_file() and marker.read_text(encoding="ascii").strip() == revision and \
+    if marker.is_file() and marker.read_text(encoding="ascii").strip() == effective_revision and \
             (cache / "runner" / "runner.cmake").is_file():
         return cache
     if cache.exists():
@@ -206,8 +264,10 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     )
     temporary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, temporary, ignore=ignore)
-    (temporary / ".retro-roulette-framework-ref").write_text(revision + "\n", encoding="ascii")
+    patch_framework_wai_unwind(temporary)
+    (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
+    emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
     return cache
 
 
