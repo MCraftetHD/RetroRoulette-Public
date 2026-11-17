@@ -112,7 +112,11 @@ the hosted game and switches on the runtime trace added by
   field is spent continuing it and no vblank is ever delivered. `hage=` counts
   records ended by the field cap (`rr-interrupt-slice-8`, see `### Interrupt
   runs`); if it climbs alongside `hresume`, the handler is spinning and the cap
-  is doing its job. `hgone=` counts handlers whose RTI ran
+  is doing its job. `hmask=` counts records that were ended *and* had the
+  NMITIMEN NMI bit put back for them, and `hpark=` counts `WAI` parks the driver
+  woke by force after four fields with no interrupt delivered at all
+  (`rr-interrupt-slice-9`); both are recoveries, not progress, and a run with
+  neither is the normal case. `hgone=` counts handlers whose RTI ran
   inside compiled code (the frame was already gone when the slice ended, so the
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
@@ -151,7 +155,16 @@ the hosted game and switches on the runtime trace added by
   read count alone. `spcop=` counts SPC opcodes executed since power-on; the
   delta between two checkpoints is the work the driver did in that window, so a
   large delta is a slow driver and a delta of a few opcodes is an SPC held at the
-  CPU's clock.
+  CPU's clock. `spc_rd=`/`spc_wr=` are the same idea for the ports themselves:
+  how many times the SPC *read* `$F4-$F7` and *wrote* them between the start of
+  this spin and this checkpoint. They answer the one question the poll cannot —
+  did the SPC look at all? `spc_rd=0` over millions of host clocks is a driver
+  that never reaches its receive loop (still initialising, or waiting on a timer
+  or a DSP register), so the guest's byte is not being ignored, it is not being
+  seen. `spc_rd=` above zero with `spc_wr=0` is the opposite: the SPC reads the
+  token and chooses not to answer, which is a protocol skew rather than a
+  scheduling one. `spc_wr=` above zero with the guest still stuck means the SPC
+  *is* writing and the guest is comparing against the wrong token.
 - `[apu_ring]` — opt-in with `RR_APU_RING=1` (64 lines per report is more log
   than a working upload deserves). The 64 port events that led to an
   `[apu_spin]` report: CPU
@@ -287,6 +300,34 @@ dropped, this field delivers its own interrupt, and the handler restarts from th
 vector — where its own progress lives. The default is eight fields (~130 ms);
 `RR_SUSPEND_FIELD_CAP` overrides it and `0` disables it, which is the first thing
 to try if a title is seen losing work that a long handler was doing.
+
+`rr-interrupt-slice-9` (launcher 0.13.36) is what the first run of slice-8
+showed: the cap fires and the run still dies. Ending a handler is only half of a
+field; the other half is that the field must keep something able to wake it.
+DKC's upload handler clears NMITIMEN's NMI bit to own the transfer, and when the
+cap ended it eight fields in, nothing put the bit back. The mainline it fell back
+into is DKC's own field loop at `$00C223`:
+
+```
+[slice_age] age=8 cap=8 dropped=$8AB51C sp=$01FF entry=$01FF … nmi_en=0
+[heartbeat] frames=60 pc=$00C224 wai=1 nmi=0 irq=0 nmi_en=0 handler=0 …
+```
+
+and that repeated for two thousand fields at one `[frame-pixels]` hash with no
+`[raster]` entry at all — the guest parked on `WAI` with the mask clear, waiting
+for an NMI that cannot arrive, with no code left that could set the bit. Two
+things close it. A record now remembers the mask it was adopted with, and every
+path that *abandons* a record (the field cap, the stall guard, the
+no-known-outcome path, the stale-record path) restores that mask; a handler that
+returns normally keeps whatever it set, because that is the guest's decision.
+And a `WAI` park with the mask clear and *no* interrupt delivered for four fields
+is treated as the permanent halt it is on hardware: `[slice_park]` names it,
+`hpark=` counts it, and the field's own vblank is put back so the guest's
+handler runs again. Four quiet fields also prove no raster match, cart IRQ or
+coprocessor stop was armed, so a title that legitimately waits on something else
+is untouched. The cost when the guess is wrong is one extra NMI in a field the
+guest had asked not to be interrupted in, against a frozen picture that lasts
+until the game is closed.
 
 `rr-interrupt-slice-7` (launcher 0.13.30) is a cleanup of the six revisions that
 built this: no behaviour change, and the state machine is smaller. Ending a

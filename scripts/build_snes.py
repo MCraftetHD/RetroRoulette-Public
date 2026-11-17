@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-8"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-9"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -929,6 +929,7 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
     static uint16_t spin_adr;
     static unsigned spin_reads, spin_reports, spin_threshold;
     static uint64_t spin_master_start;
+    static unsigned long long spin_rd0, spin_wr0;
     static uint8_t spin_val[4];
     static unsigned spin_hits[4], spin_val_count, spin_other;
     const uint32_t pc = (uint32_t)(g_interp816_cur_pc & 0xFFFFFFu);
@@ -944,6 +945,8 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
         spin_val_count = 0;
         spin_other = 0;
         spin_master_start = cpu->master_cycles;
+        { void rr_port_event_counts(unsigned long long *, unsigned long long *);
+          rr_port_event_counts(&spin_rd0, &spin_wr0); }
     }
     spin_reads++;
     {
@@ -963,6 +966,9 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
     if (spin_reads >= spin_threshold && spin_reports < 3u) {
         const Apu *apu = g_snes->apu;
         unsigned i;
+        unsigned long long rd_now = 0, wr_now = 0;
+        { void rr_port_event_counts(unsigned long long *, unsigned long long *);
+          rr_port_event_counts(&rd_now, &wr_now); }
         spin_reports++;
         spin_threshold = spin_reads * 8u;
         /* The guest's own comparison target: `LDA $2140 / EOR $00 / BNE`
@@ -977,7 +983,8 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
                 "[apu_spin] pc=$%06X adr=$%04X reads=%u last=$%02X "
                 "dp=$%04X expected=$%02X flag=$%02X xor=$%02X "
                 "in=%02X%02X%02X%02X out=%02X%02X%02X%02X "
-                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u\n",
+                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u "
+                "spc_rd=%llu spc_wr=%llu\n",
                 (unsigned)pc, (unsigned)adr, spin_reads, (unsigned)value,
                 dp, expected, flag, (unsigned)(value ^ expected),
                 (unsigned)apu->inPorts[0], (unsigned)apu->inPorts[1],
@@ -988,7 +995,8 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
                 (unsigned long long)apu->portClock,
                 (unsigned long long)cpu->master_cycles,
                 (unsigned long long)(cpu->master_cycles - spin_master_start),
-                (unsigned)apu_portQueueDepth(apu));
+                (unsigned)apu_portQueueDepth(apu),
+                rd_now - spin_rd0, wr_now - spin_wr0);
         for (i = 0; i < spin_val_count; i++)
             fprintf(stderr, "[apu_spin] reads saw $%02X x%u\n",
                     (unsigned)spin_val[i], spin_hits[i]);
@@ -1259,8 +1267,15 @@ static int rr_port_ring_enabled(void) {
   return s_rr_port_ring_on;
 }
 
+/* Retro Roulette: total port traffic, counted whether or not the ring is on.
+ * The spin trace snapshots it to answer the one question the poll cannot: did
+ * the SPC look at this port at all while the guest was waiting on it? */
+static unsigned long long s_rr_port_reads, s_rr_port_writes;
+
 static void rr_port_event(Apu *apu, char kind, unsigned port, uint8_t val) {
   RrPortEvent *e;
+  if (kind == 'r') s_rr_port_reads++;
+  else if (kind == 'w') s_rr_port_writes++;
   if (!rr_port_ring_enabled()) return;
   e = &s_rr_port_ring[s_rr_port_ring_n++ & (RR_PORT_RING - 1)];
   e->kind = (uint8_t)kind;
@@ -1291,6 +1306,12 @@ void rr_port_ring_dump(const char *tag) {
             (unsigned long long)e->clock, (unsigned long long)e->exec);
   }
   fflush(stderr);
+}
+
+void rr_port_event_counts(unsigned long long *reads,
+                          unsigned long long *writes) {
+  if (reads) *reads = s_rr_port_reads;
+  if (writes) *writes = s_rr_port_writes;
 }
 
 """
@@ -2138,10 +2159,11 @@ void apu_cycle(Apu* apu) {
 
     replace_once(
         "runner/src/snes/interp_bridge.c",
-        r'''                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u\n",
+        r'''                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u "
+                "spc_rd=%llu spc_wr=%llu\n",
 ''',
         r'''                "spc_pc=$%04X spc_clk=%llu spcop=%llu master=%llu "
-                "span=%llu q=%u\n",
+                "span=%llu q=%u spc_rd=%llu spc_wr=%llu\n",
 ''',
     )
 
@@ -3077,6 +3099,259 @@ static unsigned s_rr_beat_age;          /* long suspensions ended by the cap  */
 }
 ''',
     )
+
+    # ── rr-interrupt-slice-9: a field must keep something able to wake it ───
+    #
+    # Slice 8 bounded how long a handler may hold a field, and it fires: DKC's
+    # upload spin is ended after eight fields. But ending it is only half the
+    # job. The handler it ends had cleared NMITIMEN's NMI bit to own the
+    # upload, and nothing put the bit back, so the mainline it fell back into --
+    # DKC's own `WAI` field loop at $00C223 -- had no interrupt left to wake it
+    # and no code left that could set the bit. The log says it plainly:
+    #
+    #   [slice_age] age=8 cap=8 dropped=$8AB51C sp=$01FF entry=$01FF ... nmi_en=0
+    #   [heartbeat] frames=60 pc=$00C224 wai=1 nmi=0 irq=0 nmi_en=0 handler=0 ...
+    #
+    # repeated for two thousand fields at one frame hash, with no raster entry
+    # at all. Two things close that hole:
+    #
+    #   * A record remembers the mask it was adopted with, and every path that
+    #     ABANDONS one restores it. A handler resumed to completion keeps
+    #     whatever it set; a handler the driver ends out from under the guest
+    #     does not get to leave the machine dark.
+    #   * A WAI park with the NMI bit clear and no interrupt delivered for four
+    #     fields is a permanent halt -- on hardware too, since no code is left
+    #     running that could set the bit. Four quiet fields also prove no raster
+    #     match, cart IRQ or coprocessor stop is armed, so the field's own
+    #     vblank is put back and the guest's handler runs again. It re-masks at
+    #     its next upload, and the cap above bounds that one.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''/* Retro Roulette: end the current suspension record. Every path that ends a
+''',
+        '''/* Retro Roulette: the NMITIMEN NMI bit as a record found it.
+ *
+ * A handler that clears the mask for an upload and then dies inside the
+ * critical section leaves the field with no interrupt to deliver and no code
+ * left that could set the bit again. DKC did exactly that, so ending a record
+ * puts the mask back the way the record found it. A handler that returns
+ * normally keeps whatever it set: that is the guest's decision, not ours. */
+static int s_interrupt_mask_at_entry;
+
+static void rr_restore_interrupt_mask(void) {
+  if (s_interrupt_mask_at_entry && !g_snes->nmiEnabled) {
+    g_snes->nmiEnabled = true;
+    s_rr_beat_mask++;
+  }
+}
+
+/* Retro Roulette: end the current suspension record. Every path that ends a
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_interrupt_stalled_fields = 0;
+  s_interrupt_last_pc = 0;
+  s_interrupt_age = 0;
+}
+''',
+        '''  s_interrupt_stalled_fields = 0;
+  s_interrupt_last_pc = 0;
+  s_interrupt_age = 0;
+  s_interrupt_mask_at_entry = 0;
+}
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static unsigned s_rr_beat_caps;          /* interrupt step-cap bails        */
+''',
+        '''static unsigned s_rr_beat_caps;          /* interrupt step-cap bails        */
+static unsigned s_rr_beat_mask;          /* abandoned records' mask restored */
+static unsigned s_rr_beat_park;          /* dead WAI parks woken by force    */
+static unsigned s_rr_dead_park;          /* fields parked with nothing armed */
+static unsigned s_rr_field_interrupts;   /* interrupts delivered this field  */
+''',
+    )
+
+    # The mask the record was adopted with, read before the handler runs.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''    s_interrupt_entry_s = g_cpu.S;
+    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
+''',
+        '''    s_interrupt_entry_s = g_cpu.S;
+    s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
+    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
+''',
+    )
+
+    # Every abandon path restores it. The cap, the stall guard and the
+    # no-known-outcome path are the three that end a record while its frame is
+    # still on the guest stack; the stale path adopts a continuation whose
+    # handler is gone, which is the same situation from the mask's point of view.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''      const uint32_t dropped_pc = s_interrupt_resume_pc;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_suspension_drop();
+''',
+        '''      const uint32_t dropped_pc = s_interrupt_resume_pc;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_restore_interrupt_mask();
+      rr_suspension_drop();
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''      s_rr_beat_abandoned++;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_suspension_drop();
+''',
+        '''      s_rr_beat_abandoned++;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_restore_interrupt_mask();
+      rr_suspension_drop();
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''    s_rr_beat_abandoned++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    rr_suspension_drop();
+''',
+        '''    s_rr_beat_abandoned++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    rr_restore_interrupt_mask();
+    rr_suspension_drop();
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''      /* What is being continued is mainline code: adopt it. */
+      s_resume_pc = s_interrupt_resume_pc;
+      rr_suspension_drop();
+''',
+        '''      /* What is being continued is mainline code: adopt it. */
+      s_resume_pc = s_interrupt_resume_pc;
+      rr_restore_interrupt_mask();
+      rr_suspension_drop();
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''void snes_beam_frame_driver_run_frame(void) {
+  const bool booting = s_resume_pc == 0;
+  int slices = 0;
+  uint64_t frame_end;
+''',
+        '''void snes_beam_frame_driver_run_frame(void) {
+  const bool booting = s_resume_pc == 0;
+  int slices = 0;
+  uint64_t frame_end;
+  s_rr_field_interrupts = 0;
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static void run_interrupt(uint32_t vector, uint64_t deadline) {
+  static unsigned s_trace_count;
+''',
+        '''static void run_interrupt(uint32_t vector, uint64_t deadline) {
+  static unsigned s_trace_count;
+  s_rr_field_interrupts++;
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  rr_beat_frame();
+}
+''',
+        '''  /* Retro Roulette: a WAI park with no interrupt left to wake it.
+   *
+   * Clearing NMITIMEN's NMI bit and then executing WAI is a permanent halt on
+   * hardware: nothing is left running that could set the bit again. The driver
+   * only ever gets there after ending a handler out from under the guest, and
+   * honouring the mask costs the whole run -- DKC sat at `pc=$00C224 wai=1
+   * nmi_en=0` for two thousand fields with one frozen picture. Four fields with
+   * not one interrupt delivered also rules out a raster match, a cart IRQ or a
+   * coprocessor stop, so the field gets its own vblank back and the guest's
+   * handler runs again. That is not free either, but it is bounded and it draws.
+   */
+  if (!booting && s_wai_halted && !g_snes->nmiEnabled &&
+      !s_rr_field_interrupts) {
+    if (++s_rr_dead_park >= 4u) {
+      s_rr_dead_park = 0;
+      g_snes->nmiEnabled = true;
+      s_rr_beat_park++;
+      if (rr_interrupt_diag()) {
+        static unsigned s_park_diag;
+        if (s_park_diag < 32u) {
+          fprintf(stderr,
+                  "[slice_park] n=%u pc=$%06X sp=$%04X frames=%u "
+                  "cycles=%llu\\n",
+                  s_park_diag, (unsigned)s_resume_pc, (unsigned)g_cpu.S,
+                  s_rr_beat_frames, (unsigned long long)g_cpu.master_cycles);
+          s_park_diag++;
+        }
+      }
+    }
+  } else {
+    s_rr_dead_park = 0;
+  }
+  rr_beat_frame();
+}
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          "hage=%u\\n",
+''',
+        '''          "hage=%u hmask=%u hpark=%u\\n",
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          s_rr_beat_idle, s_rr_beat_age);
+''',
+        '''          s_rr_beat_idle, s_rr_beat_age, s_rr_beat_mask, s_rr_beat_park);
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_rr_beat_idle = 0;
+  s_rr_beat_age = 0;
+}
+''',
+        '''  s_rr_beat_idle = 0;
+  s_rr_beat_age = 0;
+  s_rr_beat_mask = 0;
+  s_rr_beat_park = 0;
+}
+''',
+    )
+
 
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
