@@ -2732,7 +2732,7 @@ private:
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 const double progress = (stages_.size() > 1)
-                    ? std::clamp(double(stage_.stageIndex) / double(stages_.size() - 1), 0.0, 1.0)
+                    ? std::clamp(double(stage_) / double(stages_.size() - 1), 0.0, 1.0)
                     : 0.0;
                 const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
                 const int luckOffset = QRandomGenerator::global()->bounded(-3, 4) +
@@ -3881,6 +3881,10 @@ private:
                                    "Action-adventure", "RPG", "Adventure", "Puzzle", "Puzzle-adventure",
                                    "Action", "Arcade", "Maze", "Strategy"}) {
             const QString genreName = QString::fromLatin1(genre);
+            genreFilter_->addItem(genreName, genreName);
+        }
+        addFilter(0, 1, "CONSOLE", consoleFilter_);
+        
             genreFilter_->addItem(genreName, genreName);
         }
         addFilter(0, 1, "CONSOLE", consoleFilter_);
