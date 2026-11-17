@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-7"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-8"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2902,6 +2902,179 @@ static int rr_interrupt_diag(void) {
     }
   }
   s_rr_trace_frame++;
+''',
+    )
+
+    # ── rr-interrupt-slice-8: bound how long a handler may hold a field ─────
+    #
+    # Slice 6 ended a handler that reached a WAI. This one ends the other half:
+    # a handler that never yields at all. The field-start check has always
+    # carried an age test -- "a record resumed four times over: a handler that
+    # has not finished by then is not going to" -- but the slice-pause branch
+    # zeroed the age on every re-suspend, so a continued record never aged past
+    # one and the test could not fire. DKC's sound upload is exactly the case
+    # it was written for: an SPC handshake spin (`LDA $2140 / EOR $00 / BNE`)
+    # that never WAIs, continued field after field with nmi=0, hresume=60 and
+    # hidle=0 while INIDISP sat at $8F -- minutes of force-blanked picture and
+    # flicker that only closing the game cleared.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''    s_interrupt_slice_pause = true;
+    s_interrupt_age = 0;
+''',
+        '''    s_interrupt_slice_pause = true;
+    /* The age belongs to the RECORD, not to this run: a handler continued
+     * field after field keeps counting, and that count is what the
+     * field-start cap reads. Clearing it here is what kept a handler that
+     * never yields invisible to it. */
+    if (!resuming) s_interrupt_age = 0;
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''/* Retro Roulette: end the current suspension record. Every path that ends a
+''',
+        '''/* Retro Roulette: how many fields a suspended handler may be continued
+ * before the driver ends it. Eight is long enough for a handler doing real
+ * work across a field boundary, and short enough that one which never yields
+ * costs ~130 ms instead of the run. RR_SUSPEND_FIELD_CAP overrides it; 0
+ * disables the cap. */
+static int s_rr_suspend_cap = -1;
+
+static unsigned rr_suspend_field_cap(void) {
+  if (s_rr_suspend_cap < 0) {
+    const char *env = getenv("RR_SUSPEND_FIELD_CAP");
+    long value = (env && *env) ? strtol(env, NULL, 10) : 8L;
+    if (value < 0) value = 0;
+    if (value > 100000L) value = 100000L;
+    s_rr_suspend_cap = (int)value;
+  }
+  return (unsigned)s_rr_suspend_cap;
+}
+
+/* Retro Roulette: end the current suspension record. Every path that ends a
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''   * NMI. The same goes for a record that has been resumed four times over: a
+   * handler that has not finished by then is not going to. */
+''',
+        '''   * NMI. The other end is the cap: a record continued for
+   * rr_suspend_field_cap() fields is ended rather than continued again, because
+   * every field it holds is a field whose vblank is not delivered -- DKC's
+   * sound upload spun on the SPC handshake for minutes with nmi=0, hresume=60,
+   * hidle=0 and the screen forced blank. Ending it pops the frame and lets the
+   * field interrupt the mainline, so the handler restarts from the vector. */
+''',
+    )
+
+    # The field-start check, now with both ends: the frame is gone, or the
+    # record has held the field for longer than the cap allows.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  if (s_interrupt_suspended && s_interrupt_entry_s &&
+      (g_cpu.S >= s_interrupt_entry_s || s_interrupt_age >= 4u)) {
+    const unsigned age = s_interrupt_age;
+    const unsigned entry_sp = (unsigned)s_interrupt_entry_s;
+    s_resume_pc = s_interrupt_resume_pc;
+    rr_suspension_drop();
+    s_rr_beat_stale++;
+    if (rr_interrupt_diag()) {
+      static unsigned s_stale_diag;
+      if (s_stale_diag < 32u) {
+        fprintf(stderr,
+                "[slice_stale] age=%u sp=$%04X entry=$%04X adopt=$%06X "
+                "frames=%u cycles=%llu\\n",
+                age, (unsigned)g_cpu.S, entry_sp,
+                (unsigned)s_resume_pc, s_rr_beat_frames,
+                (unsigned long long)g_cpu.master_cycles);
+        s_stale_diag++;
+      }
+    }
+  }
+''',
+        '''  if (s_interrupt_suspended && s_interrupt_entry_s) {
+    const unsigned age = s_interrupt_age;
+    const unsigned entry_sp = (unsigned)s_interrupt_entry_s;
+    const unsigned cap = rr_suspend_field_cap();
+    if (g_cpu.S >= s_interrupt_entry_s) {
+      /* What is being continued is mainline code: adopt it. */
+      s_resume_pc = s_interrupt_resume_pc;
+      rr_suspension_drop();
+      s_rr_beat_stale++;
+      if (rr_interrupt_diag()) {
+        static unsigned s_stale_diag;
+        if (s_stale_diag < 32u) {
+          fprintf(stderr,
+                  "[slice_stale] age=%u sp=$%04X entry=$%04X adopt=$%06X "
+                  "frames=%u cycles=%llu\\n",
+                  age, (unsigned)g_cpu.S, entry_sp,
+                  (unsigned)s_resume_pc, s_rr_beat_frames,
+                  (unsigned long long)g_cpu.master_cycles);
+          s_stale_diag++;
+        }
+      }
+    } else if (cap && age >= cap) {
+      /* The handler has held the field for longer than the cap allows: end it
+       * the way an idle halt ends, so this field delivers its own interrupt
+       * and the handler restarts from the vector. */
+      const uint32_t dropped_pc = s_interrupt_resume_pc;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_suspension_drop();
+      s_rr_beat_age++;
+      if (rr_interrupt_diag()) {
+        static unsigned s_age_diag;
+        if (s_age_diag < 32u) {
+          fprintf(stderr,
+                  "[slice_age] age=%u cap=%u dropped=$%06X sp=$%04X "
+                  "entry=$%04X frames=%u nmi_en=%d cycles=%llu\\n",
+                  age, cap, (unsigned)dropped_pc, (unsigned)g_cpu.S, entry_sp,
+                  s_rr_beat_frames, (int)g_snes->nmiEnabled,
+                  (unsigned long long)g_cpu.master_cycles);
+          s_age_diag++;
+        }
+      }
+    }
+  }
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static unsigned s_rr_beat_idle;         /* WAI waits dropped as idle halts    */
+''',
+        '''static unsigned s_rr_beat_idle;         /* WAI waits dropped as idle halts    */
+static unsigned s_rr_beat_age;          /* long suspensions ended by the cap  */
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hstale=%u hidle=%u\\n",
+''',
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hstale=%u hidle=%u "
+          "hage=%u\\n",
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          s_rr_beat_idle);
+''',
+        '''          s_rr_beat_idle, s_rr_beat_age);
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_rr_beat_idle = 0;
+}
+''',
+        '''  s_rr_beat_idle = 0;
+  s_rr_beat_age = 0;
+}
 ''',
     )
 
