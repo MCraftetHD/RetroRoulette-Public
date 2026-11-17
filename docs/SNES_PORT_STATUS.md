@@ -107,12 +107,17 @@ the hosted game and switches on the runtime trace added by
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
   outcome the driver cannot continue, is dropped after a few fields rather than
-  repeated forever, as is a handler whose WAI wait has now spanned four fields.
-  `hnap=` counts the WAI waits that were ended inside their own field (see
-  `### Interrupt runs`): a handler that synchronises with the scanline this way
-  costs no field, so a title that plays slowly with `hnap` near `hresume` is
-  doing per-line work, and one that plays slowly with `hnap=0` is waiting for
-  something that never arrives inside a field.
+  repeated forever.
+- `[slice_wai]` — one line per handler suspension created by a `WAI`, with the
+  continuation PC, the guest stack against the pre-interrupt level, the
+  pre-interrupt stack, how much guest time the resumed runs consumed (`ran`),
+  and whether this was a fresh handler (`resuming=0`) or a handler being
+  continued. `ran` near zero at the same PC field after field is a wait that
+  never ends; the first line also dumps the last 12 resume-ring writes, which
+  names the site that wrote the continuation (`wai`, `quiescent`, `deadline`,
+  `irq_pending`, …). `stall` lines repeat that shape for a continued handler
+  that consumed under 1024 clocks. Both are gated on `RR_VERBOSE` or
+  `RR_INTERRUPT_DIAG`, and bounded to 64 + 32 lines so they cannot drown a log.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
@@ -209,19 +214,30 @@ a handler that cannot be continued costs a few fields instead of the run. The
 them in the heartbeat.
 
 Continuing a handler across a field is correct but not free: a field spent
-continuing a handler is a field whose vblank NMI is not delivered, and the game
-sees one frame where there should be ten. Donkey Kong Country's in-game code
-waits inside its handler for the scanline: `WAI` there is the CPU halting until
-the next raster IRQ, which on hardware happens *within* the same field, and the
-wait costs nothing at all. A driver that returns to the host on that `WAI`
-instead spends a whole field per wait — the shape 0.13.25 shipped, which played
-DKC at about a tenth of its speed with `nmi=6` per 60 fields and `hresume=54`.
-Handlers now park hardware time a line at a time after a `WAI` and continue as
-soon as an interrupt line is asserted, so a scanline wait stays inside its field
-and finishes there (`hnap=` counts these wake-ups). A wait that survives four
-fields is abandoned, because it is not going to finish and every field it spans
-costs a vblank; slice pauses are never capped this way, since they consume guest
-time.
+continuing a handler is a field whose vblank NMI is not delivered, and a game
+that needs the vblank every field sees one frame where there should be ten.
+Donkey Kong Country plays that way: its in-game heartbeat shows `nmi=6` per 60
+fields with `hresume=54` and `handler=1`, at a host frame rate of 59.0 fps — the
+host is idle, the guest is waiting.
+
+`rr-interrupt-slice-3` (launcher 0.13.26) tried to remove that cost by parking
+hardware time a line at a time inside the handler run and resuming the handler
+whenever a line asserted. It does not work: the handler re-executes its `WAI` on
+every wake, so one field burned 256 parks with nothing else running (`hnap=15360`
+= 256 × 60 fields, `nmi=0`, `irq=0`, `hresume=60`, `hslice=60`), and DKC sat on
+its player-select screen for a minute with audio playing. That revision is
+reverted; `[slice_wai]` (see the heartbeat section) is what replaced it, because
+the wait's shape has to be known before the driver can decide how to end it.
+
+The framework yields a `WAI` only from a scheduler or quiescent run — its own
+comment says "never from a host interrupt handler, where nested delivery isn't
+set up". A `WAI` seen after an interrupt run therefore means either that a
+nested scheduler run inside compiled code yielded it or that the flag was left
+over, and both are visible in `[slice_wai]`: the resume ring names the site, and
+`ran` says whether the continuation makes progress. Ending such a wait properly
+needs the vblank NMI to be *delivered* to a waiting handler (the guest's wait is
+satisfied by the interrupt itself) rather than the handler being resumed beside
+it, which is nested delivery and is not yet in the driver.
 
 ### SPC timeline
 
