@@ -65,14 +65,26 @@ the hosted game and switches on the runtime trace added by
 
 - `[wai_trace]` / `[interrupt_driver]` / `[interp_cap]` — guest WAI yields,
   interrupt deliveries, and interpreter caps (bounded budgets).
-- `[frame-state]` and `[frame-pixels]` — for the first `RR_FRAME_TRACE` frames
-  (default 240) the display registers the renderer was handed
+- `[frame-state]` and `[frame-pixels]` — for `RR_FRAME_TRACE` frames from
+  `RR_FRAME_TRACE_START` (verbose launches default to 2400 frames from 0, about
+  forty seconds, so the window reaches a title screen; the native defaults are
+  240 and 0) the display registers the renderer was handed
   (`inidisp`, `tm`/`ts`, `bgmode`, `cgwsel`, `cgadsub`, the window enables and
   the field parity) and an FNV-1a hash of the pixels it produced from them.
   This separates the two ways a picture can alternate between two states on
   consecutive frames — the guest rewriting display registers per field, or the
   host rendering one of the two fields from a stale register baseline — which
   a screenshot pair cannot distinguish.
+- `[raster]` — the raster journal, per rendered frame: which field the beam
+  driver replayed, how many register writes that field recorded, the display
+  registers it restored as the baseline, and how many V=225 field boundaries
+  have been crossed; plus a line at every boundary carrying the entry count of
+  the field it closed. `repeat=1` means two renders named the same journal with
+  no boundary between them (the same field was presented twice);
+  `closed_entries=0` means a boundary closed a field that recorded nothing, so
+  the next render had only a baseline to draw — and if the guest held forced
+  blank when the boundary fired, that baseline is a blank screen. This is the
+  window into "one frame of the picture, one frame black".
 - `[apu_poll]` — the first 24 times a guest poll of an APU port stops changing
   value for 20,000 consecutive polls, with the guest PC, the SPC program
   counter, both clocks and the port latches. A sound-driver upload polls one
@@ -90,7 +102,32 @@ NMI handler. Super Mario World's title screen demonstrates it: on the legacy
 timeline alternate fields were presented half updated (the landscape and the
 cursor missing, the text block un-scrolled), and on the master-clock timeline
 the screen is stable. Set `SNESRECOMP_APU_MASTER_CLOCK=0` in the launcher's
-environment to compare a title against the legacy model.
+environment to compare a title against the legacy model. Every hosted SNES start
+records which timeline it used (`SNES SPC timeline: master clock (reference
+timeline)` or `… inherited from the environment (SNESRECOMP_APU_MASTER_CLOCK=…)`),
+so a log alone answers whether the default was in effect for that run.
+
+### Controller map and fast forward
+
+The hosted SNES titles are the only games whose configuration file is read by a
+second program with its own `.ini` parser: `config.ini` beside the native
+binary, `[GamepadMap]`. That reader treats a value as a bare comma-separated
+button list and knows nothing about quoting, so the launcher writes the section
+textually; a value written through Qt's INI writer arrives as `"DpadUp` / `Rb"`
+and the host rejects the seat's first and last inputs with `Unknown gamepad
+button`. The launcher log therefore states what it wrote:
+
+```
+SNES gamepad map: Controls=DpadUp,DpadDown,...,Rb Turbo=R2
+```
+
+`Turbo` in that section is the host's hold-to-fast-forward command: while the
+button is held the frame loop runs unpaced (`host_main.c` `paced_realtime`) and
+renders periodically instead of every frame. The launcher binds it to `R2` by
+default; the SNES gamepad remapping dialog carries a **Fast forward (hold)** row
+that can move it to `L2`, another button, or `None`. Only the hosted SNES
+titles need this — NES titles expose a `--input` channel and their own host, so
+the launcher does not write a turbo binding for them.
 
 ## Qualification still required
 

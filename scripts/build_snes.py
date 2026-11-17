@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-poll-1"
+_FRAMEWORK_PATCH_REVISION = "rr-raster-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -733,18 +733,29 @@ FRAME_TRACE_HELPERS = r"""/* Retro Roulette: bounded per-frame display trace (RR
 static unsigned s_rr_trace_frame;
 static int s_rr_trace_on = -1;
 static unsigned s_rr_trace_limit = 240;
+static unsigned s_rr_trace_start;
 
 static int rr_frame_trace_enabled(void) {
   if (s_rr_trace_on < 0) {
     const char *limit = getenv("RR_FRAME_TRACE");
+    const char *start = getenv("RR_FRAME_TRACE_START");
     s_rr_trace_on = getenv("RR_VERBOSE") != NULL;
     if (limit && *limit) s_rr_trace_limit = (unsigned)strtoul(limit, NULL, 10);
+    if (start && *start) s_rr_trace_start = (unsigned)strtoul(start, NULL, 10);
   }
   return s_rr_trace_on;
 }
 
+/* Inside the window? The window spans RR_FRAME_TRACE frames from
+ * RR_FRAME_TRACE_START, so a title that only misbehaves once its title screen
+ * is up can be traced there without printing the boot sequence again. */
+static int rr_frame_trace_wanted(void) {
+  return rr_frame_trace_enabled() && s_rr_trace_frame >= s_rr_trace_start &&
+         s_rr_trace_frame - s_rr_trace_start < s_rr_trace_limit;
+}
+
 static void rr_frame_trace_state(const Ppu *ppu, const char *tag) {
-  if (!ppu || !rr_frame_trace_enabled() || s_rr_trace_frame >= s_rr_trace_limit)
+  if (!ppu || !rr_frame_trace_wanted())
     return;
   fprintf(stderr,
           "[frame-state] n=%u at=%s inidisp=$%02X tm=$%02X ts=$%02X "
@@ -760,9 +771,9 @@ static void rr_frame_trace_state(const Ppu *ppu, const char *tag) {
 static void rr_frame_trace_pixels(const Ppu *ppu) {
   uint64_t hash = 1469598103934665603ULL;
   size_t i, bytes;
-  if (!ppu || !rr_frame_trace_enabled() || s_rr_trace_frame >= s_rr_trace_limit)
+  if (!ppu || !rr_frame_trace_enabled())
     return;
-  if (!ppu->renderBuffer || ppu->renderPitch < 256) {
+  if (!rr_frame_trace_wanted() || !ppu->renderBuffer || ppu->renderPitch < 256) {
     s_rr_trace_frame++;
     return;
   }
@@ -990,6 +1001,145 @@ def patch_framework_apu_poll_trace(framework: pathlib.Path) -> None:
     )
 
 
+RASTER_TRACE_HELPER = r"""/* Retro Roulette: bounded raster-journal trace (RR_VERBOSE).
+ *
+ * A host that presents one good field and then a blank one alternates between
+ * two journals, and the journal is the only place the answer is visible. The
+ * render replays the last COMPLETED field; the recording journal is the one the
+ * CPU is writing into. So:
+ *
+ *   repeat=1            two renders named the same journal with no field
+ *                       boundary between them -- the beam never reached V=225,
+ *                       and the same field was presented twice;
+ *   closed_entries=0    a boundary closed a field that recorded nothing, so the
+ *                       next render has only a baseline to draw from -- and if
+ *                       that baseline was captured while the guest held forced
+ *                       blank, the frame is black.
+ *
+ * The baseline printed is the register file the render restored, i.e. what the
+ * picture was built from. Window: RR_FRAME_TRACE frames from
+ * RR_FRAME_TRACE_START, the same window as [frame-state], so one flag traces
+ * both halves of the question. */
+static unsigned s_rr_raster_frame;
+static unsigned s_rr_raster_boundaries;
+static int s_rr_raster_on = -1;
+static unsigned s_rr_raster_limit = 240;
+static unsigned s_rr_raster_start;
+static int s_rr_raster_last_field = -1;
+
+static int rr_raster_trace_enabled(void) {
+  if (s_rr_raster_on < 0) {
+    const char *limit = getenv("RR_FRAME_TRACE");
+    const char *start = getenv("RR_FRAME_TRACE_START");
+    s_rr_raster_on = getenv("RR_VERBOSE") != NULL;
+    if (limit && *limit) s_rr_raster_limit = (unsigned)strtoul(limit, NULL, 10);
+    if (start && *start) s_rr_raster_start = (unsigned)strtoul(start, NULL, 10);
+  }
+  return s_rr_raster_on;
+}
+
+static int rr_raster_trace_wanted(void) {
+  return rr_raster_trace_enabled() && s_rr_raster_frame >= s_rr_raster_start &&
+         s_rr_raster_frame - s_rr_raster_start < s_rr_raster_limit;
+}
+
+static void rr_raster_trace_render(const Ppu *ppu, int field, int entries,
+                                   unsigned dropped, int completed) {
+  const int repeat = field == s_rr_raster_last_field;
+  if (rr_raster_trace_wanted()) {
+    fprintf(stderr,
+            "[raster] n=%u field=%d entries=%d dropped=%u base_inidisp=$%02X "
+            "base_tm=$%02X bnd=%u repeat=%d completed=%d\n",
+            s_rr_raster_frame, field, entries, dropped, (unsigned)ppu->inidisp,
+            (unsigned)ppu->screenEnabled[0], s_rr_raster_boundaries, repeat,
+            completed);
+    fflush(stderr);
+  }
+  s_rr_raster_last_field = field;
+  s_rr_raster_frame++;
+}
+
+static void rr_raster_trace_boundary(int next_field, int closed_entries,
+                                     unsigned closed_dropped) {
+  s_rr_raster_boundaries++;
+  if (!rr_raster_trace_wanted())
+    return;
+  fprintf(stderr,
+          "[raster] boundary next_field=%d closed_entries=%d closed_dropped=%u bnd=%u\n",
+          next_field, closed_entries, closed_dropped, s_rr_raster_boundaries);
+  fflush(stderr);
+}
+
+"""
+
+
+def patch_framework_raster_trace(framework: pathlib.Path) -> None:
+    """Report which raster journal each render replays, and every boundary.
+
+    The beam driver reconstructs a field from a per-field journal plus the
+    register state captured when that field began. Two ways that goes wrong are
+    invisible from the outside: a field boundary missed (the same field is
+    presented twice), or a boundary that closes an empty journal (the next
+    render has nothing but a baseline, which may be a forced-blank snapshot).
+    Print the journal index, its entry count, the restored baseline and the
+    boundary counter for every render, and the closed journal's entry count at
+    every boundary.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """static struct {
+  uint8_t oamAdr, oamInHigh, oamSecondWrite, oamBuffer;
+} s_raster_port;
+""",
+        """static struct {
+  uint8_t oamAdr, oamInHigh, oamSecondWrite, oamBuffer;
+} s_raster_port;
+""" + RASTER_TRACE_HELPER,
+    )
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  s_raster_rendering = 0;
+  s_raster_cur ^= 1;
+  s_raster_have_completed = 1;
+  raster_snapshot(&s_field[s_raster_cur], ppu);
+""",
+        """  s_raster_rendering = 0;
+  s_raster_cur ^= 1;
+  s_raster_have_completed = 1;
+  rr_raster_trace_boundary(s_raster_cur, s_field[s_raster_cur ^ 1].count,
+                           s_field[s_raster_cur ^ 1].dropped);
+  raster_snapshot(&s_field[s_raster_cur], ppu);
+""",
+    )
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  s_raster_render = f;
+  s_raster_next = 0;
+  s_raster_hdmaen_pending = 0;
+  s_raster_rendering = 1;
+}
+""",
+        """  s_raster_render = f;
+  s_raster_next = 0;
+  s_raster_hdmaen_pending = 0;
+  s_raster_rendering = 1;
+  rr_raster_trace_render(ppu, (int)(f - s_field), f->count, f->dropped,
+                         s_raster_have_completed);
+}
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -1010,6 +1160,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_wai_unwind(temporary)
     patch_framework_frame_state_trace(temporary)
     patch_framework_apu_poll_trace(temporary)
+    patch_framework_raster_trace(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
