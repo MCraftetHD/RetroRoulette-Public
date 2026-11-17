@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-26"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-27"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3545,10 +3545,16 @@ static void rr_smw_step(void) {
         if (!s_rr_smw_title_skipped && mode >= 0x07 && mode <= 0x0A) {
             g_snes->ram[0x0100] = 0x0B;
             s_rr_smw_title_skipped = 1;
-        } else if (!s_rr_smw_warped && (mode == 0x0E || mode == 0x14)) {
-            g_snes->ram[0x19B8] = (uint8_t)(s_rr_smw_target_level & 0xFF);
-            g_snes->ram[0x19D8] = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
+        } else if (!s_rr_smw_warped && mode == 0x14) {
+            const uint8_t lo = (uint8_t)(s_rr_smw_target_level & 0xFF);
+            const uint8_t hi = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
+            for (int i = 0; i < 32; ++i) {
+                g_snes->ram[0x19B8 + i] = lo;
+                g_snes->ram[0x19D8 + i] = hi;
+            }
             g_snes->ram[0x1B93] = 0;
+            g_snes->ram[0x010B] = lo;
+            g_snes->ram[0x010C] = hi;
             g_snes->ram[0x0100] = 0x0F;
             s_rr_smw_warped = 1;
         }
