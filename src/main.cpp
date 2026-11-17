@@ -2747,7 +2747,7 @@ private:
                 }
                 writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 (gauntlet %2/%3)")
                                            .arg(QString::number(targetLevel, 16))
-                                           .arg(stage_.stageIndex + 1)
+                                           .arg(stage_ + 1)
                                            .arg(stages_.size()));
             }
         }
