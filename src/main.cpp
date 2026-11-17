@@ -141,19 +141,64 @@ void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& contex
     const bool errorStream = type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg;
     writeDiagnosticOutput(bytes, "Qt", errorStream);
 }
+/* One file per launch. The launcher is restarted constantly while a port is
+ * being worked on, and one appended file means each run's evidence is buried
+ * under the run before it -- and by whatever a long build printed. */
+QString sessionLogName(const QDateTime& started) {
+    return QStringLiteral("retro-roulette-%1.log")
+        .arg(started.toString(QStringLiteral("yyyyMMdd-HHmmss")));
+}
+
+/* The path this session's log takes. Two launches can share a second -- the
+ * native-build worker is another instance of this binary started immediately
+ * after the launcher -- so a taken name gets a counter rather than sharing a
+ * file between two writers. */
+QString sessionLogPath(const QString& directory, const QDateTime& started) {
+    const QString base = QFileInfo(sessionLogName(started)).completeBaseName();
+    QString path = directory + "/" + base + ".log";
+    for (int suffix = 2; QFileInfo::exists(path) && suffix < 1000; ++suffix)
+        path = QStringLiteral("%1/%2-%3.log").arg(directory, base).arg(suffix);
+    return path;
+}
+
+/* Keep the newest `keep` session logs, oldest first. A single appended file is
+ * what this used to be, so `retro-roulette.log` counts as the oldest session of
+ * all and ages out with the rest instead of sitting there forever. */
+void pruneDiagnosticLogs(const QString& directory, int keep) {
+    QDir dir(directory);
+    QStringList sessions;
+    const QStringList legacy{QStringLiteral("retro-roulette.log.1"), QStringLiteral("retro-roulette.log")};
+    for (const QString& name : legacy)
+        if (QFileInfo::exists(directory + "/" + name)) sessions << name;
+    /* Session names sort chronologically as text, which is why the stamp leads
+     * with the year. */
+    sessions += dir.entryList({QStringLiteral("retro-roulette-*.log")}, QDir::Files, QDir::Name);
+    while (sessions.size() > keep) QFile::remove(directory + "/" + sessions.takeFirst());
+}
+
+int diagnosticLogRetention() {
+    /* RR_LOG_KEEP overrides how many sessions are kept; a value that is not a
+     * number keeps the default rather than deleting more than asked. */
+    bool ok = false;
+    const int requested = qEnvironmentVariable("RR_LOG_KEEP").trimmed().toInt(&ok);
+    if (!ok || requested < 1) return 10;
+    return std::min(requested, 200);
+}
+
 void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
     diagnosticFileLogging = enabled;
     verboseLogging = mirrorToConsole;
     if (!diagnosticFileLogging) return;
     QString logDirectory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     if (logDirectory.isEmpty()) logDirectory = QCoreApplication::applicationDirPath();
+    const QString overrideDirectory = qEnvironmentVariable("RR_LOG_DIR");
+    if (!overrideDirectory.isEmpty()) logDirectory = overrideDirectory;
     QDir().mkpath(logDirectory);
-    const QString path = logDirectory + "/retro-roulette.log";
-    const QString previousPath = path + ".1";
-    if (QFileInfo::exists(path) && QFileInfo(path).size() > 2 * 1024 * 1024) {
-        QFile::remove(previousPath);
-        QFile::rename(path, previousPath);
-    }
+    const QDateTime started = QDateTime::currentDateTime();
+    const int keep = diagnosticLogRetention();
+    /* Prune before creating this session's file, leaving room for it. */
+    pruneDiagnosticLogs(logDirectory, std::max(1, keep - 1));
+    const QString path = sessionLogPath(logDirectory, started);
     diagnosticLogFile.setFileName(path);
     if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
         std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
@@ -161,8 +206,14 @@ void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
         std::fflush(stderr);
     }
     qInstallMessageHandler(diagnosticQtMessageHandler);
-    writeDiagnosticMessage(QStringLiteral("%1; log file: %2")
-        .arg(verboseLogging ? QStringLiteral("Verbose logging enabled") : QStringLiteral("Diagnostic logging enabled"), path));
+    writeDiagnosticMessage(QStringLiteral("%1; log file: %2 (one file per launch, newest %3 kept)")
+        .arg(verboseLogging ? QStringLiteral("Verbose logging enabled") : QStringLiteral("Diagnostic logging enabled"),
+             path)
+        .arg(keep));
+    /* Which build and which Qt produced this file, so a log that is sent in on
+     * its own can be read without asking. */
+    writeDiagnosticMessage(QStringLiteral("Session started %1; launcher %2; Qt %3")
+        .arg(started.toString(Qt::ISODate), QStringLiteral(RR_VERSION), QString::fromLatin1(qVersion())));
 }
 QString appDataRoot() {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -3408,7 +3459,7 @@ private:
         connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
         auto* openLogs = new QPushButton("OPEN LOG FOLDER");
         openLogs->setObjectName("secondary");
-        openLogs->setToolTip("Open Retro Roulette's per-user application data folder, where the Windows log is saved.");
+        openLogs->setToolTip("Open Retro Roulette's per-user application data folder, where one log file per launch is kept (newest ten).");
         libraryLayout->addWidget(openLogs);
         connect(openLogs, &QPushButton::clicked, this, [this] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
@@ -5483,7 +5534,7 @@ int main(int argc, char* argv[]) {
     commandLine.addHelpOption();
     const QCommandLineOption verboseOption(
         QStringList{QStringLiteral("verbose"), QStringLiteral("log-console")},
-        QStringLiteral("Mirror launcher, build, and game output to the terminal and write retro-roulette.log in per-user app data."));
+        QStringLiteral("Mirror launcher, build, and game output to the terminal, and write this launch's log file in per-user app data."));
     const QCommandLineOption nativeBuildWorkerOption(QStringLiteral("native-build-worker"),
         QStringLiteral("Internal: run a native-build workflow after the Windows setup script."));
     const QCommandLineOption nativeBuildAllOption(QStringLiteral("build-native-all"),
