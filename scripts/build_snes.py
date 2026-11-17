@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-1"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-2"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1749,7 +1749,11 @@ static int rr_interrupt_state(void);
                              : g_cpu.master_cycles + 8192u;
   interp_bridge_set_interrupt_slice(slice);
   interp_bridge_set_master_deadline(deadline);
+  const uint64_t run_enter_master = g_cpu.master_cycles;
   const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
+  /* Guest time this run consumed. A resumed handler that returns after a few
+   * clocks has not advanced, however much parked time the field adds. */
+  const uint64_t ran = g_cpu.master_cycles - run_enter_master;
   const uint32_t stop_pc = interp_bridge_interrupt_stop_pc();
   const int stop_reason = interp_bridge_interrupt_stop_reason();
   interp_bridge_set_interrupt_slice(0);
@@ -1874,6 +1878,240 @@ static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
   s_interrupt_slice_pause = false;
 }
 """,
+    )
+
+    # ── rr-interrupt-slice-2: a resumed handler must make progress ─────────
+    #
+    # The first slice build removed the eight-second stall and the permanent
+    # nmi_en=0 dead end, but DKC then sat with `handler=1 hresume=60 hslice=0`
+    # for a thousand fields: the handler was resumed every field and did
+    # nothing -- it neither returned, nor paused at a new point, nor advanced
+    # the clock. Three shapes can leave that state, and none of them may persist:
+    #
+    #   * The handler's RTI ran inside compiled code, so the bridge never saw
+    #     opcode $40 and kept interpreting mainline code until the slice. The
+    #     guest stack is the witness: cpu_push_interrupt_frame_at() moved S
+    #     below its pre-interrupt value, so S back at or above entry_s means
+    #     the frame is gone and the run is finished, whatever the bridge
+    #     reported.
+    #   * The run returned an outcome the driver has no branch for, which
+    #     silently kept the suspension. That is now an explicit abandon.
+    #   * The same PC is resumed and consumes almost no guest time, field after
+    #     field. Bounded to a few fields, then abandoned.
+    #
+    # Abandoning restores the guest stack and re-enables interrupts, so a
+    # handler that cannot be continued costs a few fields instead of the run.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static bool s_interrupt_slice_pause;
+''',
+        '''static bool s_interrupt_slice_pause;
+/* A resumed handler that repeats one PC without consuming guest time is not
+ * making progress; it is abandoned after a few fields. */
+static uint32_t s_interrupt_last_pc;
+static unsigned s_interrupt_stalled_fields;
+static unsigned s_rr_beat_abandoned;     /* suspensions abandoned           */
+static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  const int took_wai = interp_bridge_lle_took_wai();
+  if (took_wai && g_cpu.S == entry_s) {
+''',
+        '''  const int took_wai = interp_bridge_lle_took_wai();
+  /* Retro Roulette: is the handler still on the guest stack? The push moved S
+   * below its pre-interrupt value, so S at or above entry_s means the frame was
+   * popped -- an RTI that ran inside compiled code, which the bridge cannot
+   * report because it never sees the opcode. */
+  const bool frame_gone = g_cpu.S >= entry_s;
+  if (took_wai && (frame_gone || g_cpu.S == entry_s)) {
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  } else if (!completed && stop_pc) {
+    /* Retro Roulette: the handler outlived its field slice, or hit the step
+     * cap. Nothing is unwound -- its frame is still on the guest stack and the
+     * clocks are where it left them -- so the next field continues it from
+     * stop_pc before any mainline code runs. */
+''',
+        '''  } else if (!completed && stop_pc && frame_gone) {
+    /* The handler returned through compiled code and the interpreter carried
+     * on into the mainline until the slice: this stop point is mainline code,
+     * not a handler continuation. Adopt it and stay unsuspended. */
+    s_rr_beat_frame_gone++;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_resume_pc = stop_pc;
+    if (trace)
+      fprintf(stderr,
+              "[interrupt_slice] returned-in-compiled resume=$%06X "
+              "sp=$%04X entry_sp=$%04X cycles=%llu\\n",
+              (unsigned)stop_pc, (unsigned)g_cpu.S, (unsigned)entry_s,
+              (unsigned long long)g_cpu.master_cycles);
+  } else if (!completed && stop_pc) {
+    /* Retro Roulette: the handler outlived its field slice, or hit the step
+     * cap. Nothing is unwound -- its frame is still on the guest stack and the
+     * clocks are where it left them -- so the next field continues it from
+     * stop_pc before any mainline code runs. */
+''',
+    )
+
+    # The stall guard and the catch-all abandonment, appended to the chain.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  } else if (!resuming && completed) {
+    update_resume_pc();
+    s_interrupt_entry_s = 0;
+    s_interrupt_slice_pause = false;
+  }
+''',
+        '''  } else if (!resuming && completed) {
+    update_resume_pc();
+    s_interrupt_entry_s = 0;
+    s_interrupt_slice_pause = false;
+  } else {
+    /* No outcome the driver knows: leaving the suspension in place would
+     * resume the same PC forever. Restore the guest stack and the interrupt
+     * mask so the machine runs, and say so once in a while. */
+    s_rr_beat_abandoned++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+  }
+  /* A handler resumed at the same PC that consumes no guest time is not going
+   * to make progress on the next field either; a field of parked time is not
+   * progress, so the measure is the run's own clock, not the field's. */
+  if (s_interrupt_suspended) {
+    if (resuming && vector == s_interrupt_last_pc && ran < 1024u)
+      s_interrupt_stalled_fields++;
+    else
+      s_interrupt_stalled_fields = 0;
+    if (s_interrupt_stalled_fields >= 8u) {
+      s_rr_beat_abandoned++;
+      if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
+      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      s_interrupt_suspended = false;
+      s_interrupt_resume_pc = 0;
+      s_interrupt_entry_s = 0;
+      s_interrupt_wake_armed = false;
+      s_interrupt_slice_pause = false;
+      s_interrupt_stalled_fields = 0;
+      s_interrupt_last_pc = 0;
+      if (trace)
+        fprintf(stderr,
+                "[interrupt_slice] stalled resume=$%06X ran=%llu clocks "
+                "over 8 fields - abandoned\\n",
+                (unsigned)vector, (unsigned long long)ran);
+    } else {
+      s_interrupt_last_pc = vector;
+    }
+  } else {
+    s_interrupt_last_pc = 0;
+    s_interrupt_stalled_fields = 0;
+  }
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_interrupt_wake_armed = false;
+  s_interrupt_slice_pause = false;
+}
+''',
+        '''  s_interrupt_wake_armed = false;
+  s_interrupt_slice_pause = false;
+  s_interrupt_last_pc = 0;
+  s_interrupt_stalled_fields = 0;
+}
+''',
+    )
+
+    # The heartbeat carries the state that distinguishes the shapes above, on
+    # the line it already prints: where a suspended handler resumes from, where
+    # the guest stack sits against the pre-interrupt level, and how many
+    # suspensions ended in an abandon or turned out to have returned already.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          "nmi_en=%d irq_line=%d handler=%d hresume=%u hslice=%u hcap=%u\\n",
+          s_rr_beat_frames, (unsigned)s_resume_pc, (int)s_wai_halted,
+          s_rr_beat_nmi, s_rr_beat_irq,
+          (unsigned long long)g_cpu.master_cycles,
+          (int)g_snes->nmiEnabled, (int)g_snes->inIrq,
+          rr_interrupt_state(), s_rr_beat_nmi_skipped,
+          s_rr_beat_slice, s_rr_beat_caps);
+''',
+        '''          "nmi_en=%d irq_line=%d handler=%d hresume=%u hslice=%u hcap=%u "
+          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u\\n",
+          s_rr_beat_frames, (unsigned)s_resume_pc, (int)s_wai_halted,
+          s_rr_beat_nmi, s_rr_beat_irq,
+          (unsigned long long)g_cpu.master_cycles,
+          (int)g_snes->nmiEnabled, (int)g_snes->inIrq,
+          rr_interrupt_state(), s_rr_beat_nmi_skipped,
+          s_rr_beat_slice, s_rr_beat_caps,
+          (unsigned)rr_interrupt_resume_pc(), (unsigned)g_cpu.S,
+          s_rr_beat_frame_gone, s_rr_beat_abandoned);
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_rr_beat_nmi_skipped = 0;
+  s_rr_beat_slice = 0;
+  s_rr_beat_caps = 0;
+}
+''',
+        '''  s_rr_beat_nmi_skipped = 0;
+  s_rr_beat_slice = 0;
+  s_rr_beat_caps = 0;
+  s_rr_beat_frame_gone = 0;
+  s_rr_beat_abandoned = 0;
+}
+''',
+    )
+
+    # The suspension state is declared below the heartbeat, so it is reported
+    # through accessors.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "static int rr_interrupt_state(void);\n",
+        "static int rr_interrupt_state(void);\nstatic unsigned rr_interrupt_resume_pc(void);\n",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }\n",
+        '''static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
+static unsigned rr_interrupt_resume_pc(void) {
+  return (unsigned)s_interrupt_resume_pc;
+}
+''',
+    )
+
+    # ── Log volume ────────────────────────────────────────────────────────
+    # The port ring is 64 events per spin report; three reports per stuck
+    # instruction drowns the rest of the log now that the upload completes.
+    # Keep the summary line, make the ring opt-in.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        '''        { void rr_port_ring_dump(const char *tag); rr_port_ring_dump("apu_spin"); }
+''',
+        '''        /* The ring is 64 lines per report: opt-in, not verbose default. */
+        if (getenv("RR_APU_RING"))
+            { void rr_port_ring_dump(const char *tag); rr_port_ring_dump("apu_spin"); }
+''',
     )
 
     # SPC opcode counter: the spin trace reports how much SPC work happened in a
