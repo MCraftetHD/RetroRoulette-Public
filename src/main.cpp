@@ -3898,7 +3898,7 @@ private:
         left->addWidget(sortPanel);
 
         static const char* const columnTitles[GameColumnCount] = {
-            "", "Name", "Publisher", "Release Year", "CONSOLE", "DIFFICULTY",
+            "", "Name", "Publisher", "Year", "CONSOLE", "DIFFICULTY",
             "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", "", ""};
         table_ = new QTableWidget(0, GameColumnCount);
         auto* useHeader = new UseSelectionHeader(table_);
@@ -3933,7 +3933,7 @@ private:
         table_->setColumnWidth(GameColumnRemove, 42);
         header->setMinimumHeight(42);
         table_->setMinimumHeight(240);
-        table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;font-size:12px;} QHeaderView::section{background:#32465e;color:#d3dbe4;border:0;border-bottom:1px solid #405670;padding:11px 7px;font:11px sans-serif;font-weight:700;letter-spacing:.3px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:6px;} QTableWidget::item:selected{background:#33594e;}");
+        table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;font-size:12px;} QHeaderView::section{background:#32465e;color:#d3dbe4;border:0;border-bottom:1px solid #405670;padding:10px 5px;font:11px sans-serif;font-weight:700;letter-spacing:.3px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:4px 5px;} QTableWidget::item:selected{background:#33594e;}");
         left->addWidget(table_, 1);
         columns->addWidget(library, 1);
 
@@ -4230,14 +4230,19 @@ private:
             name->setFont(nameFont);
             name->setFlags(name->flags() & ~Qt::ItemIsEditable);
             table_->setItem(row, GameColumnName, name);
+            QFont sideFont = name->font();
+            sideFont.setPixelSize(11);
+            sideFont.setBold(false);
             auto* publisher = new QTableWidgetItem(qs(game.publisher));
             publisher->setFlags(publisher->flags() & ~Qt::ItemIsEditable);
             publisher->setForeground(QColor("#a3a9b1"));
+            publisher->setFont(sideFont);
             publisher->setToolTip(name->toolTip());
             table_->setItem(row, GameColumnPublisher, publisher);
             auto* releaseYear = new QTableWidgetItem(year);
             releaseYear->setFlags(releaseYear->flags() & ~Qt::ItemIsEditable);
             releaseYear->setForeground(QColor("#a3a9b1"));
+            releaseYear->setFont(sideFont);
             releaseYear->setToolTip(name->toolTip());
             table_->setItem(row, GameColumnYear, releaseYear);
             const QString rating(game.difficulty, QChar(0x2605));
@@ -4259,6 +4264,7 @@ private:
             auto* console = new QTableWidgetItem(qs(game.console));
             console->setData(Qt::UserRole, qs(game.id));
             console->setForeground(QColor("#a3a9b1"));
+            console->setFont(sideFont);
             table_->setItem(row, GameColumnConsole, console);
             table_->setCellWidget(row, GameColumnDifficulty, difficulty);
             table_->setCellWidget(row, GameColumnWeight, weightControl);
