@@ -57,6 +57,30 @@ mismatched image into those title-specific project CFGs.
   Rust/Cargo, and the CMake/native compiler/SDL toolchain. SNESRecomp's native
   analysis engine is Rust-based and is built during generation when needed.
 
+## Diagnostics
+
+`RR_VERBOSE=1` in the environment the launcher is started from is forwarded to
+the hosted game and switches on the runtime trace added by
+`_FRAMEWORK_PATCH_REVISION`. Two families print to the host's stderr:
+
+- `[wai_trace]` / `[interrupt_driver]` / `[interp_cap]` — guest WAI yields,
+  interrupt deliveries, and interpreter caps (bounded budgets).
+- `[frame-state]` and `[frame-pixels]` — for the first `RR_FRAME_TRACE` frames
+  (default 240) the display registers the renderer was handed
+  (`inidisp`, `tm`/`ts`, `bgmode`, `cgwsel`, `cgadsub`, the window enables and
+  the field parity) and an FNV-1a hash of the pixels it produced from them.
+  This separates the two ways a picture can alternate between two states on
+  consecutive frames — the guest rewriting display registers per field, or the
+  host rendering one of the two fields from a stale register baseline — which
+  a screenshot pair cannot distinguish.
+
+The framework's own timing levers stay off by default and are inherited by the
+host as ordinary environment variables; `SNESRECOMP_APU_MASTER_CLOCK=1` puts
+the SPC on the CPU's master clock instead of the legacy per-frame-rebased
+timeline, which is the framework's reference model for slow SPC port
+handshakes (game sound-driver uploads during boot). Neither lever is qualified
+against the catalogued ROMs here.
+
 ## Qualification still required
 
 For each exact ROM revision, verify a clean generation and build, cold boot,

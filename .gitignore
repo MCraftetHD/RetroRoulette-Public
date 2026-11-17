@@ -17,3 +17,5 @@ NES_ROMs/
 *.user
 .idea/
 .vscode/
+__pycache__/
+*.pyc
