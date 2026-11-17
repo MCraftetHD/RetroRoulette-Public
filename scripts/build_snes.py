@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-wai-exit-3"
+_FRAMEWORK_PATCH_REVISION = "rr-frame-state-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -721,6 +721,173 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended,
     )
 
 
+FRAME_TRACE_HELPERS = r"""/* Retro Roulette: bounded per-frame display trace (RR_VERBOSE).
+ *
+ * A picture that alternates between two states every frame is either the guest
+ * rewriting the display registers on alternate fields or the host restoring a
+ * stale register baseline for one of them. The presented pixels cannot tell the
+ * two apart. Print the register baseline the render is about to use and a hash
+ * of the pixels it then produced, so consecutive frames can be compared
+ * register for register. Host-only instrumentation: it never writes guest
+ * state, and it stops after RR_FRAME_TRACE frames (default 240). */
+static unsigned s_rr_trace_frame;
+static int s_rr_trace_on = -1;
+static unsigned s_rr_trace_limit = 240;
+
+static int rr_frame_trace_enabled(void) {
+  if (s_rr_trace_on < 0) {
+    const char *limit = getenv("RR_FRAME_TRACE");
+    s_rr_trace_on = getenv("RR_VERBOSE") != NULL;
+    if (limit && *limit) s_rr_trace_limit = (unsigned)strtoul(limit, NULL, 10);
+  }
+  return s_rr_trace_on;
+}
+
+static void rr_frame_trace_state(const Ppu *ppu, const char *tag) {
+  if (!ppu || !rr_frame_trace_enabled() || s_rr_trace_frame >= s_rr_trace_limit)
+    return;
+  fprintf(stderr,
+          "[frame-state] n=%u at=%s inidisp=$%02X tm=$%02X ts=$%02X "
+          "bgmode=$%02X cgwsel=$%02X cgadsub=$%02X win=$%02X/$%02X even=%u\n",
+          s_rr_trace_frame, tag, (unsigned)ppu->inidisp,
+          (unsigned)ppu->screenEnabled[0], (unsigned)ppu->screenEnabled[1],
+          (unsigned)ppu->bgmode, (unsigned)ppu->cgwsel, (unsigned)ppu->cgadsub,
+          (unsigned)ppu->screenWindowed[0], (unsigned)ppu->screenWindowed[1],
+          (unsigned)ppu->evenFrame);
+  fflush(stderr);
+}
+
+static void rr_frame_trace_pixels(const Ppu *ppu) {
+  uint64_t hash = 1469598103934665603ULL;
+  size_t i, bytes;
+  if (!ppu || !rr_frame_trace_enabled() || s_rr_trace_frame >= s_rr_trace_limit)
+    return;
+  if (!ppu->renderBuffer || ppu->renderPitch < 256) {
+    s_rr_trace_frame++;
+    return;
+  }
+  bytes = (size_t)ppu->renderPitch * 224u;
+  for (i = 0; i < bytes; i++) {
+    hash ^= ppu->renderBuffer[i];
+    hash *= 1099511628211ULL;
+  }
+  fprintf(stderr, "[frame-pixels] n=%u hash=%016llx pitch=%u\n",
+          s_rr_trace_frame++, (unsigned long long)hash,
+          (unsigned)ppu->renderPitch);
+  fflush(stderr);
+}
+
+"""
+
+
+def patch_framework_frame_state_trace(framework: pathlib.Path) -> None:
+    """Trace the display registers and rendered pixels of every frame.
+
+    An image that alternates between two states on consecutive frames has two
+    possible owners: the guest, writing different display registers on
+    alternate fields, or the host, rendering one of the two frames from a stale
+    register baseline. Both look identical in a screenshot pair, so the trace
+    records what the renderer itself was given (``[frame-state]``) and what it
+    produced from it (``[frame-pixels]``). The answer decides whether the fix
+    belongs in the guest's field model or in the raster journal.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    # Beam-aligned driver: the frame most SNES games present here.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """#include <stdbool.h>
+#include <stdint.h>
+""",
+        """#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """void snes_beam_frame_driver_draw_ppu_frame(void) {
+  snes_beam_frame_driver_draw_ppu_frame_observed(NULL, NULL);
+""",
+        FRAME_TRACE_HELPERS + """void snes_beam_frame_driver_draw_ppu_frame(void) {
+  snes_beam_frame_driver_draw_ppu_frame_observed(NULL, NULL);
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  snes_set_hdma_beam_enabled(g_snes, false);
+  ppu_rasterRenderBegin(g_ppu);
+""",
+        """  snes_set_hdma_beam_enabled(g_snes, false);
+  ppu_rasterRenderBegin(g_ppu);
+  rr_frame_trace_state(g_ppu, "raster-baseline");
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    dma_doHdma(g_snes->dma);
+  }
+  ppu_rasterRenderEnd(g_ppu);
+""",
+        """    dma_doHdma(g_snes->dma);
+  }
+  rr_frame_trace_pixels(g_ppu);
+  ppu_rasterRenderEnd(g_ppu);
+""",
+    )
+
+    # Generic frame driver: games that render from their final register state.
+    replace_once(
+        "runner/src/generic_frame_driver.c",
+        """#include <stdio.h>
+#include <string.h>
+""",
+        """#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+""",
+    )
+    replace_once(
+        "runner/src/generic_frame_driver.c",
+        """void snes_generic_frame_driver_draw_ppu_frame(void) {
+    SimpleHdma hdma_chans[8];
+""",
+        FRAME_TRACE_HELPERS + """void snes_generic_frame_driver_draw_ppu_frame(void) {
+    SimpleHdma hdma_chans[8];
+""",
+    )
+    replace_once(
+        "runner/src/generic_frame_driver.c",
+        """    int trigger, line, ch;
+""",
+        """    int trigger, line, ch;
+
+    rr_frame_trace_state(g_ppu, "final-registers");
+""",
+    )
+    replace_once(
+        "runner/src/generic_frame_driver.c",
+        """        ppu_runLine(g_ppu, line);
+    }
+}
+""",
+        """        ppu_runLine(g_ppu, line);
+    }
+    rr_frame_trace_pixels(g_ppu);
+}
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -739,6 +906,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     temporary.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, temporary, ignore=ignore)
     patch_framework_wai_unwind(temporary)
+    patch_framework_frame_state_trace(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
