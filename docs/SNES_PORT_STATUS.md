@@ -654,6 +654,68 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 `id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
 `$0DD5` — because a load that never becomes a level is decided entirely by them.
 
+### `$0109` is the room, and it was being handed back
+
+`rr-interrupt-slice-70` (launcher 0.14.63) is the answer to *"i entered a ghost
+house and i am somewhere completely different"*. The 0.14.62 log has the room the
+loader actually chose in a field nobody had read before:
+
+```
+load (not the map's): mode=$0F ... $0E=$C5 $0F=$00 $13BF=$41 ...
+```
+
+`$0E` is not scratch there — `$05:D8AC: STA $0E` is the loader storing the room it
+just derived. `$C5` is room **`$0C5`**, not the ghost house's `$11D`, and it is
+exactly `$0109 - $24` with `$0109 = $E9`.
+
+Two instructions explain it:
+
+```
+$05:D842  A0 00        LDY #$00
+$05:D844  AD 09 01     LDA $0109
+$05:D847  D0 5B        BNE $D8A2     nonzero: $0109 IS the room, the overworld
+                                     table is never read; zero: read $7E:D000
+
+$00:A096  AD 09 01     LDA $0109     (mode $0C: the transition a level makes
+$00:A099  F0 15        BEQ $A0B0     when it ends)
+$00:A0A0  9C 11 1F     STZ $1F11     nonzero: wipe the ninth bit,
+$00:A0A8  A9 10        LDA #$10
+$00:A0AA  8D 00 01     STA $0100     and re-enter the same level
+```
+
+Everything followed from one restore. The module holds `$0109 = 0` for the
+*transfer* — that is what makes the loader read the overworld slot the module
+lends, and what makes the level start with its own music (`$00:96BE` and
+`$00:971A` both play on zero) — and then handed the game's `$E9` back on the
+level's first field. Inside the level that value is a named room:
+
+* **every door, pipe and death** took the `$0109` route, so the room became
+  `$E9 - $24 = $0C5` — a real level, which is why the report is *"somewhere
+  completely different … there is more level"* and not the switch palace;
+* **every clear** took the re-entry branch of mode `$0C`, which wipes `$1F11`
+  and starts another load, so a finished level re-entered itself instead of
+  returning to the map. The log shows it four times (`mode=$0C` at 00:34:55,
+  00:35:21, 00:36:00 and 00:36:29, twice out of a running level).
+
+`$0109` is now zero for the whole stay and only goes back on the map. The two
+other bytes the loader reads are held with it, and the position slot is lent in
+**both halves** — with and without the `$0400` submap bias — because which half
+is read is decided by `$1F11[$0DD6>>2]` at the instant the loader runs, and the
+guest clears that byte itself (`STZ $1F11` above) inside the same field, after
+this module's last write. A field-boundary write cannot win that race; lending
+both halves means it does not have to.
+
+The room the loader chose is now on both lines, so the next report names itself:
+
+```
+[rr_smw] level: asked $11D, $13BF=$41 -> $11D (match); ninth bit $1F11[0]=$01 ($13C3=$01) makes the room $11D, $17BB=$1D
+[rr_smw] load (not the map's): mode=$0F ... $0E=$1D $0F=$01 $13BF=$41 $17BB=$1D ...
+```
+
+`$17BB` is `$05:D8A9`'s own record of the room, written one instruction after the
+derivation, and `$0E`/`$0F` are the two halves it is made of. If a load ever
+carries `$0E=$C5` again, `$0109` was not zero when it ran.
+
 ### The room the level loads for itself
 
 `rr-interrupt-slice-69` (launcher 0.14.62) is the ghost-house report: *"the ghost
