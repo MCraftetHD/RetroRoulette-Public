@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-3"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-4"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2176,200 +2176,79 @@ static unsigned long long rr_spc_ops(void) {
     )
 
 
-    # ── rr-interrupt-slice-3: a WAI inside a handler costs a field ──────────
+    # ── rr-interrupt-slice-4: diagnose the WAI wait ─────────────────────────
     #
-    # The game boots and plays now, at one field in ten: the heartbeat shows
-    # `nmi=6` per 60 fields with `handler=1 hresume=54`. A handler that executes
-    # WAI is waiting for the next interrupt; on hardware the CPU halts, the beam
-    # keeps running, the IRQ latches and the handler continues inside the same
-    # field, so the wait costs nothing. Returning to the host on that WAI spent
-    # the whole field, and every field spent that way suppresses its vblank --
-    # which is exactly one game frame in ten.
+    # 0.13.26 tried to continue a WAI'd handler inside its own field: park
+    # hardware time a line at a time and resume the handler as soon as a line is
+    # asserted. DKC then stopped at its player-select screen and never left it,
+    # with no interrupt delivered for 62 seconds of host time -- nmi=0 irq=0,
+    # hresume=60 hslice=60, hnap=15360 (= 256 parks x 60 fields, the cap every
+    # single field). The handler re-executed its WAI on every wake, so the field
+    # was spent before anything else could run. That attempt is reverted here: a
+    # wedge is worse than the slow field it was meant to fix.
     #
-    # Park hardware time a line at a time inside the handler run and continue it
-    # as soon as an interrupt can wake it. A suspension that still survives
-    # several fields is capped, because a handler that keeps waiting is not going
-    # to finish and every field it spans costs a vblank.
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''  const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
-  /* Guest time this run consumed. A resumed handler that returns after a few
-   * clocks has not advanced, however much parked time the field adds. */
-  const uint64_t ran = g_cpu.master_cycles - run_enter_master;
-  const uint32_t stop_pc = interp_bridge_interrupt_stop_pc();
-  const int stop_reason = interp_bridge_interrupt_stop_reason();
-  interp_bridge_set_interrupt_slice(0);
-  /* A deadline left armed stays true for every AOT block prologue afterwards
-   * and turns each compiled body into an immediate yield. */
-  interp_bridge_set_master_deadline(0);
-  const int took_wai = interp_bridge_lle_took_wai();
-''',
-        '''  int completed = interp_bridge_run_interrupt(&g_cpu, vector);
-  int took_wai = interp_bridge_lle_took_wai();
-  /* Retro Roulette: a handler that executes WAI waits for the next interrupt.
-   * On hardware the CPU halts there, the beam keeps running, the IRQ latches and
-   * the handler continues inside the same field -- a handler that synchronises
-   * with the scanline this way (DKC's in-game raster handler does) costs no field
-   * at all. Returning to the host instead spent a whole field per WAI, and every
-   * field a handler spans suppresses its vblank. Park hardware time a line at a
-   * time and continue the handler as soon as something can wake it. */
-  unsigned naps = 0;
-  while (took_wai && g_cpu.master_cycles < deadline && naps < 256u) {
-    uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
-    uint64_t next;
-    if (to_irq) to_irq += 1u;
-    if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
-      to_irq = BFD_MASTER_CYCLES_PER_LINE;
-    next = g_cpu.master_cycles + to_irq;
-    if (next > deadline) next = deadline;
-    advance_parked(next);
-    naps++;
-    {
-      const uint32_t wake_pc = interp_bridge_lle_resume_pc();
-      if (!wake_pc) break;
-      /* Nothing asserted (NMI, raster match, coprocessor IRQ) means nothing can
-       * end this wait inside the field; the suspension below resumes the
-       * handler at the next one. */
-      if (!irq_line_asserted()) break;
-      completed = interp_bridge_run_interrupt(&g_cpu, wake_pc);
-      took_wai = interp_bridge_lle_took_wai();
-    }
-  }
-  s_rr_beat_naps += naps;
-  /* Guest time this run consumed. A resumed handler that returns after a few
-   * clocks has not advanced, however much parked time the field adds. */
-  const uint64_t ran = g_cpu.master_cycles - run_enter_master;
-  const uint32_t stop_pc = interp_bridge_interrupt_stop_pc();
-  const int stop_reason = interp_bridge_interrupt_stop_reason();
-  interp_bridge_set_interrupt_slice(0);
-  /* A deadline left armed stays true for every AOT block prologue afterwards
-   * and turns each compiled body into an immediate yield. */
-  interp_bridge_set_master_deadline(0);
-''',
-    )
-
-    # A handler that waits across fields suppresses one vblank per field, so the
-    # number of fields a WAI suspension may span is capped. Slice pauses are not
-    # capped: those consume guest time and are making progress.
+    # What is left is the instrument that answers why a handler waits across
+    # fields at all. The framework only yields a WAI from a scheduler or
+    # quiescent run ("never from a host interrupt handler, where nested delivery
+    # isn't set up"), so a WAI seen after an interrupt run either came from a
+    # nested scheduler run inside compiled code or is a leftover flag. One line
+    # per suspension names the continuation, the stack, and how much guest time
+    # the resumed runs actually consume; the first line also dumps the resume
+    # ring, which is where the site that wrote the continuation is recorded.
     replace_once(
         "runner/src/beam_frame_driver.c",
         '''  } else if (took_wai) {
     s_interrupt_suspended = true;
     s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
 ''',
-        '''  } else if (took_wai && ++s_interrupt_wai_fields > 3u) {
-    /* Retro Roulette: this handler has now waited across four fields. Each one
-     * cost a vblank, and a handler that keeps waiting is not going to finish:
-     * drop it and let the machine run. */
-    s_rr_beat_abandoned++;
-    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
-    g_cpu._flag_I = 0;
-    g_cpu._flag_D = 0;
-    s_interrupt_suspended = false;
-    s_interrupt_resume_pc = 0;
-    s_interrupt_entry_s = 0;
-    s_interrupt_wake_armed = false;
-    s_interrupt_slice_pause = false;
-    s_interrupt_wai_fields = 0;
-    if (trace)
-      fprintf(stderr,
-              "[interrupt_slice] wai-span fields=4 sp=$%04X cycles=%llu "
-              "- abandoned\\n",
-              (unsigned)g_cpu.S, (unsigned long long)g_cpu.master_cycles);
-  } else if (took_wai) {
+        '''  } else if (took_wai) {
     s_interrupt_suspended = true;
     s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
+    /* Retro Roulette: a WAI seen after an interrupt run. resuming=1 with a tiny
+     * ran and the same resume PC is a wait that never ends; resuming=0 is a
+     * handler that WAI'd on its own field. */
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+      static unsigned s_wai_diag;
+      if (s_wai_diag < 64u) {
+        fprintf(stderr,
+                "[slice_wai] n=%u resume=$%06X sp=$%04X entry=$%04X "
+                "ran=%llu resuming=%d handler_pc=$%06X frames=%u cycles=%llu\\n",
+                s_wai_diag, (unsigned)s_interrupt_resume_pc, (unsigned)g_cpu.S,
+                (unsigned)entry_s, (unsigned long long)ran, (int)resuming,
+                (unsigned)stop_pc, s_rr_beat_frames,
+                (unsigned long long)g_cpu.master_cycles);
+        if (s_wai_diag == 0) {
+          void interp_bridge_dump_resume_ring(int n, FILE *out);
+          interp_bridge_dump_resume_ring(12, stderr);
+        }
+        s_wai_diag++;
+      }
+    }
 ''',
     )
 
+    # A resume that consumes guest time and still ends in the same WAI is the
+    # shape to look for next: report it once per field window.
     replace_once(
         "runner/src/beam_frame_driver.c",
-        '''static unsigned s_rr_beat_abandoned;     /* suspensions abandoned           */
+        '''  if (trace)
+    fprintf(stderr,
+            "[interrupt_driver] end completed=%d wai=%d balanced_wai=%d "
 ''',
-        '''static unsigned s_interrupt_wai_fields;  /* fields one WAI wait has spanned */
-static unsigned s_rr_beat_abandoned;     /* suspensions abandoned           */
-static unsigned s_rr_beat_naps;          /* in-handler WAI wake-ups          */
-''',
-    )
-
-    # Every place a suspension ends or a fresh one begins starts the wait count
-    # over.
-    for _old, _new in (
-        ('''    s_interrupt_wake_armed = false;
-    s_interrupt_slice_pause = false;
-  } else if (took_wai && ++s_interrupt_wai_fields > 3u) {
-''',
-         '''    s_interrupt_wake_armed = false;
-    s_interrupt_slice_pause = false;
-    s_interrupt_wai_fields = 0;
-  } else if (took_wai && ++s_interrupt_wai_fields > 3u) {
-'''),
-        ('''  } else if (!resuming && completed) {
-    update_resume_pc();
-    s_interrupt_entry_s = 0;
-    s_interrupt_slice_pause = false;
-''',
-         '''  } else if (!resuming && completed) {
-    update_resume_pc();
-    s_interrupt_entry_s = 0;
-    s_interrupt_slice_pause = false;
-    s_interrupt_wai_fields = 0;
-'''),
-    ):
-        replace_once("runner/src/beam_frame_driver.c", _old, _new)
-
-    # A fresh delivery is a new handler: its wait starts from zero.
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''    s_interrupt_entry_s = g_cpu.S;
-    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
-''',
-        '''    s_interrupt_entry_s = g_cpu.S;
-    s_interrupt_wai_fields = 0;
-    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
-''',
-    )
-
-    # The heartbeat gains the wake-up count: it is what says whether a handler is
-    # being continued inside its field or still costing one.
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u\\n",
-''',
-        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hnap=%u\\n",
-''',
-    )
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned);
-''',
-        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned, s_rr_beat_naps);
-''',
-    )
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''  s_rr_beat_frame_gone = 0;
-  s_rr_beat_abandoned = 0;
-}
-''',
-        '''  s_rr_beat_frame_gone = 0;
-  s_rr_beat_abandoned = 0;
-  s_rr_beat_naps = 0;
-}
-''',
-    )
-    replace_once(
-        "runner/src/beam_frame_driver.c",
-        '''  s_interrupt_slice_pause = false;
-  s_interrupt_last_pc = 0;
-  s_interrupt_stalled_fields = 0;
-}
-''',
-        '''  s_interrupt_slice_pause = false;
-  s_interrupt_last_pc = 0;
-  s_interrupt_stalled_fields = 0;
-  s_interrupt_wai_fields = 0;
-}
+        '''  if (getenv("RR_INTERRUPT_DIAG") && resuming && took_wai && ran < 1024u) {
+    static unsigned s_wai_stall;
+    if (s_wai_stall < 32u) {
+      fprintf(stderr,
+              "[slice_wai] stall resume=$%06X sp=$%04X ran=%llu "
+              "frames=%u cycles=%llu\\n",
+              (unsigned)vector, (unsigned)g_cpu.S, (unsigned long long)ran,
+              s_rr_beat_frames, (unsigned long long)g_cpu.master_cycles);
+      s_wai_stall++;
+    }
+  }
+  if (trace)
+    fprintf(stderr,
+            "[interrupt_driver] end completed=%d wai=%d balanced_wai=%d "
 ''',
     )
 
