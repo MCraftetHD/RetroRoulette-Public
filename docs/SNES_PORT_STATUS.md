@@ -86,23 +86,41 @@ the hosted game and switches on the runtime trace added by
   blank when the boundary fired, that baseline is a blank screen. This is the
   window into "one frame of the picture, one frame black".
 - `[heartbeat]` — once every 60 fields: the resume position the driver will
-  restart from, whether the CPU is WAI-halted, and how many NMIs and IRQs were
-  delivered in that window. A static picture with zero NMIs is a delivery
+  restart from, whether the CPU is WAI-halted, how many NMIs and IRQs were
+  delivered in that window, and the state the next delivery depends on —
+  `nmi_en=` (NMITIMEN bit 7), `irq_line=`, and `handler=` (an interrupt handler
+  is mid-flight across fields). A static picture with zero NMIs is a delivery
   problem; a static picture with 60 NMIs is a handler that never returns. This
   is the first thing to read when a title stops drawing, because every other
-  trace is silent by construction at that point.
+  trace is silent by construction at that point. `nmi_en=0` together with
+  `handler=1` is a handler that masked NMI and has not returned yet: before
+  `rr-interrupt-slice-1` that state was permanent, because a handler that
+  outlived its field was thrown away with its frame still on the guest stack.
+  `hresume=` counts the fields that continued such a handler instead of taking a
+  fresh NMI, and `hslice=`/`hcap=` split those pauses into field-slice yields and
+  step-cap bails. A frozen picture with `handler=1` and `hresume` climbing is a
+  handler making slow progress; one with `hresume` stuck at 0 is a guest waiting
+  for an interrupt that is not being delivered.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
   counter and both clocks. Unlike `[apu_poll]` it does not require the value to
   stop changing: a handshake whose latch flips between two values spins just as
   hard, and that is what a desynchronised token looks like.
-  `dp=` names the guest's direct page and `expected=`/`flag=` the two bytes
-  there — the token and the byte the protocol keeps beside it — with `xor=` the
-  difference to what the port returned. A `xor` of `$80` means the guest and
-  the SPC are one token apart (a phase desync); a `xor` that is neither token
-  means the guest is waiting for something the SPC never sends. `last=` alone
-  cannot tell those apart.
+  `dp=` names the guest's direct page, `expected=` the byte the guest compares
+  the port against (its token) and `flag=` the byte beside it, which some
+  loaders use as a protocol state and others leave at zero — read `flag=` as
+  context, not as a protocol field. `xor=` is `last ^ expected`. A handshake
+  that is working flips `xor` between the protocol's two tokens (`$80` for
+  Donkey Kong Country's upload) at every checkpoint while the latches keep
+  advancing; a `xor` that matches neither token is what waiting on something the
+  SPC never sends looks like. The samples are taken at powers of two of the read
+  count rather than when the loop stalls, so a healthy busy-wait reports just as
+  loudly: judge a report by `xor` against the `last=` histogram, never by the
+  read count alone. `spcop=` counts SPC opcodes executed since power-on; the
+  delta between two checkpoints is the work the driver did in that window, so a
+  large delta is a slow driver and a delta of a few opcodes is an SPC held at the
+  CPU's clock.
 - `[apu_ring]` — the 64 port events that led to an `[apu_spin]` report: CPU
   writes into `$2140-$2143` as they became visible to the SPC (`c`), the SPC's
   own writes to `$F4-$F7` (`w`) and its reads of them (`r`), each with the SPC
@@ -113,6 +131,12 @@ the hosted game and switches on the runtime trace added by
   clock distance between a `c` line and the `r` line that answers it is the
   echo latency the guest pays per byte. A stuck upload is a short sequence — a token the
   SPC echoed twice, a byte it never saw — and this prints it in order.
+- `[interrupt_slice]` — a handler paused at its field slice (`reason=slice`) or
+  at the interrupt step cap (`reason=step-cap`), with the PC it continues from,
+  the guest stack pointer, the CPU clock and the slice it was given. Each pause
+  is one field in which the mainline did not run; the handler resumes at the
+  start of the next field, before anything else, and its interrupt frame stays
+  on the guest stack exactly as an uninterrupted run would have left it.
 - `[apu_poll]` and `[apu_spin]` are taken at the B-bus funnel every guest read
   of `$2140-$2143` passes through, not in the interpreter's read path: a title
   whose loader runs as recompiled code never enters that path, and the trace
@@ -139,6 +163,24 @@ against them before the trace is read:
 
 These are probes, not settings: a fix belongs in the runtime, and the trace is
 what says which side moved.
+
+### Interrupt runs
+
+A host-invoked handler owns the CPU until its RTI, so nothing bounded it to a
+field. Donkey Kong Country's NMI uploads a sound block a byte at a time through
+`$2140` and ran 223 million master clocks — ten seconds of guest time — inside
+one delivery, which froze the window for eight seconds before the step cap
+fired; the cap then discarded the handler mid-upload, with `$4200` already
+written to mask NMI, so the guest never received another vblank and the last
+picture stayed on screen for the rest of the run. Handlers now run on one
+field's slice and continue from the same PC on the next field, and a step-cap
+hit continues the handler the same way instead of discarding it.
+`SNESRECOMP_INTERRUPT_STEP_CAP` (default 262144 interpreted steps) is the
+backstop for a genuinely wedged handler — a healthy one yields at its slice
+first. The guest executes the same instructions on the same clocks either way:
+the slice does not speed a slow handler up, it keeps the host presenting fields
+while the handler works, and it removes the state in which a handler that masks
+NMI can never be resumed.
 
 ### SPC timeline
 

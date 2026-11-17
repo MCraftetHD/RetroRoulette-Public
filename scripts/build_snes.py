@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-token-1"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -562,6 +562,7 @@ static bool s_interrupt_wake_armed;
     s_interrupt_resume_pc = 0;
     s_interrupt_entry_s = 0;
     s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
   } else if (!resuming && completed) {
     update_resume_pc();
     s_interrupt_entry_s = 0;
@@ -1458,6 +1459,485 @@ static bool s_wai_halted;
     )
 
 
+def patch_framework_interrupt_slice(framework: pathlib.Path) -> None:
+    """Bound a host-invoked interrupt handler to one field and continue it.
+
+    An architectural handler owns the CPU until its RTI, and nothing bounded
+    that run to a field. Donkey Kong Country's NMI transfers a sound block byte
+    by byte through the $2140 handshake and ran two million interpreted steps --
+    223 million master clocks, ten seconds of guest time -- inside a single
+    delivery, so the host could not present a frame until the step cap fired.
+    The cap then discarded the handler with its interrupt frame still on the
+    guest stack, and the handler had already written $4200 with the NMI bit
+    clear, so no later field was delivered either: the guest waited on a vblank
+    that never came, with the last picture still on screen.
+
+    Two rules fix that, and neither changes what the guest executes:
+
+    * A handler that outlives the field yields at an instruction boundary, with
+      registers, clocks, APU time and the pushed frame untouched, and is
+      continued from that PC on the next field.
+    * A step-cap bail continues the handler the same way instead of discarding
+      it, so a cap hit can no longer strand a guest that masks NMI while it
+      works. The interrupt cap is far smaller than the coverage-gap cap because
+      the slice, not the cap, is what bounds a healthy handler.
+
+    The heartbeat grows the fields that name this state: whether NMI was still
+    enabled when a field began (a handler that masks it and never returns is
+    invisible otherwise), how many fields continued a handler instead of taking
+    a fresh NMI, and how many pauses were slices versus cap bails.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    # Slice state, next to the deadline it mirrors: the step loop tests both at
+    # the same point, before an opcode runs.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        "static uint64_t s_lle_master_deadline = 0;\n",
+        r"""static uint64_t s_lle_master_deadline = 0;
+/* Retro Roulette: field slice and continuation of a host-invoked interrupt run
+ * (see interp_bridge_set_interrupt_slice). */
+static uint64_t s_interrupt_slice_deadline = 0;
+static uint32_t s_interrupt_stop_pc24 = 0;
+static int      s_interrupt_stop_reason = 0;
+""",
+    )
+
+    # A second, smaller step cap for interrupt runs. The cap is a backstop here
+    # rather than a bound: a handler is bounded by its field slice, and a cap hit
+    # pauses it instead of discarding it, so the only thing a large cap buys is a
+    # longer freeze on a wedged handler.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        r"""        v = e ? atol(e) : 2000000L;
+        if (v < 1000) v = 1000;
+    }
+    return v;
+}
+""",
+        r"""        v = e ? atol(e) : 2000000L;
+        if (v < 1000) v = 1000;
+    }
+    return v;
+}
+
+/* Cap for a host-invoked interrupt run. It is only reached by a handler that is
+ * wedged (a working one yields at its field slice first), and the host now
+ * continues it, so the value trades "how long one field can stall" against
+ * "how often a genuinely long handler is interrupted": 262144 steps is a
+ * fraction of a second per field. SNESRECOMP_INTERRUPT_STEP_CAP overrides. */
+static long interp_interrupt_step_cap(void) {
+    static long v = 0;
+    if (v == 0) {
+        const char *e = getenv("SNESRECOMP_INTERRUPT_STEP_CAP");
+        v = e ? atol(e) : 262144L;
+        if (v < 1000) v = 1000;
+    }
+    return v;
+}
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        "    const long step_cap = interp_step_cap();\n",
+        """    const long step_cap = stop_on_rti ? interp_interrupt_step_cap()
+                                      : interp_step_cap();
+""",
+    )
+
+    # The slice point: one test per interpreted opcode, taken before the opcode
+    # runs so the continuation PC is the instruction that has not executed yet.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """        const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+""",
+        r"""        const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        /* Retro Roulette: a host-invoked interrupt handler runs on one field's
+         * slice. Yielding here leaves the pushed interrupt frame, the master
+         * clock, the APU's position and every register exactly where an
+         * uninterrupted run would be, so the host can present the field and
+         * continue the handler from s_interrupt_stop_pc24. */
+        if (stop_on_rti && s_interrupt_slice_deadline &&
+            cpu->master_cycles >= s_interrupt_slice_deadline) {
+            s_interrupt_stop_pc24 = pc_before;
+            s_interrupt_stop_reason = 1;
+            sync_interp_to_cpu(&in, cpu);
+            bridge_apu_flush(cpu);
+            return 0;
+        }
+""",
+    )
+
+    # A capped interrupt run is continued, not discarded: its PC is the resume
+    # point the host needs, and nothing else unwinds the frame.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """    if (!stop_on_rti)
+        lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_STEP_CAP, in.sp);
+""",
+        """    if (!stop_on_rti)
+        lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_STEP_CAP, in.sp);
+    else {
+        s_interrupt_stop_pc24 = ((uint32_t)in.k << 16) | in.pc;
+        s_interrupt_stop_reason = 2;
+    }
+""",
+    )
+
+    # The host-facing controls, above the entry point that uses them.
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        "int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {\n",
+        r"""void interp_bridge_set_interrupt_slice(uint64_t master_clock) {
+    s_interrupt_slice_deadline = master_clock;
+}
+
+uint32_t interp_bridge_interrupt_stop_pc(void) {
+    return s_interrupt_stop_pc24;
+}
+
+int interp_bridge_interrupt_stop_reason(void) {
+    return s_interrupt_stop_reason;
+}
+
+int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """    ppudma_note_interrupt(g_snes && g_snes->inNmi);
+    static unsigned s_interrupt_trace_count;
+""",
+        """    ppudma_note_interrupt(g_snes && g_snes->inNmi);
+    /* Fresh run: the continuation is only meaningful for the run that set it. */
+    s_interrupt_stop_pc24 = 0;
+    s_interrupt_stop_reason = 0;
+    static unsigned s_interrupt_trace_count;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.h",
+        """/* Execute an architectural interrupt handler through its terminal RTI. The
+ * caller has already materialized the hardware interrupt frame. */
+int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24);
+""",
+        r"""/* Execute an architectural interrupt handler through its terminal RTI. The
+ * caller has already materialized the hardware interrupt frame. */
+int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24);
+
+/* ── Bounded interrupt runs ───────────────────────────────────────────────
+ * A handler owns the CPU until its RTI, so a handler that transfers a sound
+ * block (DKC's NMI upload) or waits on the SPC can hold a field -- and the
+ * host -- for as long as the step cap allows. Arm a master-clock slice before
+ * the run: the run then returns 0 at the first instruction boundary at or past
+ * it, and interp_bridge_interrupt_stop_pc() names the PC to continue from. The
+ * yield touches no guest state -- the interrupt frame stays on the stack and
+ * the clocks stay where they are -- so continuing from that PC next field runs
+ * exactly what an uninterrupted handler would have run. 0 disarms the slice. */
+void interp_bridge_set_interrupt_slice(uint64_t master_clock);
+uint32_t interp_bridge_interrupt_stop_pc(void);
+/* Why the last run stopped short of its RTI: 1 = slice reached, 2 = step cap,
+ * 0 = neither (it completed, or it returned for another reason). */
+int interp_bridge_interrupt_stop_reason(void);
+""",
+    )
+
+    # Interrupt bookkeeping the heartbeat reports. Declared with the heartbeat's
+    # own counters, which sit above run_interrupt().
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static int s_rr_beat_on = -1;
+""",
+        """static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static int s_rr_beat_on = -1;
+/* Retro Roulette: a handler paused at its field slice. Its frame is still on
+ * the guest stack, so the mainline must not run until it returns -- and the
+ * resume must not depend on NMITIMEN, which the handler itself may have masked
+ * (DKC's does while it uploads). */
+static bool s_interrupt_slice_pause;
+static unsigned s_rr_beat_nmi_skipped;   /* fields that continued a handler  */
+static unsigned s_rr_beat_slice;         /* slice pauses in this window     */
+static unsigned s_rr_beat_caps;          /* interrupt step-cap bails        */
+static int rr_interrupt_state(void);
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        r'''          "[heartbeat] frames=%u pc=$%06X wai=%d nmi=%u irq=%u master=%llu\n",
+          s_rr_beat_frames, (unsigned)s_resume_pc, (int)s_wai_halted,
+          s_rr_beat_nmi, s_rr_beat_irq,
+          (unsigned long long)g_cpu.master_cycles);
+''',
+        r'''          "[heartbeat] frames=%u pc=$%06X wai=%d nmi=%u irq=%u master=%llu "
+          "nmi_en=%d irq_line=%d handler=%d hresume=%u hslice=%u hcap=%u\n",
+          s_rr_beat_frames, (unsigned)s_resume_pc, (int)s_wai_halted,
+          s_rr_beat_nmi, s_rr_beat_irq,
+          (unsigned long long)g_cpu.master_cycles,
+          (int)g_snes->nmiEnabled, (int)g_snes->inIrq,
+          rr_interrupt_state(), s_rr_beat_nmi_skipped,
+          s_rr_beat_slice, s_rr_beat_caps);
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  s_rr_beat_frames = 0;
+  s_rr_beat_nmi = 0;
+  s_rr_beat_irq = 0;
+}
+""",
+        """  s_rr_beat_frames = 0;
+  s_rr_beat_nmi = 0;
+  s_rr_beat_irq = 0;
+  s_rr_beat_nmi_skipped = 0;
+  s_rr_beat_slice = 0;
+  s_rr_beat_caps = 0;
+}
+""",
+    )
+
+    # A handler that suspends on WAI after a slice pause is waiting on an
+    # interrupt again, so the IRQ-line wake applies to it once more.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+  } else if (took_wai) {
+""",
+        """    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+  } else if (took_wai) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    /* The interrupt that brought us here is not a wake for this WAI. */
+    s_interrupt_wake_armed = false;
+  } else if (resuming && completed) {
+""",
+        """    /* The interrupt that brought us here is not a wake for this WAI. */
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+  } else if (resuming && completed) {
+""",
+    )
+
+    # Arm the slice around the run and keep the continuation.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  interp_bridge_set_master_deadline(deadline);
+  const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
+""",
+        """  /* Never arm a slice that is already spent: the run would yield without
+   * executing an instruction and the field would make no progress at all. */
+  const uint64_t slice = deadline > g_cpu.master_cycles + 8192u
+                             ? deadline
+                             : g_cpu.master_cycles + 8192u;
+  interp_bridge_set_interrupt_slice(slice);
+  interp_bridge_set_master_deadline(deadline);
+  const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
+  const uint32_t stop_pc = interp_bridge_interrupt_stop_pc();
+  const int stop_reason = interp_bridge_interrupt_stop_reason();
+  interp_bridge_set_interrupt_slice(0);
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  } else if (resuming && completed) {
+""",
+        """  } else if (!completed && stop_pc) {
+    /* Retro Roulette: the handler outlived its field slice, or hit the step
+     * cap. Nothing is unwound -- its frame is still on the guest stack and the
+     * clocks are where it left them -- so the next field continues it from
+     * stop_pc before any mainline code runs. */
+    if (stop_reason == 2) s_rr_beat_caps++; else s_rr_beat_slice++;
+    s_interrupt_suspended = true;
+    s_interrupt_resume_pc = stop_pc;
+    s_interrupt_entry_s = entry_s;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = true;
+    if (trace)
+      fprintf(stderr,
+              "[interrupt_slice] pause reason=%s resume=$%06X sp=$%04X "
+              "cycles=%llu deadline=%llu\\n",
+              stop_reason == 2 ? "step-cap" : "slice", (unsigned)stop_pc,
+              (unsigned)g_cpu.S, (unsigned long long)g_cpu.master_cycles,
+              (unsigned long long)slice);
+  } else if (resuming && completed) {
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  } else if (!resuming && completed) {
+    update_resume_pc();
+    s_interrupt_entry_s = 0;
+  }
+""",
+        """  } else if (!resuming && completed) {
+    update_resume_pc();
+    s_interrupt_entry_s = 0;
+    s_interrupt_slice_pause = false;
+  }
+""",
+    )
+
+    # The heartbeat above the suspension state reads it through an accessor,
+    # because the state itself is declared below the heartbeat.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "static bool s_interrupt_wake_armed;\n",
+        """static bool s_interrupt_wake_armed;
+
+/* Whether an interrupt handler is mid-flight across frames. Reported by the
+ * heartbeat, which sits above this declaration. */
+static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
+""",
+    )
+
+    # A paused handler is continued first, and independently of NMITIMEN: a
+    # handler that masked NMI and did not return would otherwise never run
+    # again, which is the freeze this patch removes.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  if (!booting && g_snes->nmiEnabled) {
+    g_snes->inNmi = true;
+    s_wai_halted = false;
+    s_rr_beat_nmi++;
+    run_interrupt(nmi_vector(), frame_end);
+    g_snes->inNmi = false;
+  }
+""",
+        """  if (booting) {
+    /* Nothing to deliver: there is no instruction stream to interrupt yet. */
+  } else if (s_interrupt_suspended) {
+    g_snes->inNmi = true;
+    s_wai_halted = false;
+    s_rr_beat_nmi_skipped++;
+    run_interrupt(0, frame_end);
+    g_snes->inNmi = false;
+  } else if (g_snes->nmiEnabled) {
+    g_snes->inNmi = true;
+    s_wai_halted = false;
+    s_rr_beat_nmi++;
+    run_interrupt(nmi_vector(), frame_end);
+    g_snes->inNmi = false;
+  }
+""",
+    )
+
+    # A slice-paused handler is not waiting on the IRQ line, so an assertion
+    # must not resume it mid-field: it continues at the next field boundary.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    if (s_interrupt_suspended) {
+      if (!irq_line_asserted()) s_interrupt_wake_armed = true;
+""",
+        """    if (s_interrupt_suspended && !s_interrupt_slice_pause) {
+      if (!irq_line_asserted()) s_interrupt_wake_armed = true;
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """void snes_beam_frame_driver_reset(void) {
+  s_resume_pc = 0;
+  s_wai_halted = false;
+  s_interrupt_resume_pc = 0;
+  s_interrupt_suspended = false;
+  s_interrupt_entry_s = 0;
+  s_interrupt_wake_armed = false;
+}
+""",
+        """void snes_beam_frame_driver_reset(void) {
+  s_resume_pc = 0;
+  s_wai_halted = false;
+  s_interrupt_resume_pc = 0;
+  s_interrupt_suspended = false;
+  s_interrupt_entry_s = 0;
+  s_interrupt_wake_armed = false;
+  s_interrupt_slice_pause = false;
+}
+""",
+    )
+
+    # SPC opcode counter: the spin trace reports how much SPC work happened in a
+    # window, which separates "the driver is slow" (many opcodes) from "the SPC
+    # is held at the CPU's clock" (almost none).
+    replace_once(
+        "runner/src/snes/apu.c",
+        "    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);\n",
+        """    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+    g_rr_spc_ops++;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/apu.c",
+        "void apu_cycle(Apu* apu) {\n",
+        """/* Retro Roulette: SPC opcodes executed since power-on, reported by the
+ * APU-handshake spin trace. */
+uint64_t g_rr_spc_ops;
+
+void apu_cycle(Apu* apu) {
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        r'''                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u\n",
+''',
+        r'''                "spc_pc=$%04X spc_clk=%llu spcop=%llu master=%llu "
+                "span=%llu q=%u\n",
+''',
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """                apu->spc ? (unsigned)apu->spc->pc : 0u,
+                (unsigned long long)apu->portClock,
+                (unsigned long long)cpu->master_cycles,
+                (unsigned long long)(cpu->master_cycles - spin_master_start),
+""",
+        """                apu->spc ? (unsigned)apu->spc->pc : 0u,
+                (unsigned long long)apu->portClock,
+                (unsigned long long)rr_spc_ops(),
+                (unsigned long long)cpu->master_cycles,
+                (unsigned long long)(cpu->master_cycles - spin_master_start),
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        "/* Retro Roulette: bounded APU-handshake trace (RR_VERBOSE).\n",
+        """/* SPC opcodes executed so far. Consecutive spin checkpoints differ by the
+ * work the driver did in between: thousands of opcodes mean the driver is slow,
+ * a handful mean the SPC is being held at the CPU's clock. */
+static unsigned long long rr_spc_ops(void) {
+    extern uint64_t g_rr_spc_ops;
+    return (unsigned long long)g_rr_spc_ops;
+}
+
+/* Retro Roulette: bounded APU-handshake trace (RR_VERBOSE).
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -1481,6 +1961,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_raster_trace(temporary)
     patch_framework_apu_port_ring(temporary)
     patch_framework_guest_heartbeat(temporary)
+    patch_framework_interrupt_slice(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
