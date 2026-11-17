@@ -1230,7 +1230,7 @@ public:
         root->setSpacing(13);
 
         auto* top = new QHBoxLayout;
-        auto* logo = new QLabel("RR  /  RETRO ROULETTE");
+        auto* logo = new QLabel("RETRO ROULETTE");
         logo->setStyleSheet("color:#c5f36b;font-weight:800;letter-spacing:2px;font-size:11px;");
         top->addWidget(logo);
         top->addStretch();
@@ -1239,12 +1239,42 @@ public:
         top->addWidget(seedLabel_);
         root->addLayout(top);
 
+        /* The level and the game on the left, the run clock on the right. */
+        auto* header = new QHBoxLayout;
+        header->setSpacing(18);
+        auto* heading = new QVBoxLayout;
+        heading->setSpacing(3);
+        levelLabel_ = new QLabel;
+        levelLabel_->setStyleSheet("color:#c5f36b;font-size:13px;font-weight:800;letter-spacing:2px;");
         titleLabel_ = new QLabel;
-        titleLabel_->setStyleSheet("font-size:26px;font-weight:700;letter-spacing:-1px;");
+        titleLabel_->setTextFormat(Qt::PlainText);
+        titleLabel_->setStyleSheet("font-size:32px;font-weight:800;letter-spacing:-1px;");
+        titleLabel_->setWordWrap(true);
         subtitleLabel_ = new QLabel;
         subtitleLabel_->setStyleSheet("color:#9da1a8;font-size:12px;");
-        root->addWidget(titleLabel_);
-        root->addWidget(subtitleLabel_);
+        subtitleLabel_->setWordWrap(true);
+        heading->addWidget(levelLabel_);
+        heading->addWidget(titleLabel_);
+        heading->addWidget(subtitleLabel_);
+        header->addLayout(heading, 1);
+        auto* clockColumn = new QVBoxLayout;
+        clockColumn->setSpacing(1);
+        timeLabel_ = new QLabel("00:00");
+        timeLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        timeLabel_->setStyleSheet("color:#c5f36b;font-family:monospace;font-size:36px;font-weight:800;letter-spacing:-1px;");
+        timerCaption_ = new QLabel;
+        timerCaption_->setAlignment(Qt::AlignRight);
+        timerCaption_->setStyleSheet("color:#6f7683;font-family:monospace;font-size:10px;letter-spacing:1px;");
+        medalLabel_ = new QLabel;
+        medalLabel_->setStyleSheet("color:#e5c15b;font-size:10px;font-weight:800;letter-spacing:1px;");
+        medalLabel_->setAlignment(Qt::AlignRight);
+        clockColumn->addWidget(timeLabel_);
+        clockColumn->addWidget(timerCaption_);
+        clockColumn->addWidget(medalLabel_);
+        clockColumn->addStretch();
+        header->addLayout(clockColumn);
+        root->addLayout(header);
+
         progress_ = new QProgressBar;
         progress_->setTextVisible(false);
         progress_->setFixedHeight(5);
@@ -1261,33 +1291,27 @@ public:
         twitchAlertTimer_.setSingleShot(true);
         connect(&twitchAlertTimer_, &QTimer::timeout, this, [this] { twitchAlertLabel_->hide(); });
 
-        auto* meta = new QHBoxLayout;
-        medalLabel_ = new QLabel;
-        medalLabel_->setStyleSheet("color:#e5c15b;font-size:10px;font-weight:800;letter-spacing:1px;");
-        reopenButton_ = new QPushButton("↻ REOPEN GAME");
+        reopenButton_ = new QPushButton("↻  REOPEN GAME");
         reopenButton_->setObjectName("reopen");
         reopenButton_->setToolTip("Reopen the current game if its window was closed.");
-        reopenButton_->setFixedSize(132, 34);
         reopenButton_->hide();
+        /* The status line sits on its own row, hard right, above the actions. */
         statusLabel_ = new QLabel("Game ready");
         statusLabel_->setStyleSheet("color:#92969e;font-size:10px;");
-        timeLabel_ = new QLabel("00:00");
-        timeLabel_->setStyleSheet("color:#c5f36b;font-family:monospace;font-size:12px;font-weight:700;");
-        meta->addWidget(medalLabel_);
-        meta->addWidget(reopenButton_);
-        meta->addStretch();
-        meta->addWidget(timeLabel_);
-        meta->addSpacing(12);
-        meta->addWidget(statusLabel_);
-        root->addLayout(meta);
+        statusLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        statusLabel_->setWordWrap(true);
+        auto* statusRow = new QHBoxLayout;
+        statusRow->addWidget(statusLabel_, 1);
+        root->addLayout(statusRow);
 
         auto* actions = new QHBoxLayout;
         clearButton_ = new QPushButton("✳   NEXT GAME · LEVEL CLEARED   ↗");
         clearButton_->setObjectName("primary");
-        pauseButton_ = new QPushButton("Ⅱ  FULL PAUSE");
+        pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
-        quitButton_ = new QPushButton("QUIT RUN");
+        quitButton_ = new QPushButton("QUIT");
         actions->addWidget(clearButton_, 2);
+        actions->addWidget(reopenButton_);
         actions->addWidget(pauseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -1653,7 +1677,7 @@ public:
                     if (mode_ == RunMode::SoftcoreMedals && !softcoreRunFinished_)
                         updateSoftcoreMedals(static_cast<int>(currentElapsedMs() / 1000));
                     paused_ = false;
-                    pauseButton_->setText("Ⅱ  FULL PAUSE");
+                    pauseButton_->setText("Ⅱ  PAUSE");
                     pauseButton_->setEnabled(true);
                     if (saveCheckpointRequestId_ > 0) {
                         saveCheckpointRequestId_ = 0;
@@ -1812,8 +1836,8 @@ private:
         const int minutes = std::max(0, tetrisSecondsRemaining_) / 60;
         const int seconds = std::max(0, tetrisSecondsRemaining_) % 60;
         const QString time = QString("%1:%2").arg(minutes, 2, 10, QChar('0')).arg(seconds, 2, 10, QChar('0'));
-        timeLabel_->setText((tetrisTimerStarted_ ? time : QStringLiteral("READY")) +
-            QString(" · LINES %1/%2").arg(tetrisLines_).arg(tetrisGoalLines_));
+        timeLabel_->setText(tetrisTimerStarted_ ? time : QStringLiteral("READY"));
+        timerCaption_->setText(QStringLiteral("LINES %1 / %2").arg(tetrisLines_).arg(tetrisGoalLines_));
     }
     void confirmTetrisGoal() {
         if (tetrisGoalReached_ || !tetrisTimerStarted_) return;
@@ -2045,7 +2069,7 @@ private:
                         if (paused_) tetrisCountdownTimer_.stop();
                         else if (tetrisSecondsRemaining_ > 0) tetrisCountdownTimer_.start();
                     }
-                    pauseButton_->setText(paused_ ? "▶  RESUME GAME" : "Ⅱ  FULL PAUSE");
+                    pauseButton_->setText(paused_ ? "▶  RESUME" : "Ⅱ  PAUSE");
                     statusLabel_->setText(paused_ ? "Game fully paused · timer stopped" : "Game resumed");
                 } else statusLabel_->setText("Runner pause command unavailable · rebuild this native game");
                 continue;
@@ -2392,10 +2416,12 @@ private:
                 : QString("%1:%2").arg(seconds / 60, 2, 10, QChar('0')).arg(remainder, 2, 10, QChar('0'));
         };
         if (mode_ == RunMode::SoftcoreMedals) {
-            timeLabel_->setText(formatTime(totalSeconds) + " / " + formatTime(survivalTargetSeconds_));
+            timeLabel_->setText(formatTime(totalSeconds));
+            timerCaption_->setText(QStringLiteral("/ %1 TARGET").arg(formatTime(survivalTargetSeconds_)));
             progress_->setValue(std::min(survivalTargetSeconds_, static_cast<int>(totalSeconds)));
         } else {
             timeLabel_->setText(formatTime(totalSeconds));
+            timerCaption_->clear();
         }
     }
     void updateSoftcoreMedals(int survivedSeconds) {
@@ -2463,13 +2489,15 @@ private:
         const auto& stage = stages_.at(stage_);
         const auto& game = games_.at(stage.gameIndex);
         if (mode_ == RunMode::SoftcoreMedals) {
-            titleLabel_->setText(QString("SOFTCORE SURVIVAL · %1").arg(qs(game.title).toHtmlEscaped()));
+            levelLabel_->setText(QStringLiteral("SURVIVAL"));
+            titleLabel_->setText(qs(game.title));
             subtitleLabel_->setText(QString("Survive for %1 minutes to earn Gold · Bronze and Silver unlock along the way")
                 .arg(survivalTargetSeconds_ / 60));
         } else {
-            titleLabel_->setText(QString("CLEAR %1 <span style='color:#c5f36b'>/ %2</span> · ATTEMPT %3 — %4")
-                .arg(levelsCleared_ + 1, 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0'))
-                .arg(static_cast<int>(stage_ + 1)).arg(qs(game.title).toHtmlEscaped()));
+            levelLabel_->setText(QStringLiteral("LEVEL %1 / %2")
+                .arg(std::min(levelsCleared_ + 1, goal_), 2, 10, QChar('0'))
+                .arg(goal_, 2, 10, QChar('0')));
+            titleLabel_->setText(qs(game.title));
         }
         const bool isTetrisChallenge = mode_ == RunMode::ClassicHearts && game.title == "Tetris";
         clearButton_->setText("✳   NEXT GAME · LEVEL CLEARED   ↗");
@@ -2554,7 +2582,9 @@ private:
         expectedExit_ = false;
         runnerConnected_ = false;
         paused_ = false;
-        pauseButton_->setText("Ⅱ  FULL PAUSE");
+        pauseButton_->setText("Ⅱ  PAUSE");
+        timeLabel_->setText("00:00");
+        timerCaption_->clear();
         pauseButton_->setEnabled(game.console != "SNES");
         pauseButton_->setToolTip(game.console == "SNES"
             ? "Use the SNES game's own pause control; this standalone host has no Roulette pause bridge."
@@ -2766,6 +2796,7 @@ private:
             lostLifeSoundPlayer_.stop();
             playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
             reopenButton_->hide();
+            levelLabel_->setText(QStringLiteral("LEVEL %1 / %2").arg(goal_, 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')));
             titleLabel_->setText("RUN COMPLETE ✳");
             subtitleLabel_->setText(blindMode_
                 ? QString("All %1 levels cleared. Blind run complete.").arg(goal_)
@@ -2794,6 +2825,7 @@ private:
         stopGame();
         runDisplayTimer_.stop();
         reopenButton_->hide();
+        levelLabel_->setText(QStringLiteral("RUN OVER"));
         titleLabel_->setText(heading);
         subtitleLabel_->setText(detail);
         statusLabel_->setText("Run over · restart from the launcher.");
@@ -2942,6 +2974,8 @@ private:
     QLabel* medalLabel_ = nullptr;
     QLabel* twitchAlertLabel_ = nullptr;
     QLabel* timeLabel_ = nullptr;
+    QLabel* timerCaption_ = nullptr;
+    QLabel* levelLabel_ = nullptr;
     QPushButton* reopenButton_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
