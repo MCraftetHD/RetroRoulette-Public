@@ -431,10 +431,11 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
 that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the one that picks
-the level from it correctly. `rr-interrupt-slice-54` (launcher 0.14.46) is the same behaviour as
-one module, `patch_framework_smw_host` in `scripts/build_snes.py`, which emits
-the block at the head of this section into `beam_frame_driver.c` and owns both
-of its call sites; before that the flow was spread across the heartbeat patch
+the level from it correctly; launcher 0.14.49 changes only the level pool and
+the line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
+behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
+which emits the block at the head of this section into `beam_frame_driver.c` and
+owns both of its call sites; before that the flow was spread across the heartbeat patch
 and the interrupt-slice patch, with the entry point inside the heartbeat's own
 verbose gate. The module is built the way this port's other decisions are: named
 addresses with the instruction that establishes each one, one `RrSmw` state
@@ -528,6 +529,34 @@ anywhere in it:
 - **The loader's answer is logged**, once per entry: `[rr_smw] level: asked
   $105, loaded $105 (match), $13BF=$29`. A `MISMATCH` there means the mapping is
   wrong, not the routing.
+
+### The level pool
+
+The gauntlet picks a room number per stage (`kSmwLevels` in `src/main.cpp`) and
+hands it to the hosted flow as `RR_SMW_TARGET_LEVEL`. Every entry is now a room
+that has level data, grouped by the world it is actually in, and named, so a
+support log says what a stage was given:
+
+```
+[launcher] SMW random level: 0x15 Donut Plains 1 (gauntlet 7/53)
+```
+
+The pool was checked entry by entry against Lunar Magic's numbering, where the
+numbers that are missing are exactly the rooms that have no level data — a room
+without data is what SMW shows as the **test level** (`$1FF`), and that is the
+screen the port used to land on. Three things changed:
+
+- `$10E` (Bowser's Castle back door) was in the Vanilla Dome group and is not a
+  level a gauntlet should hand anyone; it is gone, and Vanilla Dome now runs its
+  own seven (`$11A`, `$118`, `$10A`, `119`, `$107`, `$00B`, `$109`).
+- `$10B` (Donut Secret 2) and `$117` (Chocolate Secret) were filed under Vanilla
+  Dome and Star/Special World; they are back in their own worlds.
+- Star World 4 (`$135`) and four of the eight Special World levels (`$12B`
+  Tubular, `$12C` Way Cool, `$12D` Awesome, and the existing four) were missing
+  and are in, so the Special World stage has all eight.
+
+That is 61 rooms for a 53-stage run, so the no-repeat rule (`s_usedSmwLevels`)
+never has to reset in a normal run.
 
 ### Freezing the picture across a level load
 
