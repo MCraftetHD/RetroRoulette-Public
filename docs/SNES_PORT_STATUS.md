@@ -177,9 +177,11 @@ the hosted game and switches on the runtime trace added by
   clock distance between a `c` line and the `r` line that answers it is the
   echo latency the guest pays per byte. A stuck upload is a short sequence — a token the
   SPC echoed twice, a byte it never saw — and this prints it in order.
-- `[spc_pc]` — **automatic, not opt-in**: printed with an `[apu_spin]`
-  checkpoint when the SPC wrote *nothing* to the polled port since that spin
-  began, up to six times per run (`rr-interrupt-slice-10`). Sixteen lines, one
+- `[spc_pc]` — **automatic, not opt-in**: printed with every `[apu_spin]`
+  checkpoint past the first one (a guest that has read one instruction 32768
+  times is the stall worth documenting), up to four dumps per run, each followed
+  by an `[apu_ring]` dump whether or not `RR_APU_RING` is set
+  (`rr-interrupt-slice-10`, gate corrected in `-11`). Sixteen lines, one
   per distinct SPC program counter the core executed, oldest first, each with the
   opcode and three operand bytes at that address plus `a=`, `x=`, `y=`, `sp=`.
   This is the SPC's own loop, and SPC700 opcodes read straight out of the bytes:
@@ -344,9 +346,17 @@ place the field loop keeps running, but the guest still waits on a byte the SPC
 never sends, and "the SPC never read the latch" and "the SPC read it and would
 not answer" need opposite fixes. `[apu_spin]` already reports `spc_rd=`/`spc_wr=`
 for the window; the new `[spc_pc]` dump prints the SPC's own loop — sixteen
-program counters with the bytes at each — whenever the SPC wrote nothing at all
-while the guest polled. That names the code the driver is stuck in instead of
-leaving it to inference from the CPU side.
+program counters with the bytes at each — at a stalled checkpoint. That names the
+code the driver is stuck in instead of leaving it to inference from the CPU side.
+
+`rr-interrupt-slice-11` (launcher 0.13.38) is a two-line correction to slice 10's
+gate, made after the first run of it: the dump asked for *zero* SPC port writes
+during the spin, and DKC's stall writes exactly once, so nothing printed. It now
+dumps at any checkpoint past 4096 reads and prints the port-event ring beside it
+— the CPU's writes, the SPC's reads of them and the SPC's own writes, in order,
+which is the whole handshake rather than one instant of it. The `[apu_spin]` line
+itself now carries `spcb=`, the three bytes at the SPC's own program counter, so
+even a log without dumps says what the driver is executing.
 
 `rr-interrupt-slice-7` (launcher 0.13.30) is a cleanup of the six revisions that
 built this: no behaviour change, and the state machine is smaller. Ending a
