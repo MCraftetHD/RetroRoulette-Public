@@ -84,6 +84,21 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def configure_msvc_rust_linker(env: dict[str, str]) -> None:
+    """Pin Cargo to the Visual Studio linker even when Git Bash prepends usr/bin."""
+    if os.name != "nt":
+        return
+    compiler = shutil.which("cl.exe", path=env.get("PATH"))
+    if not compiler:
+        raise RuntimeError("MSVC cl.exe was not found in the native build worker PATH.")
+    linker = pathlib.Path(compiler).with_name("link.exe")
+    if not linker.is_file():
+        raise RuntimeError(f"The matching MSVC linker is missing beside cl.exe: {linker}")
+    linker = linker.resolve()
+    env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = str(linker)
+    emit(f"Using MSVC linker for Rust builds: {linker}")
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     marker = cache / ".retro-roulette-framework-ref"
     if marker.is_file() and marker.read_text(encoding="ascii").strip() == revision and \
@@ -183,6 +198,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["SNESRECOMP_ROOT"] = tool_path(framework)
+    configure_msvc_rust_linker(env)
     run([bash, tool_path(project / "tools" / "regen.sh"), "--rom", tool_path(rom)], project, env)
     generated_dir = project / "src" / "gen"
     generated_manifest = generated_dir / ".retro-roulette-rom-sha256"
