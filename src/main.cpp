@@ -1612,6 +1612,23 @@ public:
         connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
             const QByteArray output = process_.readAllStandardOutput();
             writeDiagnosticOutput(output, "native game stdout");
+            if (output.contains("[rr_smw] level_complete") &&
+                experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
+                !gameSignalTriggered_ && stage_.gameIndex >= 0 &&
+                stage_.gameIndex < games_.size() &&
+                games_.at(stage_.gameIndex).title == "Super Mario World") {
+                gameSignalTriggered_ = true;
+                sceneAdvanceTriggered_ = true;
+                sceneAutoAdvanceTimer_.stop();
+                statusLabel_->setText("Super Mario World · level cleared · advancing");
+                clearButton_->setEnabled(false);
+                pauseButton_->setEnabled(false);
+                playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                const auto completedStage = stage_;
+                QTimer::singleShot(1000, this, [this, completedStage] {
+                    if (stage_ == completedStage) completeClearStage();
+                });
+            }
         });
         connect(&process_, &QProcess::readyReadStandardError, this, [this] {
             const QByteArray output = process_.readAllStandardError();
@@ -2703,6 +2720,36 @@ private:
                                                                "SNESRECOMP_APU_MASTER_CLOCK")))
                                                 : QStringLiteral("master clock (reference timeline)")),
                                    "apu");
+            if (game.title == "Super Mario World") {
+                static const int kSmwLevels[] = {
+                    0x28, 0x29, 0x2A, 0x27, // Yoshi's Island 1-4
+                    0x15, 0x09, 0x05, 0x06, // Donut Plains 1-4
+                    0x3C, 0x3E, 0x3D, 0x3F, // Vanilla Dome 1-4
+                    0x0C, 0x0D,             // Butter Bridge 1-2
+                    0x42, 0x44, 0x47, 0x41, // Forest of Illusion 1-4
+                    0x22, 0x24, 0x23, 0x1D, 0x1C, // Chocolate Island 1-5
+                    0x33, 0x36, 0x35, 0x34  // Valley of Bowser 1-4
+                };
+                constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
+                const double progress = (stages_.size() > 1)
+                    ? std::clamp(double(stage_.stageIndex) / double(stages_.size() - 1), 0.0, 1.0)
+                    : 0.0;
+                const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
+                const int luckOffset = QRandomGenerator::global()->bounded(-3, 4) +
+                                       QRandomGenerator::global()->bounded(-3, 4);
+                const int chosenIdx = std::clamp(baseIdx + luckOffset, 0, kCount - 1);
+                const int targetLevel = kSmwLevels[chosenIdx];
+                gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
+                                       QString::number(targetLevel, 16));
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_SMW_AUTO_ADVANCE"),
+                                           QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 (gauntlet %2/%3)")
+                                           .arg(QString::number(targetLevel, 16))
+                                           .arg(stage_.stageIndex + 1)
+                                           .arg(stages_.size()));
+            }
         }
         process_.setProcessEnvironment(gameEnvironment);
         process_.start();
