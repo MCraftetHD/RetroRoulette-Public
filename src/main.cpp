@@ -2747,8 +2747,8 @@ private:
                     ? std::clamp(double(stage_) / double(stages_.size() - 1), 0.0, 1.0)
                     : 0.0;
                 const int baseIdx = static_cast<int>(std::lround(progress * (kCount - 1)));
-                const int minIdx = std::max(0, baseIdx - 8);
-                const int maxIdx = std::min(kCount - 1, baseIdx + 8);
+                const int minIdx = std::max(0, baseIdx - 18);
+                const int maxIdx = std::min(kCount - 1, baseIdx + 18);
                 static QSet<int> s_usedSmwLevels;
                 if (stage_ == 0) {
                     s_usedSmwLevels.clear();
