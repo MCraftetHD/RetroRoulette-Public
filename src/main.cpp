@@ -2724,13 +2724,13 @@ private:
                                    "apu");
             if (game.title == "Super Mario World") {
                 static const int kSmwLevels[] = {
-                    0x28, 0x29, 0x2A, 0x27, // Yoshi's Island 1-4
-                    0x15, 0x09, 0x05, 0x06, // Donut Plains 1-4
-                    0x3C, 0x3E, 0x3D, 0x3F, // Vanilla Dome 1-4
-                    0x0C, 0x0D,             // Butter Bridge 1-2
-                    0x42, 0x44, 0x47, 0x41, // Forest of Illusion 1-4
-                    0x22, 0x24, 0x23, 0x1D, 0x1C, // Chocolate Island 1-5
-                    0x33, 0x36, 0x35, 0x34  // Valley of Bowser 1-4
+                    0x105, 0x106, 0x103, 0x102, // Yoshi's Island 1-4
+                    0x015, 0x009, 0x005, 0x006, // Donut Plains 1-4
+                    0x11A, 0x118, 0x10A, 0x119, // Vanilla Dome 1-4
+                    0x00C, 0x00D,               // Butter Bridge 1-2
+                    0x11E, 0x120, 0x123, 0x11F, // Forest of Illusion 1-4
+                    0x022, 0x024, 0x023, 0x01D, 0x01C, // Chocolate Island 1-5
+                    0x116, 0x115, 0x113, 0x112  // Valley of Bowser 1-4
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 const double progress = (stages_.size() > 1)

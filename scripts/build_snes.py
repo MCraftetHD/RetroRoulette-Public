@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-24"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-25"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3527,7 +3527,7 @@ static void rr_smw_step(void) {
         if (env && *env) {
             char* end = NULL;
             long v = strtol(env, &end, 16);
-            s_rr_smw_target_level = (end != env && v >= 0 && v <= 0x5F) ? (int)v : -1;
+            s_rr_smw_target_level = (end != env && v >= 0 && v <= 0x1FF) ? (int)v : -1;
         } else {
             s_rr_smw_target_level = -1;
         }
@@ -3536,7 +3536,7 @@ static void rr_smw_step(void) {
     }
     if (!g_snes || !g_snes->ram) return;
     if (s_rr_smw_target_level >= 0) {
-        static int s_rr_smw_warping = 0;
+        static int s_rr_smw_warped = 0;
         static int s_rr_smw_title_skipped = 0;
         if (g_snes->ram[0x0109] != 0) {
             g_snes->ram[0x0109] = 0;
@@ -3545,19 +3545,16 @@ static void rr_smw_step(void) {
         if (!s_rr_smw_title_skipped && mode >= 0x07 && mode <= 0x0A) {
             g_snes->ram[0x0100] = 0x0B;
             s_rr_smw_title_skipped = 1;
-        } else if (mode == 0x14 && g_snes->ram[0x13BF] == (uint8_t)s_rr_smw_target_level) {
-            s_rr_smw_warping = 0;
-        } else if (!s_rr_smw_warping &&
-                   (mode == 0x0E ||
-                    (mode == 0x14 && g_snes->ram[0x13BF] != (uint8_t)s_rr_smw_target_level))) {
-            g_snes->ram[0x13BF] = (uint8_t)s_rr_smw_target_level;
+        } else if (!s_rr_smw_warped && (mode == 0x0E || mode == 0x14)) {
+            g_snes->ram[0x19B8] = (uint8_t)(s_rr_smw_target_level & 0xFF);
+            g_snes->ram[0x19D8] = (uint8_t)((s_rr_smw_target_level >> 8) & 0x01);
+            g_snes->ram[0x1B93] = 0;
             g_snes->ram[0x0100] = 0x0F;
-            s_rr_smw_warping = 1;
+            s_rr_smw_warped = 1;
         }
     }
     if (s_rr_smw_auto_advance && !s_rr_smw_completed) {
-        if (g_snes->ram[0x0100] == 0x14 &&
-            (s_rr_smw_target_level < 0 || g_snes->ram[0x13BF] == (uint8_t)s_rr_smw_target_level)) {
+        if (g_snes->ram[0x0100] == 0x14) {
             if (g_snes->ram[0x1493] != 0 || g_snes->ram[0x0DD5] == 0x01 || g_snes->ram[0x0DD5] == 0x02) {
                 s_rr_smw_completed = 1;
                 printf("[rr_smw] level_complete\\n");
