@@ -85,6 +85,12 @@ the hosted game and switches on the runtime trace added by
   the next render had only a baseline to draw — and if the guest held forced
   blank when the boundary fired, that baseline is a blank screen. This is the
   window into "one frame of the picture, one frame black".
+- `[heartbeat]` — once every 60 fields: the resume position the driver will
+  restart from, whether the CPU is WAI-halted, and how many NMIs and IRQs were
+  delivered in that window. A static picture with zero NMIs is a delivery
+  problem; a static picture with 60 NMIs is a handler that never returns. This
+  is the first thing to read when a title stops drawing, because every other
+  trace is silent by construction at that point.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
@@ -96,6 +102,10 @@ the hosted game and switches on the runtime trace added by
   own writes to `$F4-$F7` (`w`) and its reads of them (`r`), each with the SPC
   clock and program counter. A stuck upload is a short sequence — a token the
   SPC echoed twice, a byte it never saw — and this prints it in order.
+- `[apu_poll]` and `[apu_spin]` are taken at the B-bus funnel every guest read
+  of `$2140-$2143` passes through, not in the interpreter's read path: a title
+  whose loader runs as recompiled code never enters that path, and the trace
+  stayed silent while the guest spun.
 - `[apu_poll]` — the first 24 times a guest poll of an APU port stops changing
   value for 20,000 consecutive polls, with the guest PC, the SPC program
   counter, both clocks and the port latches. A sound-driver upload polls one

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-spin-1"
+_FRAMEWORK_PATCH_REVISION = "rr-heartbeat-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1018,6 +1018,15 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
     }
 }
 
+/* The single funnel every guest read of $2140-$2143 passes through, whatever
+ * executes it: the interpreter, a recompiled block, or a helper. Hooking the
+ * interpreter's read path alone missed a title whose loader runs as recompiled
+ * code -- the trace stayed silent while the guest spun. */
+void rr_apu_read_observe(uint16_t adr, uint8_t value) {
+    extern CpuState g_cpu;
+    rr_apu_poll_trace(adr, value, &g_cpu);
+}
+
 """
 
 
@@ -1056,16 +1065,16 @@ def patch_framework_apu_poll_trace(framework: pathlib.Path) -> None:
 }
 """ + APU_POLL_TRACE_HELPER,
     )
+    # Every guest read of an APU port lands here, however it is executed.
     replace_once(
-        "runner/src/snes/interp_bridge.c",
-        """    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
-    if (!stable_rom)
-        value=cpu_read8(cpu,(uint8)((adr>>16)&0xff),(uint16)adr);
+        "runner/src/snes/snes.c",
+        """    uint8_t v = snes->apu->outPorts[adr & 0x3];
+    v = rtl_apu_port_observers_read(0x2100 + adr, v);
 """,
-        """    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
-    if (!stable_rom)
-        value=cpu_read8(cpu,(uint8)((adr>>16)&0xff),(uint16)adr);
-    if (bridge_is_apu_port(adr)) rr_apu_poll_trace((uint16_t)adr, value, cpu);
+        """    uint8_t v = snes->apu->outPorts[adr & 0x3];
+    v = rtl_apu_port_observers_read(0x2100 + adr, v);
+    { void rr_apu_read_observe(uint16_t adr, uint8_t value);
+      rr_apu_read_observe((uint16_t)(0x2100 + adr), v); }
 """,
     )
 
@@ -1325,6 +1334,109 @@ def patch_framework_apu_port_ring(framework: pathlib.Path) -> None:
     )
 
 
+GUEST_HEARTBEAT_HELPER = r"""/* Retro Roulette: bounded guest heartbeat (RR_VERBOSE).
+ *
+ * When a title stops drawing, the log only ever says that nothing was drawn --
+ * every register trace is silent because the guest wrote nothing. The question
+ * that decides where to look next is where the guest IS: halted in WAI waiting
+ * for an interrupt that never arrives, spinning somewhere, or running with an
+ * interrupt handler that never returns. Once every 60 fields this prints the
+ * resume position the driver will restart from, whether the CPU is WAI-halted,
+ * and how many NMIs and IRQs were delivered in that window. A window with zero
+ * NMIs at a static picture is a delivery problem; a window with 60 NMIs at a
+ * static picture is a handler that never finishes. */
+static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static int s_rr_beat_on = -1;
+
+static void rr_beat_frame(void) {
+  if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
+  if (!s_rr_beat_on) return;
+  if (++s_rr_beat_frames < 60u) return;
+  fprintf(stderr,
+          "[heartbeat] frames=%u pc=$%06X wai=%d nmi=%u irq=%u master=%llu\n",
+          s_rr_beat_frames, (unsigned)s_resume_pc, (int)s_wai_halted,
+          s_rr_beat_nmi, s_rr_beat_irq,
+          (unsigned long long)g_cpu.master_cycles);
+  fflush(stderr);
+  s_rr_beat_frames = 0;
+  s_rr_beat_nmi = 0;
+  s_rr_beat_irq = 0;
+}
+
+"""
+
+
+def patch_framework_guest_heartbeat(framework: pathlib.Path) -> None:
+    """Report where the guest is every 60 fields, with its interrupt counts.
+
+    A title that stops drawing leaves every other trace silent, and the two
+    causes -- interrupts not delivered, or a handler that never returns -- need
+    opposite work. The count separates them; the resume pc says where the CPU
+    will restart, and stays put for a handler that is stuck inside itself.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    # After the driver's own state, which the heartbeat reports: the resume
+    # pc, the WAI latch and the CPU clock all have to be in scope.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """/* The CPU executed WAI and is halted until an interrupt line asserts. */
+static bool s_wai_halted;
+""",
+        """/* The CPU executed WAI and is halted until an interrupt line asserts. */
+static bool s_wai_halted;
+""" + GUEST_HEARTBEAT_HELPER,
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "    run_interrupt(nmi_vector(), frame_end);\n",
+        "    s_rr_beat_nmi++;\n    run_interrupt(nmi_vector(), frame_end);\n",
+    )
+    # The WAI-unwind patch adds a second IRQ delivery, indented one level
+    # deeper, so both are counted; each anchor carries its own indentation and
+    # the statement after it.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """        run_interrupt(irq_vector(), frame_end);
+        continue;
+""",
+        """        s_rr_beat_irq++;
+        run_interrupt(irq_vector(), frame_end);
+        continue;
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """      s_wai_halted = false;
+      run_interrupt(irq_vector(), frame_end);
+""",
+        """      s_wai_halted = false;
+      s_rr_beat_irq++;
+      run_interrupt(irq_vector(), frame_end);
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+  }
+}
+""",
+        """    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+  }
+  rr_beat_frame();
+}
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -1347,6 +1459,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_apu_poll_trace(temporary)
     patch_framework_raster_trace(temporary)
     patch_framework_apu_port_ring(temporary)
+    patch_framework_guest_heartbeat(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
