@@ -190,7 +190,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
         emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
-_FRAMEWORK_PATCH_REVISION = "rr-wai-trace-1"
+_FRAMEWORK_PATCH_REVISION = "rr-wai-exit-2"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -345,6 +345,7 @@ static SnesGenericBootPolicy s_boot;
 """,
         """static uint32_t s_resume_pc;
 static uint32_t s_interrupt_resume_pc;
+static uint16_t s_interrupt_entry_s;
 static bool s_interrupt_suspended;
 static SnesGenericBootPolicy s_boot;
 """,
@@ -367,9 +368,11 @@ static SnesGenericBootPolicy s_boot;
 """,
         """static void run_interrupt(uint32_t vector, uint64_t frame_end) {
     const bool resuming = s_interrupt_suspended;
+    const uint16_t entry_s = resuming ? s_interrupt_entry_s : g_cpu.S;
     if (resuming) {
         vector = s_interrupt_resume_pc;
     } else {
+        s_interrupt_entry_s = g_cpu.S;
         cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
     }
     interp_bridge_set_master_deadline(frame_end);
@@ -378,15 +381,25 @@ static SnesGenericBootPolicy s_boot;
      * prologue afterwards, which turns every compiled body into an immediate
      * yield-unwind. */
     interp_bridge_set_master_deadline(0);
-    if (interp_bridge_lle_took_wai()) {
+    const int took_wai = interp_bridge_lle_took_wai();
+    if (took_wai && g_cpu.S == entry_s) {
+        /* A handler that has restored its entry stack before WAI is using the
+         * wait as a cooperative frame boundary, not a suspended IRQ frame. */
+        s_interrupt_suspended = false;
+        s_interrupt_resume_pc = 0;
+        s_interrupt_entry_s = 0;
+    } else if (took_wai) {
         s_interrupt_suspended = true;
         s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
+        s_interrupt_entry_s = entry_s;
     } else if (resuming && completed) {
         s_interrupt_suspended = false;
         s_interrupt_resume_pc = 0;
+        s_interrupt_entry_s = 0;
     } else if (!resuming && completed) {
         uint32_t resume = interp_bridge_lle_resume_pc();
         if (resume) s_resume_pc = resume;
+        s_interrupt_entry_s = 0;
     }
 }
 """,
@@ -437,6 +450,7 @@ static SnesGenericBootPolicy s_boot;
 const RtlGameInfo *snes_generic_frame_driver_game_info""",
         """    s_resume_pc = 0;
     s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
     s_interrupt_suspended = false;
 }
 
@@ -450,7 +464,7 @@ const RtlGameInfo *snes_generic_frame_driver_game_info""",
     replace_once(
         "runner/src/beam_frame_driver.h",
         "void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);\nvoid snes_beam_frame_driver_set_position(uint32_t pc, bool wai);\n",
-        "void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);\nvoid snes_beam_frame_driver_set_position(uint32_t pc, bool wai);\nvoid snes_beam_frame_driver_get_interrupt(uint32_t *pc, bool *suspended);\nvoid snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended);\n",
+        "void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);\nvoid snes_beam_frame_driver_set_position(uint32_t pc, bool wai);\nvoid snes_beam_frame_driver_get_interrupt(uint32_t *pc, bool *suspended, uint16_t *entry_s, bool *wake_armed);\nvoid snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended, uint16_t entry_s, bool wake_armed);\n",
     )
     replace_once(
         "runner/src/beam_frame_driver.c",
@@ -462,7 +476,9 @@ static bool s_wai_halted;
 /* An interrupt handler may itself execute WAI. Keep its continuation and
  * already-pushed architectural frame until the next interrupt wakes it. */
 static uint32_t s_interrupt_resume_pc;
+static uint16_t s_interrupt_entry_s;
 static bool s_interrupt_suspended;
+static bool s_interrupt_wake_armed;
 """,
     )
     replace_once(
@@ -486,6 +502,7 @@ static bool s_interrupt_suspended;
   static unsigned s_trace_count;
   const int trace = getenv("RR_VERBOSE") != NULL && s_trace_count < 128;
   const bool resuming = s_interrupt_suspended;
+  const uint16_t entry_s = resuming ? s_interrupt_entry_s : g_cpu.S;
   if (trace) {
     s_trace_count++;
     fprintf(stderr,
@@ -503,6 +520,7 @@ static bool s_interrupt_suspended;
     /* The beam keeps running through the handler, as on hardware. A held beam
      * cannot satisfy a handler that polls it -- Doom's reads OPVCT to choose
      * its split, then waits for H-blank. */
+    s_interrupt_entry_s = g_cpu.S;
     cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   }
   interp_bridge_set_master_deadline(deadline);
@@ -511,22 +529,36 @@ static bool s_interrupt_suspended;
    * and turns each compiled body into an immediate yield. */
   interp_bridge_set_master_deadline(0);
   const int took_wai = interp_bridge_lle_took_wai();
-  if (took_wai) {
+  if (took_wai && g_cpu.S == entry_s) {
+    /* A handler that restored its entry stack before WAI is using the wait as
+     * a cooperative frame boundary, not a suspended IRQ frame. */
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+  } else if (took_wai) {
     s_interrupt_suspended = true;
     s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
+    s_interrupt_entry_s = entry_s;
+    /* The interrupt that brought us here is not a wake for this WAI. */
+    s_interrupt_wake_armed = false;
   } else if (resuming && completed) {
     /* RTI has now consumed the original interrupt frame. Do not replace the
      * interrupted mainline PC with the old handler continuation. */
     s_interrupt_suspended = false;
     s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
   } else if (!resuming && completed) {
     update_resume_pc();
+    s_interrupt_entry_s = 0;
   }
   if (trace)
     fprintf(stderr,
-            "[interrupt_driver] end completed=%d wai=%d suspended=%d "
-            "continuation=$%06X sp=$%04X cycles=%llu\\n",
-            completed, took_wai, s_interrupt_suspended,
+            "[interrupt_driver] end completed=%d wai=%d balanced_wai=%d "
+            "suspended=%d continuation=$%06X sp=$%04X cycles=%llu\\n",
+            completed, took_wai, took_wai && g_cpu.S == entry_s,
+            s_interrupt_suspended,
             (unsigned)s_interrupt_resume_pc, (unsigned)g_cpu.S,
             (unsigned long long)g_cpu.master_cycles);
 }
@@ -537,13 +569,26 @@ static bool s_interrupt_suspended;
         """    if (!s_wai_halted && !irq_wanted()) {
       interp_bridge_set_master_deadline(frame_end);
 """,
-        """    if (s_interrupt_suspended && irq_line_asserted()) {
-      s_wai_halted = false;
-      run_interrupt(irq_vector(), frame_end);
-      continue;
+        """    if (s_interrupt_suspended) {
+      if (!irq_line_asserted()) s_interrupt_wake_armed = true;
+      if (s_interrupt_wake_armed && irq_line_asserted()) {
+        s_wai_halted = false;
+        s_interrupt_wake_armed = false;
+        run_interrupt(irq_vector(), frame_end);
+        continue;
+      }
     }
     if (!s_interrupt_suspended && !s_wai_halted && !irq_wanted()) {
       interp_bridge_set_master_deadline(frame_end);
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    if (irq_wanted()) {
+      s_wai_halted = false;
+""",
+        """    if (!s_interrupt_suspended && irq_wanted()) {
+      s_wai_halted = false;
 """,
     )
     replace_once(
@@ -558,6 +603,8 @@ static bool s_interrupt_suspended;
   s_wai_halted = false;
   s_interrupt_resume_pc = 0;
   s_interrupt_suspended = false;
+  s_interrupt_entry_s = 0;
+  s_interrupt_wake_armed = false;
 }
 """,
     )
@@ -573,14 +620,22 @@ static bool s_interrupt_suspended;
   s_wai_halted = wai;
 }
 
-void snes_beam_frame_driver_get_interrupt(uint32_t *pc, bool *suspended) {
+void snes_beam_frame_driver_get_interrupt(uint32_t *pc, bool *suspended,
+                                          uint16_t *entry_s,
+                                          bool *wake_armed) {
   *pc = s_interrupt_resume_pc;
   *suspended = s_interrupt_suspended;
+  *entry_s = s_interrupt_entry_s;
+  *wake_armed = s_interrupt_wake_armed;
 }
 
-void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
+void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended,
+                                          uint16_t entry_s,
+                                          bool wake_armed) {
   s_interrupt_resume_pc = pc;
   s_interrupt_suspended = suspended;
+  s_interrupt_entry_s = entry_s;
+  s_interrupt_wake_armed = wake_armed;
 }
 """,
     )
@@ -592,7 +647,8 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
 """,
         """typedef struct {
   uint32_t magic, size, resume_pc, wai_halted;
-  uint32_t interrupt_resume_pc, interrupt_suspended;
+  uint32_t interrupt_resume_pc, interrupt_suspended, interrupt_entry_s;
+  uint32_t interrupt_wake_armed;
 } BeamFrameState;
 """,
     )
@@ -602,6 +658,7 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
       (!s->resume_pc || cpu_pc24_resumable(s->resume_pc));
 """,
         """      s->wai_halted <= 1 && s->interrupt_suspended <= 1 &&
+      s->interrupt_entry_s <= 0xffffu && s->interrupt_wake_armed <= 1 &&
       s->resume_pc <= 0xffffffu && s->interrupt_resume_pc <= 0xffffffu &&
       (!s->resume_pc || cpu_pc24_resumable(s->resume_pc)) &&
       (!s->interrupt_suspended ||
@@ -611,12 +668,12 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
     replace_once(
         "runner/src/beam_frame_driver_state.c",
         "#define BEAM_STATE_MAGIC 0x31534642u /* BFS1 */",
-        "#define BEAM_STATE_MAGIC 0x32534642u /* BFS2 */",
+        "#define BEAM_STATE_MAGIC 0x34534642u /* BFS4 */",
     )
     replace_once(
         "runner/src/beam_frame_driver_state.c",
         'return "beam-frame-state-v1";',
-        'return "beam-frame-state-v2";',
+        'return "beam-frame-state-v4";',
     )
     replace_once(
         "runner/src/beam_frame_driver_state.c",
@@ -625,11 +682,17 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
   state.wai_halted = wai;
 """,
         """  bool wai, interrupt_suspended;
+  uint16_t interrupt_entry_s;
+  bool interrupt_wake_armed;
   snes_beam_frame_driver_get_position(&state.resume_pc, &wai);
   snes_beam_frame_driver_get_interrupt(&state.interrupt_resume_pc,
-                                       &interrupt_suspended);
+                                       &interrupt_suspended,
+                                       &interrupt_entry_s,
+                                       &interrupt_wake_armed);
   state.wai_halted = wai;
   state.interrupt_suspended = interrupt_suspended;
+  state.interrupt_entry_s = interrupt_entry_s;
+  state.interrupt_wake_armed = interrupt_wake_armed;
 """,
     )
     replace_once(
@@ -638,7 +701,9 @@ void snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended) {
 """,
         """  snes_beam_frame_driver_set_position(state.resume_pc, state.wai_halted != 0);
   snes_beam_frame_driver_set_interrupt(state.interrupt_resume_pc,
-                                       state.interrupt_suspended != 0);
+                                       state.interrupt_suspended != 0,
+                                       (uint16_t)state.interrupt_entry_s,
+                                       state.interrupt_wake_armed != 0);
 """,
     )
 
