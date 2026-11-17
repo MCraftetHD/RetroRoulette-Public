@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-69"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-70"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2010,6 +2010,8 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
  *   $0DAE  the fade's counter, $0DB0 the $2106 size it writes, $0DAF its
  *          direction (see above)
  */
+#define RR_SMW_LENT_SLOTS      4u   /* position slots lent at once, see below */
+#define RR_SMW_ROOM_RECORD     0x17BBu /* $05:D8A9: the room the loader chose */
 #define RR_SMW_TRANSITION      0x141Du
 #define RR_SMW_START_FLAG      0x1425u
 #define RR_SMW_SUB_ENTERED     0x1B9Bu
@@ -2039,9 +2041,9 @@ typedef struct RrSmw {
   uint8_t submap_real;  /* $1F11 before we wrote it ($0109 route's ninth) */
   uint8_t submap_sub_real; /* ...and $1F11 + index, before we wrote it    */
   unsigned pos_real;    /* ...and their own position index                */
-  unsigned level_slot;  /* the OW slot whose translevel we lent out       */
-  uint8_t level_real;   /* what it said before we did                     */
-  bool level_lent;      /* it is currently ours                           */
+  bool lent_used[RR_SMW_LENT_SLOTS];   /* the position slots lent out       */
+  unsigned lent_slot[RR_SMW_LENT_SLOTS]; /* ...which ones                   */
+  uint8_t lent_real[RR_SMW_LENT_SLOTS]; /* ...and what they said before     */
   bool held;            /* the aim is still the loader's, in the level    */
   uint8_t held_ninth;   /* the ninth bit the hold re-asserts              */
   uint8_t held_translevel; /* ...and the translevel                          */
@@ -2170,7 +2172,7 @@ static void rr_smw_apply_lives(void) {
  * each plus one high bit each, giving a ten-bit index, and `+$0400` is added
  * when the submap byte for the position is set. `LDA $7E:D000,X` then reads the
  * translevel the map has for that slot -- the level under Mario's feet. */
-static unsigned rr_smw_ow_slot(unsigned sub) {
+static unsigned rr_smw_ow_base(void) {
   unsigned pos = (unsigned)g_snes->ram[RR_SMW_POS] |
                  ((unsigned)g_snes->ram[RR_SMW_POS + 1] << 8);
   unsigned index;
@@ -2181,8 +2183,56 @@ static unsigned rr_smw_ow_slot(unsigned sub) {
   hi = g_snes->ram[RR_SMW_POS_DATA + pos + 2u];
   index = (unsigned)(lo & 0x0Fu) | ((unsigned)(hi & 0x0Fu) << 4) |
           ((unsigned)(lo & 0x10u) << 4) | ((unsigned)(hi & 0x10u) << 5);
+  return index;
+}
+
+static unsigned rr_smw_ow_slot(unsigned sub) {
+  unsigned index = rr_smw_ow_base();
   if (g_snes->ram[RR_SMW_SUBMAP + sub] & 0x0Fu) index += RR_SMW_OW_SUBMAP_BIAS;
   return index;
+}
+
+/* Lend one position slot the stage's translevel, remembering what it said.
+ *
+ * Both halves of the slot are lent -- with and without the $0400 submap bias --
+ * because which half the loader reads is decided by $1F11[$0DD6>>2] at the
+ * moment it runs, and the guest clears that byte itself: $00:A0A0 is
+ * `STZ $1F11`, one instruction before mode $10 starts the next load. A write
+ * from this module happens at a field boundary, so it cannot win that race --
+ * but it does not have to: whichever half is read, it holds the same room. */
+static void rr_smw_lend_slot(unsigned slot, uint8_t value) {
+  unsigned i;
+  unsigned free_slot = RR_SMW_LENT_SLOTS;
+  if (slot >= 0x800u) return;
+  for (i = 0; i < RR_SMW_LENT_SLOTS; i++) {
+    if (s_rr_smw.lent_used[i] && s_rr_smw.lent_slot[i] == slot) {
+      g_snes->ram[RR_SMW_OW_LEVELS + slot] = value;
+      return;
+    }
+    if (!s_rr_smw.lent_used[i] && free_slot == RR_SMW_LENT_SLOTS) free_slot = i;
+  }
+  if (free_slot == RR_SMW_LENT_SLOTS) return;   /* the budget is spent */
+  s_rr_smw.lent_used[free_slot] = true;
+  s_rr_smw.lent_slot[free_slot] = slot;
+  s_rr_smw.lent_real[free_slot] = g_snes->ram[RR_SMW_OW_LEVELS + slot];
+  g_snes->ram[RR_SMW_OW_LEVELS + slot] = value;
+}
+
+static void rr_smw_lend_room(void) {
+  const unsigned base = rr_smw_ow_base();
+  rr_smw_lend_slot(base, s_rr_smw.held_translevel);
+  if (base + RR_SMW_OW_SUBMAP_BIAS < 0x800u)
+    rr_smw_lend_slot(base + RR_SMW_OW_SUBMAP_BIAS, s_rr_smw.held_translevel);
+}
+
+static void rr_smw_unlend_slots(void) {
+  unsigned i;
+  for (i = 0; i < RR_SMW_LENT_SLOTS; i++) {
+    if (!s_rr_smw.lent_used[i]) continue;
+    s_rr_smw.lent_used[i] = false;
+    if (s_rr_smw.lent_slot[i] < 0x800u)
+      g_snes->ram[RR_SMW_OW_LEVELS + s_rr_smw.lent_slot[i]] = s_rr_smw.lent_real[i];
+  }
 }
 
 /* Aim the loader at this stage's room, for the length of the transfer.
@@ -2250,7 +2300,6 @@ static void rr_smw_aim_load(void) {
   const unsigned translevel = (high && room_low == 0) ? 0u
                              : high ? room_low + 0x24u
                                     : room_low;
-  unsigned slot;
   unsigned sub;
 
   if (!s_rr_smw.aimed) {
@@ -2279,19 +2328,11 @@ static void rr_smw_aim_load(void) {
   g_snes->ram[RR_SMW_SUBMAP_HIGH] = ninth;
   g_snes->ram[RR_SMW_SUBMAP_HIGH + 1u] = 0;
 
-  slot = rr_smw_ow_slot(sub);
-  if (slot < 0x800u) {
-    if (!s_rr_smw.level_lent) {
-      s_rr_smw.level_slot = slot;
-      s_rr_smw.level_real = g_snes->ram[RR_SMW_OW_LEVELS + slot];
-      s_rr_smw.level_lent = true;
-    }
-    g_snes->ram[RR_SMW_OW_LEVELS + slot] = (uint8_t)translevel;
-  }
-  g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;    /* "no level named here": plays the music */
   s_rr_smw.held_ninth = ninth;
   s_rr_smw.held_translevel = (uint8_t)translevel;
   s_rr_smw.held = true;
+  rr_smw_lend_room();                     /* both halves of the position slot */
+  g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;    /* "no level named here": plays the music */
 }
 
 /* Hold the room the whole time the run is in it.
@@ -2321,7 +2362,6 @@ static void rr_smw_aim_load(void) {
  * after this module's last write is a room whose ninth bit is gone. */
 static void rr_smw_hold_aim(void) {
   unsigned index;
-  unsigned slot;
   if (!s_rr_smw.held) return;
   /* The index is $0DD6's ($05:D88B), and it is the level's own while the level
    * runs -- the position is zero there, so index 0 is the one a reload reads.
@@ -2334,30 +2374,36 @@ static void rr_smw_hold_aim(void) {
   g_snes->ram[RR_SMW_SUBMAP + s_rr_smw.submap_sub] = s_rr_smw.held_ninth;
   g_snes->ram[RR_SMW_SUBMAP_HIGH] = s_rr_smw.held_ninth;
   g_snes->ram[RR_SMW_SUBMAP_HIGH + 1u] = 0;
-  /* The slot the loader will read for that index, lent the translevel for as
-   * long as the run is in this level. A different index borrows a different
-   * slot, and the one before it goes back first. */
-  slot = rr_smw_ow_slot(index);
-  if (slot >= 0x800u) return;
-  if (!s_rr_smw.level_lent || s_rr_smw.level_slot != slot) {
-    if (s_rr_smw.level_lent && s_rr_smw.level_slot < 0x800u)
-      g_snes->ram[RR_SMW_OW_LEVELS + s_rr_smw.level_slot] = s_rr_smw.level_real;
-    s_rr_smw.level_slot = slot;
-    s_rr_smw.level_real = g_snes->ram[RR_SMW_OW_LEVELS + slot];
-    s_rr_smw.level_lent = true;
-  }
-  g_snes->ram[RR_SMW_OW_LEVELS + slot] = s_rr_smw.held_translevel;
+  /* $0109 stays zero for the whole stay, and it is the byte that decides which
+   * room a load inside the level gets.
+   *
+   *   $05:D842  LDY #$00 / LDA $0109 / BNE $D8A2
+   *             nonzero: $0109 IS the room, and the overworld table is not read
+   *             zero: the room comes from $7E:D000, which is lent above
+   *
+   *   $00:A096  mode $0C (the transition a level makes when it ends)
+   *             nonzero: STZ $1F11 (the ninth bit), STA $0100 = $10 -- it
+   *                      re-enters the same level with the bit wiped
+   *             zero:    $00:A0B0, the return-to-overworld setup
+   *
+   * Restored on the level's first field, the game's own $E9 was both: room
+   * $0C5 ($E9 - $24, which the load trace shows as $0E=$C5) for every door,
+   * pipe and death inside the level, and the re-entry branch above for every
+   * clear. Zero is also the value the music wants -- $00:96BE and $00:971A both
+   * play on zero, only $E9 is the other one -- so a level entered this way
+   * starts with its own track. */
+  g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;
+  rr_smw_lend_room();
 }
 
 /* The run is back on the map: the loader's levers are the map's again, and the
  * map is about to read $1F11 itself ($05:D88B adds $0400 out of it). */
 static void rr_smw_release_aim(void) {
   s_rr_smw.held = false;
-  if (s_rr_smw.level_lent) {
-    s_rr_smw.level_lent = false;
-    if (s_rr_smw.level_slot < 0x800u)
-      g_snes->ram[RR_SMW_OW_LEVELS + s_rr_smw.level_slot] = s_rr_smw.level_real;
-  }
+  rr_smw_unlend_slots();
+  g_snes->ram[RR_SMW_POS] = (uint8_t)(s_rr_smw.pos_real & 0xFFu);
+  g_snes->ram[RR_SMW_POS + 1] = (uint8_t)(s_rr_smw.pos_real >> 8);
+  g_snes->ram[RR_SMW_LOAD_ORIGIN] = s_rr_smw.origin_real;
   if (s_rr_smw.submap_saved) {
     s_rr_smw.submap_saved = false;
     g_snes->ram[RR_SMW_SUBMAP + s_rr_smw.submap_sub] = s_rr_smw.submap_sub_real;
@@ -2370,20 +2416,16 @@ static void rr_smw_release_aim(void) {
   }
 }
 
-/* The level's first field: the aim stops being the transfer's and becomes the
- * stay's.
+/* The level's first field.
  *
- * $0109 and the overworld position are the map's, and go back now -- $0109 is a
- * music lever in the loader ($00:971B) and has no business standing in a level
- * that is already running. The room's three bytes (the position slot, $1F11 and
- * $13C3) do not, because the level derives its next room out of them itself:
- * see rr_smw_hold_aim. They are released when the run is back on the map. */
+ * Nothing is written here any more, and that is the whole of it. This used to be
+ * where the aim was handed back: $0109 and the overworld position to the map,
+ * and $1F11/$13C3 either here (slice 67) or on the map (slice 69). Every one of
+ * those restores was a room the level would then load for itself and get wrong,
+ * because the loader and the mode machine both read these bytes while the run is
+ * inside the level: see rr_smw_hold_aim. The map gets them back on the map. */
 static void rr_smw_release_load(void) {
-  if (!s_rr_smw.aimed) return;
   s_rr_smw.aimed = false;
-  g_snes->ram[RR_SMW_POS] = (uint8_t)(s_rr_smw.pos_real & 0xFFu);
-  g_snes->ram[RR_SMW_POS + 1] = (uint8_t)(s_rr_smw.pos_real >> 8);
-  g_snes->ram[RR_SMW_LOAD_ORIGIN] = s_rr_smw.origin_real;
 }
 
 /* One line per change of $0100: the mode machine's own inputs.
@@ -2480,7 +2522,7 @@ static void rr_smw_trace_load(uint8_t mode) {
           "[rr_smw] load%s: mode=$%02X game[$141A=$%02X $0109=$%02X "
           "sec=$%02X/$%02X] pos=$%04X "
           "sub[$%u]=$%02X slot=$%03X screen=$%02X exit=$%02X $0E=$%02X $0F=$%02X "
-          "$13BF=$%02X $0DDA=$%02X $1DFF=$%02X%s\n",
+          "$13BF=$%02X $17BB=$%02X $0DDA=$%02X $1DFF=$%02X%s\n",
           s_rr_smw.from_map ? "" : " (not the map's)",
           mode, s_rr_smw.raw_entry, s_rr_smw.raw_origin,
           (unsigned)g_snes->ram[RR_SMW_SUB_EXIT],
@@ -2489,6 +2531,7 @@ static void rr_smw_trace_load(uint8_t mode) {
           g_snes->ram[RR_SMW_SUBMAP + index], rr_smw_ow_slot(index), screen,
           g_snes->ram[RR_SMW_EXIT_TABLE + screen], room_lo,
           room_hi, g_snes->ram[RR_SMW_TRANSLEVEL],
+          (unsigned)g_snes->ram[RR_SMW_ROOM_RECORD],
           g_snes->ram[RR_SMW_MUSIC], g_snes->ram[RR_SMW_MUSIC_SENT],
           room_changed ? "" : " (same room as the last load)");
   fflush(stderr);
@@ -2572,12 +2615,12 @@ static void rr_smw_note_level(uint8_t mode) {
                 (ninth << 8));
   fprintf(stderr,
           "[rr_smw] level: asked $%03X, $13BF=$%02X -> $%03X (%s); ninth bit "
-          "$1F11[$%X]=$%02X ($13C3=$%02X) makes the room $%03X%s\n",
+          "$1F11[$%X]=$%02X ($13C3=$%02X) makes the room $%03X, $17BB=$%02X%s\n",
           s_rr_smw.target_level, translevel, room,
           room == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH",
           ninth_index, (unsigned)g_snes->ram[RR_SMW_SUBMAP + ninth_index],
           (unsigned)g_snes->ram[RR_SMW_SUBMAP_HIGH],
-          ninth_room,
+          ninth_room, (unsigned)g_snes->ram[RR_SMW_ROOM_RECORD],
           ninth_room == (unsigned)s_rr_smw.target_level ? "" : "  <- not this stage's");
   fflush(stderr);
 }
