@@ -190,7 +190,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
         emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
-_FRAMEWORK_PATCH_REVISION = "rr-wai-interrupt-2"
+_FRAMEWORK_PATCH_REVISION = "rr-wai-trace-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -207,6 +207,15 @@ def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
 
     replace_once(
         "runner/src/snes/interp_bridge.c",
+        """         * Only yield from scheduler/quiescent runs — never from a host
+         * interrupt handler (stop_on_rti), where nested delivery isn't set up. */
+""",
+        """         * Scheduler and interrupt hosts preserve their respective
+         * continuations when WAI yields back to them. */
+""",
+    )
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
         """        if (in.waiting) {
             in.waiting = false;
             if (auto_quiescent || yield_pc) {
@@ -221,6 +230,21 @@ def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
         """        if (in.waiting) {
             in.waiting = false;
             if (auto_quiescent || yield_pc || stop_on_rti) {
+                static unsigned s_wai_trace_count;
+                if (getenv("RR_VERBOSE") && s_wai_trace_count < 128) {
+                    s_wai_trace_count++;
+                    fprintf(stderr,
+                            "[wai_trace] kind=%s entry=$%06X pc=$%06X "
+                            "resume=$%06X stop_on_rti=%d sched=%d depth=%d "
+                            "sp=$%04X cycles=%llu\\n",
+                            stop_on_rti ? "interrupt" :
+                                (auto_quiescent ? "scheduler" : "yield"),
+                            (unsigned)entry_pc24, (unsigned)pc_before,
+                            (unsigned)(((uint32_t)in.k << 16) | in.pc),
+                            stop_on_rti, s_lle_sched_depth,
+                            s_interp_bridge_depth, (unsigned)in.sp,
+                            (unsigned long long)cpu->master_cycles);
+                }
                 /* The interrupt host retains the architectural stack frame
                  * and resumes this continuation on the next wake event. */
                 lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_WAI, in.sp);
@@ -243,6 +267,61 @@ def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
 """,
     )
 
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """        if (s_cap_reports < 32) {
+            const uint32_t last_pc = ((uint32_t)in.k << 16) | in.pc;
+            s_cap_reports++;
+            fprintf(stderr,
+""",
+        """        if (s_cap_reports < 32) {
+            const uint32_t last_pc = ((uint32_t)in.k << 16) | in.pc;
+            s_cap_reports++;
+            if (getenv("RR_VERBOSE")) {
+                fprintf(stderr,
+                        "[interp_context] entry=$%06X depth=%d sched=%d "
+                        "stop_on_rti=%d yield_pc=$%06X cycles=%llu\\n",
+                        (unsigned)entry_pc24, s_interp_bridge_depth,
+                        s_lle_sched_depth, stop_on_rti, (unsigned)yield_pc,
+                        (unsigned long long)cpu->master_cycles);
+            }
+            fprintf(stderr,
+""",
+    )
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """    ppudma_note_interrupt(g_snes && g_snes->inNmi);
+    return interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
+                                 0, 0, 0, 0, NULL, 0, 1);
+""",
+        """    ppudma_note_interrupt(g_snes && g_snes->inNmi);
+    static unsigned s_interrupt_trace_count;
+    const int trace = getenv(\"RR_VERBOSE\") != NULL &&
+                      s_interrupt_trace_count < 128;
+    if (trace) {
+        s_interrupt_trace_count++;
+        fprintf(stderr,
+                \"[interrupt_trace] begin kind=%s vector=$%06X sp=$%04X \"
+                \"I=%u cycles=%llu\\n\",
+                g_snes && g_snes->inNmi ? \"NMI\" : \"IRQ\",
+                (unsigned)entry_pc24, (unsigned)cpu->S,
+                (unsigned)cpu->_flag_I,
+                (unsigned long long)cpu->master_cycles);
+    }
+    const int result = interp_bridge_run_ex2(
+        cpu, entry_pc24, cpu->S, NULL, NULL, 0, 0, 0, 0, NULL, 0, 1);
+    if (trace) {
+        fprintf(stderr,
+                \"[interrupt_trace] end kind=%s vector=$%06X result=%d \"
+                \"wai_pending=%d resume=$%06X sp=$%04X cycles=%llu\\n\",
+                g_snes && g_snes->inNmi ? \"NMI\" : \"IRQ\",
+                (unsigned)entry_pc24, result, s_lle_wai_yield,
+                (unsigned)s_lle_resume_pc24, (unsigned)cpu->S,
+                (unsigned long long)cpu->master_cycles);
+    }
+    return result;
+""",
+    )
     replace_once(
         "runner/src/snes/interp_bridge.h",
         """/* True if the most recent auto-quiescent yield was a 65816 WAI. The host
@@ -364,6 +443,11 @@ const RtlGameInfo *snes_generic_frame_driver_game_info""",
 const RtlGameInfo *snes_generic_frame_driver_game_info""",
     )
     replace_once(
+        "runner/src/beam_frame_driver.c",
+        "#include <stdbool.h>\n#include <stdint.h>\n",
+        "#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n",
+    )
+    replace_once(
         "runner/src/beam_frame_driver.h",
         "void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);\nvoid snes_beam_frame_driver_set_position(uint32_t pc, bool wai);\n",
         "void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);\nvoid snes_beam_frame_driver_set_position(uint32_t pc, bool wai);\nvoid snes_beam_frame_driver_get_interrupt(uint32_t *pc, bool *suspended);\nvoid snes_beam_frame_driver_set_interrupt(uint32_t pc, bool suspended);\n",
@@ -399,7 +483,20 @@ static bool s_interrupt_suspended;
 }
 """,
         """static void run_interrupt(uint32_t vector, uint64_t deadline) {
+  static unsigned s_trace_count;
+  const int trace = getenv("RR_VERBOSE") != NULL && s_trace_count < 128;
   const bool resuming = s_interrupt_suspended;
+  if (trace) {
+    s_trace_count++;
+    fprintf(stderr,
+            "[interrupt_driver] begin source=%s resume=%d entry=$%06X "
+            "guest_pc=$%06X sp=$%04X cycles=%llu deadline=%llu\\n",
+            g_snes->inNmi ? "NMI" : "IRQ", resuming,
+            (unsigned)(resuming ? s_interrupt_resume_pc : vector),
+            (unsigned)s_resume_pc, (unsigned)g_cpu.S,
+            (unsigned long long)g_cpu.master_cycles,
+            (unsigned long long)deadline);
+  }
   if (resuming) {
     vector = s_interrupt_resume_pc;
   } else {
@@ -413,7 +510,8 @@ static bool s_interrupt_suspended;
   /* A deadline left armed stays true for every AOT block prologue afterwards
    * and turns each compiled body into an immediate yield. */
   interp_bridge_set_master_deadline(0);
-  if (interp_bridge_lle_took_wai()) {
+  const int took_wai = interp_bridge_lle_took_wai();
+  if (took_wai) {
     s_interrupt_suspended = true;
     s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
   } else if (resuming && completed) {
@@ -424,6 +522,13 @@ static bool s_interrupt_suspended;
   } else if (!resuming && completed) {
     update_resume_pc();
   }
+  if (trace)
+    fprintf(stderr,
+            "[interrupt_driver] end completed=%d wai=%d suspended=%d "
+            "continuation=$%06X sp=$%04X cycles=%llu\\n",
+            completed, took_wai, s_interrupt_suspended,
+            (unsigned)s_interrupt_resume_pc, (unsigned)g_cpu.S,
+            (unsigned long long)g_cpu.master_cycles);
 }
 """,
     )
