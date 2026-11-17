@@ -95,19 +95,55 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def configure_msvc_rust_linker(env: dict[str, str]) -> None:
-    """Pin Cargo to the Visual Studio linker even when Git Bash prepends usr/bin."""
-    if os.name != "nt":
-        return
-    compiler = shutil.which("cl.exe", path=env.get("PATH"))
-    if not compiler:
-        raise RuntimeError("MSVC cl.exe was not found in the native build worker PATH.")
-    linker = pathlib.Path(compiler).with_name("link.exe")
-    if not linker.is_file():
-        raise RuntimeError(f"The matching MSVC linker is missing beside cl.exe: {linker}")
-    linker = linker.resolve()
-    env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = str(linker)
-    emit(f"Using MSVC linker for Rust builds: {linker}")
+def configure_rust_build_environment(env: dict[str, str]) -> None:
+    """Expose Rustup's Cargo to GUI-launched builds and select MSVC's linker."""
+    cargo = shutil.which("cargo", path=env.get("PATH"))
+    cargo_homes: list[pathlib.Path] = []
+    if env.get("CARGO_HOME"):
+        cargo_homes.append(pathlib.Path(env["CARGO_HOME"]))
+    for variable in ("HOME", "USERPROFILE"):
+        if env.get(variable):
+            cargo_homes.append(pathlib.Path(env[variable]) / ".cargo")
+    try:
+        cargo_homes.append(pathlib.Path.home() / ".cargo")
+    except (OSError, RuntimeError):
+        pass
+
+    if not cargo:
+        executable_names = ("cargo.exe", "cargo") if os.name == "nt" else ("cargo",)
+        seen: set[pathlib.Path] = set()
+        for cargo_home in cargo_homes:
+            if cargo_home in seen:
+                continue
+            seen.add(cargo_home)
+            for executable in executable_names:
+                candidate = cargo_home / "bin" / executable
+                if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+                    cargo = str(candidate)
+                    current_path = env.get("PATH", "")
+                    env["PATH"] = str(candidate.parent) + (os.pathsep + current_path if current_path else "")
+                    break
+            if cargo:
+                break
+
+    if not cargo:
+        raise RuntimeError(
+            "Cargo was not found on PATH or in the standard Rustup install location "
+            "(~/.cargo/bin). Install Rust with rustup (https://rustup.rs/), then restart "
+            "Retro Roulette and retry the SNES build."
+        )
+    emit(f"Using Cargo for Rust builds: {pathlib.Path(cargo).resolve()}")
+
+    if os.name == "nt":
+        compiler = shutil.which("cl.exe", path=env.get("PATH"))
+        if not compiler:
+            raise RuntimeError("MSVC cl.exe was not found in the native build worker PATH.")
+        linker = pathlib.Path(compiler).with_name("link.exe")
+        if not linker.is_file():
+            raise RuntimeError(f"The matching MSVC linker is missing beside cl.exe: {linker}")
+        linker = linker.resolve()
+        env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = str(linker)
+        emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
@@ -210,7 +246,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env["SNESRECOMP_ROOT"] = tool_path(framework)
-    configure_msvc_rust_linker(env)
+    configure_rust_build_environment(env)
     run([bash, tool_path(project / "tools" / "regen.sh"), "--rom", tool_path(rom)], project, env)
     generated_dir = project / "src" / "gen"
     generated_manifest = generated_dir / ".retro-roulette-rom-sha256"
