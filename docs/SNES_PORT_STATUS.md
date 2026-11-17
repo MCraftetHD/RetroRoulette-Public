@@ -438,8 +438,11 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
 that table, `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
 table, `rr-interrupt-slice-61` (launcher 0.14.54) is the one that stops pointing
-it, and `rr-interrupt-slice-62` (launcher 0.14.55) is the one that stops
-substituting frames and reads the room's ninth bit out of `$1F11` per player;
+it, `rr-interrupt-slice-62` (launcher 0.14.55) is the one that stops
+substituting frames and reads the room's ninth bit out of `$1F11` per player, and
+`rr-interrupt-slice-63` (launcher 0.14.56) makes the load trace name a load that
+moves the room, refuses a clear that was standing before the level started, and
+diffs the pair of frames behind a two-frame strobe;
 launcher 0.14.49 changes only the level pool and the line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
 behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
 which emits the block at the head of this section into `beam_frame_driver.c` and
@@ -661,6 +664,65 @@ What reaches the screen is now exactly the field the guest drew, and the
 controller is the player's on every field. If a transition still flickers it is
 the guest's own blanking, and the answer is to run the guest *faster* through
 those fields, not to paint over them.
+
+### What 0.14.56 changes, and why it is not another diagnostic
+
+The 0.14.55 log answered the question it was built to answer — every level
+entry was the room that was asked for — and the symptom came back anyway, so
+this revision changes behaviour in two places and only widens the log where the
+log was structurally blind.
+
+**A load that moves the room was being dropped.** The load trace printed three
+lines per game mode and then went quiet for that mode. Every load a level makes
+runs in the same two modes, so the load that decides a fortress is over and
+hands the run on — the switch-palace load this port keeps being reported for —
+was the fourth in its mode and was never printed. A support log could therefore
+show a room nobody asked for with no line saying which load chose it. A load
+that changes `$0E`/`$0F` is now always reported; the per-mode cap only quiets a
+load that repeats itself. The line also carries the two secondary-exit bytes
+(`$1B93`/`$1B95`), because `$05:D7D4 LDA $1B93 / BEQ $D83B` picks the remap
+through `$05:F800` *before* `$0E` is turned into level data:
+
+```
+[rr_smw] load (not the map's): mode=$13 game[$141A=$00 $0109=$E9 sec=$00/$00] pos=$0000 sub[0]=$00 slot=$076 screen=$00 exit=$00 $0E=$14 $0F=$00 $13BF=$00 $0DDA=$02 $1DFF=$80
+```
+
+**A clear that was standing when the level started is not a clear.** `$1493`
+(the goaltape/keyhole flag) and `$0DD5` (the exit type) are the level's *result*:
+the level writes both at its end, the launcher advances on them, and nothing
+checked that the level had run. A pair left standing from the previous level —
+or the map's own exit type — read as "this stage is finished" on its first
+field, which is the shape of *"the level ends by itself a second after it
+starts"*. Two guards, neither of them a write to the loader's levers:
+
+- on an entry field, a `$1493`/`$0DD5` pair that is already nonzero is reported
+  and cleared, and a normal entry (both zero, which is every entry seen so far)
+  writes nothing at all;
+- `level_complete` is only believed after the level has run 30 fields — half a
+  second, past the fade-in and the first input.
+
+Both are in the module's own state: `rr_smw_note_entry` and a field count in
+`RrSmw`, reset when the map is drawn again.
+
+**The strobe's pixels are now named.** A visible two-frame strobe is, in the
+log, only two hashes in a 1,2,1,2 cycle, and the 0.14.55 log has exactly that —
+two pictures alternating for a hundred fields while `[frame-state]` reported one
+unchanged register baseline and `[raster]` one unchanged journal. Which *pixels*
+differ decides the owner: every row is the field model, a band is HDMA or the
+raster journal, a small box is a sprite or the OAM ring, and the three have
+nothing in common. `rr_frame_cycle_observe` keeps the last two pictures and, when
+the cycle is confirmed, diffs the pair and prints the rows that differ with the
+column span each differs over (eight reports per process, inside the frame-trace
+window):
+
+```
+[frame-cycle] row=8 x=96..160 bytes=256
+[frame-cycle] n=392 pair=9ae5883a4825fa55/b7071ff36755537f rows=2 of 224 bytes=512 first_row=8 last_row=209
+```
+
+That is the smallest thing that turns "it flickers" into a fix with an owner,
+and it is deliberately not a cover: nothing is substituted for the guest's
+frame.
 
 ### Where the room comes from
 

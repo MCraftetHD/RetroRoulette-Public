@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-62"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-63"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1055,6 +1055,156 @@ void rr_apu_read_observe(uint16_t adr, uint8_t value) {
 """
 
 
+def patch_framework_frame_cycle_trace(framework: pathlib.Path) -> None:
+    """Name the pixels that alternate between two frames.
+
+    A two-frame strobe is visible on the screen and, in the log, is only two
+    hashes in a 1,2,1,2 cycle. That is not enough to fix it: the picture can be
+    rendered two ways by the field model (whole rows), by HDMA or the raster
+    journal (a band), or by a sprite or the OAM ring (a small box), and the
+    three have nothing in common. The last log carried exactly that -- two
+    hashes alternating for a hundred fields on a screen whose display registers
+    and raster journal never changed -- and no way to tell which.
+
+    So the last two pictures are kept and, once a cycle is confirmed, the pair
+    that alternates is diffed: how many rows differ, which ones, and the column
+    span each differs over. Bounded to eight reports per process and gated on
+    the frame trace, so a support log gains a handful of lines.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''#include "beam_frame_driver.h"
+''',
+        '''#include "beam_frame_driver.h"
+
+#include <string.h>
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "static void rr_frame_trace_pixels(const Ppu *ppu) {\n",
+        '''/* Retro Roulette: name the pixels that alternate between two frames.
+ *
+ * Two hashes in a 1,2,1,2 cycle on a screen whose display registers and raster
+ * journal never change is one picture rendered two ways. WHICH pixels differ
+ * names the owner: every row points at the field model, a band at HDMA or the
+ * raster journal, a small box at a sprite or the OAM ring. The hash says only
+ * that the picture moved, and the three cases have nothing in common.
+ *
+ * The last two pictures are kept and, once the cycle is confirmed, the pair
+ * that alternates is diffed and the rows that differ are reported with the
+ * column span each differs over. Bounded: eight reports per process, and it
+ * only runs inside the frame-trace window. */
+static uint8_t *s_rr_cycle_prev;    /* the field before this one            */
+static uint8_t *s_rr_cycle_prev2;   /* ...and the field before that         */
+static size_t   s_rr_cycle_bytes;
+static unsigned long long s_rr_cycle_hash[4];   /* newest first */
+static unsigned s_rr_cycle_n[4];
+static unsigned s_rr_cycle_seen;
+static unsigned s_rr_cycle_reports;
+
+static void rr_frame_cycle_observe(const Ppu *ppu, uint64_t hash, size_t bytes) {
+  const unsigned pitch = ppu ? (unsigned)ppu->renderPitch : 0u;
+  const uint8_t *cur = ppu ? ppu->renderBuffer : NULL;
+  unsigned i;
+  if (!ppu || !cur || pitch < 256u || bytes == 0) return;
+  if (s_rr_cycle_reports >= 8u) return;
+  if (s_rr_cycle_bytes != bytes) {
+    free(s_rr_cycle_prev);
+    free(s_rr_cycle_prev2);
+    s_rr_cycle_prev = (uint8_t *)malloc(bytes);
+    s_rr_cycle_prev2 = (uint8_t *)malloc(bytes);
+    if (!s_rr_cycle_prev || !s_rr_cycle_prev2) {
+      free(s_rr_cycle_prev);
+      free(s_rr_cycle_prev2);
+      s_rr_cycle_prev = NULL;
+      s_rr_cycle_prev2 = NULL;
+      s_rr_cycle_bytes = 0;
+      return;
+    }
+    s_rr_cycle_bytes = bytes;
+    s_rr_cycle_seen = 0;
+  }
+  for (i = 3; i > 0; --i) {
+    s_rr_cycle_hash[i] = s_rr_cycle_hash[i - 1];
+    s_rr_cycle_n[i] = s_rr_cycle_n[i - 1];
+  }
+  s_rr_cycle_hash[0] = hash;
+  s_rr_cycle_n[0] = s_rr_trace_frame;
+  if (++s_rr_cycle_seen >= 4u &&
+      s_rr_cycle_n[1] + 1u == s_rr_cycle_n[0] &&
+      s_rr_cycle_n[2] + 2u == s_rr_cycle_n[0] &&
+      s_rr_cycle_n[3] + 3u == s_rr_cycle_n[0] &&
+      s_rr_cycle_hash[0] == s_rr_cycle_hash[2] &&
+      s_rr_cycle_hash[1] == s_rr_cycle_hash[3] &&
+      s_rr_cycle_hash[0] != s_rr_cycle_hash[1]) {
+    const unsigned per_pixel = pitch / 256u;   /* four bytes per pixel here */
+    const unsigned rows = (unsigned)(bytes / (size_t)pitch);
+    unsigned row, rows_diff = 0, first_row = 0, last_row = 0, printed = 0;
+    unsigned long total = 0;
+    s_rr_cycle_reports++;
+    for (row = 0; row < rows; ++row) {
+      const size_t base = (size_t)row * (size_t)pitch;
+      unsigned col, n_diff = 0, first_col = 0, last_col = 0;
+      for (col = 0; col < pitch; ++col) {
+        if (s_rr_cycle_prev[base + col] == s_rr_cycle_prev2[base + col]) continue;
+        if (!n_diff) first_col = col;
+        last_col = col;
+        n_diff++;
+      }
+      if (!n_diff) continue;
+      total += n_diff;
+      if (!rows_diff) first_row = row;
+      last_row = row;
+      rows_diff++;
+      if (printed < 8u) {
+        printed++;
+        fprintf(stderr, "[frame-cycle] row=%u x=%u..%u bytes=%u\\n",
+                row, first_col / per_pixel, last_col / per_pixel, n_diff);
+      }
+    }
+    fprintf(stderr,
+            "[frame-cycle] n=%u pair=%016llx/%016llx rows=%u of %u bytes=%lu "
+            "first_row=%u last_row=%u\\n",
+            s_rr_cycle_n[0], (unsigned long long)s_rr_cycle_hash[0],
+            (unsigned long long)s_rr_cycle_hash[1], rows_diff, rows, total,
+            first_row, last_row);
+    fflush(stderr);
+    /* One report per screen: the next cycle is a new question. */
+    s_rr_cycle_seen = 0;
+  }
+  /* Rotate: the previous picture becomes prev2, this one becomes previous. */
+  memcpy(s_rr_cycle_prev2, s_rr_cycle_prev, bytes);
+  memcpy(s_rr_cycle_prev, cur, bytes);
+}
+
+static void rr_frame_trace_pixels(const Ppu *ppu) {
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  {
+    /* Retro Roulette: a frozen hash repeated every frame is the log's bulk.
+''',
+        '''  rr_frame_cycle_observe(ppu, hash, bytes);
+  {
+    /* Retro Roulette: a frozen hash repeated every frame is the log's bulk.
+''',
+    )
+
+
 def patch_framework_apu_poll_trace(framework: pathlib.Path) -> None:
     """Report an APU port poll that stops changing value.
 
@@ -1623,6 +1773,11 @@ typedef struct RrSmw {
   uint8_t trace_mode;   /* the mode the load trace last spoke for          */
   unsigned trace_count; /* fields traced in this mode                      */
   unsigned load_notes;  /* load lines already printed                      */
+  bool trace_room_seen; /* the room of the last reported load is known     */
+  uint8_t trace_room_lo;/* ...its low 8 bits                                */
+  uint8_t trace_room_hi;/* ...and its ninth                                */
+  unsigned level_fields;/* fields the running level has been given         */
+  bool entry_checked;   /* the level's first field has been looked at      */
   bool completed;       /* a clear has been reported                      */
   bool lives_set;       /* the run's lives have been written, once        */
 } RrSmw;
@@ -1857,31 +2012,52 @@ static void rr_smw_release_load(void) {
   g_snes->ram[RR_SMW_LOAD_ORIGIN] = s_rr_smw.origin_real;
 }
 
-/* What the loader was looking at, in the fields it looks. Three lines per mode
- * change and no more: enough to see the two questions and the answer, without
- * turning a fade into a trace. */
+/* What the loader was looking at, in the fields it looks.
+ *
+ * Three lines per mode used to be the whole budget, and the mode is the same
+ * for every load the level makes: a room chosen LATER in the same mode was
+ * dropped, which is exactly the case the palace report needs -- the load that
+ * decides a fortress is over and hands the run to a switch palace happens in
+ * the same mode as the fortress's own entry. A log could therefore show a room
+ * nobody asked for with no line saying which load chose it. A load that moves
+ * the room is now always reported; the per-mode cap only quiets a load that
+ * repeats itself, which is the case it was written for. */
 static void rr_smw_trace_load(uint8_t mode) {
   const unsigned pos = (unsigned)g_snes->ram[RR_SMW_POS] |
                        ((unsigned)g_snes->ram[RR_SMW_POS + 1] << 8);
   const unsigned index = (pos >> 2) & 0x07u;
   const uint8_t screen = g_snes->ram[RR_SMW_SCREEN];
+  const uint8_t room_lo = g_snes->ram[RR_SMW_ROOM];
+  const uint8_t room_hi = g_snes->ram[RR_SMW_ROOM_HI];
+  const bool room_changed = !s_rr_smw.trace_room_seen ||
+                            room_lo != s_rr_smw.trace_room_lo ||
+                            room_hi != s_rr_smw.trace_room_hi;
   if (mode != s_rr_smw.trace_mode) {
     s_rr_smw.trace_mode = mode;
     s_rr_smw.trace_count = 0;
   }
-  if (s_rr_smw.trace_count >= 3u || s_rr_smw.load_notes >= 48u) return;
+  if (!room_changed && s_rr_smw.trace_count >= 3u) return;
+  if (s_rr_smw.load_notes >= 512u) return;
   s_rr_smw.trace_count++;
   s_rr_smw.load_notes++;
+  s_rr_smw.trace_room_seen = true;
+  s_rr_smw.trace_room_lo = room_lo;
+  s_rr_smw.trace_room_hi = room_hi;
   fprintf(stderr,
-          "[rr_smw] load%s: mode=$%02X game[$141A=$%02X $0109=$%02X] pos=$%04X "
+          "[rr_smw] load%s: mode=$%02X game[$141A=$%02X $0109=$%02X "
+          "sec=$%02X/$%02X] pos=$%04X "
           "sub[$%u]=$%02X slot=$%03X screen=$%02X exit=$%02X $0E=$%02X $0F=$%02X "
-          "$13BF=$%02X $0DDA=$%02X $1DFF=$%02X\n",
+          "$13BF=$%02X $0DDA=$%02X $1DFF=$%02X%s\n",
           s_rr_smw.from_map ? "" : " (not the map's)",
-          mode, s_rr_smw.raw_entry, s_rr_smw.raw_origin, pos, index,
+          mode, s_rr_smw.raw_entry, s_rr_smw.raw_origin,
+          (unsigned)g_snes->ram[RR_SMW_SUB_EXIT],
+          (unsigned)g_snes->ram[RR_SMW_SUB_EXIT2],
+          pos, index,
           g_snes->ram[RR_SMW_SUBMAP + index], rr_smw_ow_slot(index), screen,
-          g_snes->ram[RR_SMW_EXIT_TABLE + screen], g_snes->ram[RR_SMW_ROOM],
-          g_snes->ram[RR_SMW_ROOM_HI], g_snes->ram[RR_SMW_TRANSLEVEL],
-          g_snes->ram[RR_SMW_MUSIC], g_snes->ram[RR_SMW_MUSIC_SENT]);
+          g_snes->ram[RR_SMW_EXIT_TABLE + screen], room_lo,
+          room_hi, g_snes->ram[RR_SMW_TRANSLEVEL],
+          g_snes->ram[RR_SMW_MUSIC], g_snes->ram[RR_SMW_MUSIC_SENT],
+          room_changed ? "" : " (same room as the last load)");
   fflush(stderr);
 }
 
@@ -2070,14 +2246,28 @@ static void rr_smw_track_map(uint8_t mode) {
     s_rr_smw.completed = false;
     s_rr_smw.music_checks = 0;
     s_rr_smw.clock_set = false;
+    /* A new entry: its own field count and its own first field. */
+    s_rr_smw.level_fields = 0;
+    s_rr_smw.entry_checked = false;
   }
 }
 
 /* ── a clear ────────────────────────────────────────────────────────────── */
 
+/* A level that reports a clear before it has played one is not a clear.
+ *
+ * $1493 is the goaltape/keyhole flag and $0DD5 is the level's exit type; the
+ * level sets both at its own end and the launcher advances on them. Nothing
+ * checked that the level had actually run, so a value left standing from the
+ * previous level -- or the map's own exit type -- read as "this level is
+ * finished" on its first field. That is the shape of the report this run
+ * carries: a stage that ends by itself a second after it starts. Half a second
+ * is the smallest window that cannot be a load: the level has faded in and
+ * taken input by then. */
 static void rr_smw_note_clear(uint8_t mode) {
   if (!s_rr_smw.auto_advance || s_rr_smw.completed) return;
   if (mode != RR_SMW_MODE_LEVEL) return;
+  if (s_rr_smw.level_fields < 30u) return;
   if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x01 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x02)
@@ -2085,6 +2275,31 @@ static void rr_smw_note_clear(uint8_t mode) {
   s_rr_smw.completed = true;
   printf("[rr_smw] level_complete\n");
   fflush(stdout);
+}
+
+/* The level's first field: say so if a clear was already standing there, and
+ * take it back. Nothing in the loader's own levers is touched -- $1493 and
+ * $0DD5 are the level's result, not its input, and a level that has just been
+ * entered has no result yet.
+ *
+ * The write only happens when the value is already nonzero, so a normal entry
+ * -- the case every run has had -- writes nothing at all. */
+static void rr_smw_note_entry(uint8_t mode) {
+  if (mode != RR_SMW_MODE_LEVEL) return;
+  s_rr_smw.level_fields++;
+  if (s_rr_smw.entry_checked) return;
+  s_rr_smw.entry_checked = true;
+  if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 &&
+      g_snes->ram[RR_SMW_EXIT_TYPE] == 0)
+    return;
+  fprintf(stderr,
+          "[rr_smw] entry: a clear was standing before the level started "
+          "($1493=$%02X $0DD5=$%02X), cleared\n",
+          (unsigned)g_snes->ram[RR_SMW_CLEAR_FLAG],
+          (unsigned)g_snes->ram[RR_SMW_EXIT_TYPE]);
+  fflush(stderr);
+  g_snes->ram[RR_SMW_CLEAR_FLAG] = 0;
+  g_snes->ram[RR_SMW_EXIT_TYPE] = 0;
 }
 
 /* ── one field ──────────────────────────────────────────────────────────── */
@@ -2141,6 +2356,7 @@ static void rr_smw_step(void) {
     rr_smw_apply_lives();
     rr_smw_apply_music(mode);
     rr_smw_apply_clock(mode);
+    rr_smw_note_entry(mode);
   }
 
   rr_smw_note_clear(mode);
@@ -4290,6 +4506,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_guest_heartbeat(temporary)
     patch_framework_smw_host(temporary)
     patch_framework_interrupt_slice(temporary)
+    patch_framework_frame_cycle_trace(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
