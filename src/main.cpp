@@ -3884,10 +3884,6 @@ private:
             genreFilter_->addItem(genreName, genreName);
         }
         addFilter(0, 1, "CONSOLE", consoleFilter_);
-        
-            genreFilter_->addItem(genreName, genreName);
-        }
-        addFilter(0, 1, "CONSOLE", consoleFilter_);
         addFilter(0, 2, "PUBLISHER", publisherFilter_);
         addFilter(0, 3, "SERIES", seriesFilter_);
         addFilter(1, 0, "RELEASE FROM", yearFromFilter_);
