@@ -2739,8 +2739,8 @@ private:
                     // Valley of Bowser
                     0x116, 0x115, 0x113, 0x110, 0x10F,
                     // Star World & Special World
-                    0x136, 0x134, 0x132, 0x130, 0x12E,
-                    0x12A, 0x129, 0x128, 0x127, 0x126, 0x125
+                    0x136, 0x134, 0x132, 0x130,
+                    0x12A, 0x128, 0x127, 0x126, 0x125
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 static QSet<int> s_usedSmwLevels;
