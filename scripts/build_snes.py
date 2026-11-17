@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-frame-state-1"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-poll-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -888,6 +888,108 @@ def patch_framework_frame_state_trace(framework: pathlib.Path) -> None:
     )
 
 
+APU_POLL_TRACE_HELPER = r"""/* Retro Roulette: bounded APU-handshake trace (RR_VERBOSE).
+ *
+ * A guest sound-driver upload polls an APU port waiting for the SPC to
+ * acknowledge each byte -- Donkey Kong Country's boot loader is exactly
+ * `LDA $2140 / BNE` in a loop, one poll per byte transferred. When an
+ * acknowledgement never arrives the guest spins in that poll until the
+ * interpreter's step cap and the picture freezes with no further output,
+ * which looks identical to a guest hang. Report the port latches, the SPC's
+ * program counter and both clocks once a poll value stops changing, so the
+ * freeze can be attributed to the SPC not running, the SPC running the wrong
+ * code, or the CPU read returning a latch the SPC never wrote. */
+static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) {
+    static int on = -1;
+    static unsigned reports;
+    static uint16_t last_adr;
+    static uint8_t last_value;
+    static unsigned repeats;
+    if (on < 0) on = getenv("RR_VERBOSE") != NULL;
+    if (!on || !g_snes || !g_snes->apu) return;
+    if (adr != last_adr || value != last_value) {
+        last_adr = adr;
+        last_value = value;
+        repeats = 0;
+        return;
+    }
+    /* A healthy handshake re-reads the same value for a few hundred polls
+     * while the SPC consumes the byte; 20,000 without a change is a stall. */
+    if (++repeats < 20000u) return;
+    if (reports >= 24u) return;
+    reports++;
+    repeats = 0;
+    {
+        const Apu *apu = g_snes->apu;
+        fprintf(stderr,
+                "[apu_poll] adr=$%04X read=$%02X guest_pc=$%06X spc_pc=$%04X "
+                "spc_clock=%llu master=%llu in=%02X%02X%02X%02X "
+                "out=%02X%02X%02X%02X\n",
+                (unsigned)adr, (unsigned)value,
+                (unsigned)(g_interp816_cur_pc & 0xFFFFFFu),
+                apu->spc ? (unsigned)apu->spc->pc : 0u,
+                (unsigned long long)apu->portClock,
+                (unsigned long long)cpu->master_cycles,
+                (unsigned)apu->inPorts[0], (unsigned)apu->inPorts[1],
+                (unsigned)apu->inPorts[2], (unsigned)apu->inPorts[3],
+                (unsigned)apu->outPorts[0], (unsigned)apu->outPorts[1],
+                (unsigned)apu->outPorts[2], (unsigned)apu->outPorts[3]);
+        fflush(stderr);
+    }
+}
+
+"""
+
+
+def patch_framework_apu_poll_trace(framework: pathlib.Path) -> None:
+    """Report an APU port poll that stops changing value.
+
+    Callers cannot tell a guest spinning on an SPC acknowledgement from a guest
+    that is genuinely stuck: both leave the interpreter at its step cap with no
+    output. The poll itself is cheap to watch, and the state it reports names
+    which side stopped moving.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """static int bridge_apu_port_diag_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("SNESRECOMP_APU_PORT_DIAG") != NULL;
+    return enabled;
+}
+""",
+        """static int bridge_apu_port_diag_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0)
+        enabled = getenv("SNESRECOMP_APU_PORT_DIAG") != NULL;
+    return enabled;
+}
+""" + APU_POLL_TRACE_HELPER,
+    )
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        """    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
+    if (!stable_rom)
+        value=cpu_read8(cpu,(uint8)((adr>>16)&0xff),(uint16)adr);
+""",
+        """    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
+    if (!stable_rom)
+        value=cpu_read8(cpu,(uint8)((adr>>16)&0xff),(uint16)adr);
+    if (bridge_is_apu_port(adr)) rr_apu_poll_trace((uint16_t)adr, value, cpu);
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -907,6 +1009,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     shutil.copytree(source, temporary, ignore=ignore)
     patch_framework_wai_unwind(temporary)
     patch_framework_frame_state_trace(temporary)
+    patch_framework_apu_poll_trace(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")

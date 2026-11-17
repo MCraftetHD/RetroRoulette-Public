@@ -2426,6 +2426,18 @@ private:
         QProcessEnvironment gameEnvironment = QProcessEnvironment::systemEnvironment();
         if (verboseLogging)
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
+        // SNESRecomp's reference SPC timeline. Its compiled default is the legacy
+        // per-frame-rebased model, in which a guest that synchronises with the
+        // sound driver from inside its NMI handler -- Super Mario World polls
+        // $2140 before it finishes the field's VRAM/DMA work -- loses the
+        // handshake often enough that alternate frames are presented half
+        // updated (the SMW title screen strobed between a complete picture and a
+        // black one). The master-clock timeline removes the rebasing: the SPC's
+        // time is the CPU's master clock, as on hardware. An explicit setting in
+        // the environment still wins, so a title can be triaged against either.
+        if (game.console == "SNES" &&
+            !gameEnvironment.contains(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK")))
+            gameEnvironment.insert(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"), QStringLiteral("1"));
         process_.setProcessEnvironment(gameEnvironment);
         process_.start();
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
