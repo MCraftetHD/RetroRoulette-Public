@@ -654,6 +654,43 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 `id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
 `$0DD5` — because a load that never becomes a level is decided entirely by them.
 
+### A clear is recorded in the field the level leaves
+
+`rr-interrupt-slice-71` (launcher 0.14.64) is the auto-advance regression slice
+70 introduced, and the coin report that came with it.
+
+The module reported a clear while reading mode `$14` and nothing else. Slice 70
+made the level's own end path shorter — the frame-gated countdown at
+`$05:B13F-$B148` is only reached when `$0109` is non-zero, and the module now
+holds it at zero — so the level records its clear and leaves `$14` in the same
+field. The 0.14.63 log ends the level at 00:47:25:
+
+```
+flow: mode=$0C was=$14 ... $1493=$01 $0DD5=$01 00:47:25.266
+flow: mode=$0D was=$0C ... $1493=$00 $0DD5=$01
+flow: mode=$0E was=$0D ... $1493=$00 $0DD5=$01   (the map)
+```
+
+Both flags are set and the first field this module sees is already mode `$0C`.
+Nothing was reported, so nothing advanced — and a player who is never advanced
+walks straight back into the level they just beat, with its Yoshi coins
+restocked. The 0.14.63 log does exactly that: `asked $109 (match)` again five
+seconds after the clear. That is the *infinite coin* report.
+
+A clear is now read in mode `$14`, `$0C` or `$0D` — the level and the two modes
+its end passes through, `$00:A283` being `LDA #$0B / STA $0100` — and never on
+the map, where `$0DD5` stands at `1` or `2` for the whole visit and a report
+made from it would be the previous level's answer. `$13CE` is read as a signal
+in its own right: `$00:A278` is `STA $13CE` at the clear and `$05:D9C6` is
+`STZ $13CE` in the loader, so it is a latch that cannot be stale.
+
+The level line carries it, with the coin counter, so the next log settles what
+the coins are doing:
+
+```
+[rr_smw] level: asked $109, $13BF=$2D -> $109 (match); ... $17BB=$09, $13CE=$00 coins=$00
+```
+
 ### `$0109` is the room, and it was being handed back
 
 `rr-interrupt-slice-70` (launcher 0.14.63) is the answer to *"i entered a ghost
