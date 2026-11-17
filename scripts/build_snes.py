@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-18"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-19"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1392,12 +1392,12 @@ GUEST_HEARTBEAT_HELPER = r"""/* Retro Roulette: bounded guest heartbeat (RR_VERB
  * NMIs at a static picture is a delivery problem; a window with 60 NMIs at a
  * static picture is a handler that never finishes. */
 static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static void rr_smw_step(void);
 static int s_rr_beat_on = -1;
 
 static void rr_beat_frame(void) {
   if (s_rr_beat_on < 0) s_rr_beat_on = getenv("RR_VERBOSE") != NULL;
   if (!s_rr_beat_on) return;
-  static void rr_smw_step(void);
   rr_smw_step();
   if (++s_rr_beat_frames < 60u) return;
   fprintf(stderr,
