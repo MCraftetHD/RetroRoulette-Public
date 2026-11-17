@@ -1614,20 +1614,22 @@ public:
             writeDiagnosticOutput(output, "native game stdout");
             if (output.contains("[rr_smw] level_complete") &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
-                !gameSignalTriggered_ && stage_.gameIndex >= 0 &&
-                stage_.gameIndex < games_.size() &&
-                games_.at(stage_.gameIndex).title == "Super Mario World") {
-                gameSignalTriggered_ = true;
-                sceneAdvanceTriggered_ = true;
-                sceneAutoAdvanceTimer_.stop();
-                statusLabel_->setText("Super Mario World · level cleared · advancing");
-                clearButton_->setEnabled(false);
-                pauseButton_->setEnabled(false);
-                playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
-                const auto completedStage = stage_;
-                QTimer::singleShot(1000, this, [this, completedStage] {
-                    if (stage_ == completedStage) completeClearStage();
-                });
+                !gameSignalTriggered_ && stage_ < stages_.size()) {
+                const auto& st = stages_.at(stage_);
+                if (st.gameIndex < games_.size() &&
+                    games_.at(st.gameIndex).title == "Super Mario World") {
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    statusLabel_->setText("Super Mario World · level cleared · advancing");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
             }
         });
         connect(&process_, &QProcess::readyReadStandardError, this, [this] {
