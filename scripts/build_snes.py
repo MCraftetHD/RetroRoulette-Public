@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-5"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-6"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2413,6 +2413,137 @@ static unsigned s_rr_beat_stale;        /* stale records adopted as mainline  */
 '''),
     ):
         replace_once("runner/src/beam_frame_driver.c", _old, _new)
+
+    # ── rr-interrupt-slice-6: a WAI inside a handler is an idle wait ───────
+    #
+    # The 0.13.28 diagnostics answered it. The resumed handler is at
+    #   $80E128 CB     WAI
+    #   $80E129 80 FD  BRA $80E128
+    # -- a plain wait-for-interrupt loop -- and the runs say how it is entered
+    # and how it is resumed:
+    #   [slice_wai] n=0 resume=$80E129 sp=$01FF entry=$02FE ran=6190 resuming=0
+    #   [slice_wai] n=1 resume=$80E129 sp=$01FF entry=$02FE ran=36  resuming=1
+    #   ... eight more resumes at ran=36, then habandon, then one NMI.
+    # Resuming the record re-executes the WAI and yields again 36 master clocks
+    # later, so the field is spent to no purpose -- 54 of every 60 vblanks. The
+    # interrupt the loop waits for cannot be delivered either, because a second
+    # frame cannot be nested inside this one.
+    #
+    # So a WAI inside a host-invoked handler is the end of that handler for this
+    # field: pop the frame, drop the record, and let the field deliver its own
+    # interrupt. The handler runs again from the vector next field, which is
+    # exactly what a wait-for-interrupt loop is waiting for.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  } else if (took_wai) {
+    s_interrupt_suspended = true;
+    s_interrupt_resume_pc = interp_bridge_lle_resume_pc();
+    /* Retro Roulette: a WAI seen after an interrupt run. resuming=1 with a tiny
+     * ran and the same resume PC is a wait that never ends; resuming=0 is a
+     * handler that WAI'd on its own field. */
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+      static unsigned s_wai_diag;
+      if (s_wai_diag < 64u) {
+        fprintf(stderr,
+                "[slice_wai] n=%u resume=$%06X sp=$%04X entry=$%04X "
+                "ran=%llu resuming=%d handler_pc=$%06X frames=%u cycles=%llu\\n",
+                s_wai_diag, (unsigned)s_interrupt_resume_pc, (unsigned)g_cpu.S,
+                (unsigned)entry_s, (unsigned long long)ran, (int)resuming,
+                (unsigned)stop_pc, s_rr_beat_frames,
+                (unsigned long long)g_cpu.master_cycles);
+        if (s_wai_diag == 0) {
+          void interp_bridge_dump_resume_ring(int n, FILE *out);
+          interp_bridge_dump_resume_ring(12, stderr);
+        }
+        s_wai_diag++;
+      }
+    }
+    s_interrupt_entry_s = entry_s;
+    /* The interrupt that brought us here is not a wake for this WAI. */
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_age = 0;
+''',
+        '''  } else if (took_wai) {
+    /* Retro Roulette: a WAI inside a host-invoked handler is the guest's
+     * wait-for-interrupt idle. DKC's in-game code is literally that:
+     *   $80E128 CB     WAI
+     *   $80E129 80 FD  BRA $80E128
+     * entered after the frame's work (ran=6190 master clocks) and re-entered
+     * on every resume within 36. It cannot be continued: resuming the record
+     * next field re-executes the WAI and yields again, so the field is spent
+     * to no purpose -- 54 of every 60 vblanks, measured. The interrupt the
+     * loop waits for cannot be delivered either, because a second frame
+     * cannot be nested inside this one. So pop the frame, drop the record,
+     * and let this field deliver its own interrupt: the handler runs again
+     * from the vector next field, which is what the wait is waiting for. */
+    const uint32_t idle_pc = interp_bridge_lle_resume_pc();
+    s_rr_beat_idle++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_stalled_fields = 0;
+    s_interrupt_last_pc = 0;
+    s_interrupt_age = 0;
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+      static unsigned s_idle_diag;
+      if (s_idle_diag < 32u) {
+        fprintf(stderr,
+                "[slice_idle] n=%u resume=$%06X sp=$%04X entry=$%04X "
+                "ran=%llu resuming=%d frames=%u cycles=%llu\\n",
+                s_idle_diag, (unsigned)idle_pc, (unsigned)g_cpu.S,
+                (unsigned)entry_s, (unsigned long long)ran, (int)resuming,
+                s_rr_beat_frames, (unsigned long long)g_cpu.master_cycles);
+        if (s_idle_diag == 0) {
+          void interp_bridge_dump_resume_ring(int n, FILE *out);
+          interp_bridge_dump_resume_ring(8, stderr);
+        }
+        s_idle_diag++;
+      }
+    }
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''static unsigned s_rr_beat_stale;        /* stale records adopted as mainline  */
+''',
+        '''static unsigned s_rr_beat_stale;        /* stale records adopted as mainline  */
+static unsigned s_rr_beat_idle;         /* WAI waits dropped as idle halts    */
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hstale=%u\\n",
+''',
+        '''          "hpc=$%06X hsp=$%04X hgone=%u habandon=%u hstale=%u hidle=%u\\n",
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned, s_rr_beat_stale);
+''',
+        '''          s_rr_beat_frame_gone, s_rr_beat_abandoned, s_rr_beat_stale,
+          s_rr_beat_idle);
+''',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  s_rr_beat_abandoned = 0;
+  s_rr_beat_stale = 0;
+}
+''',
+        '''  s_rr_beat_abandoned = 0;
+  s_rr_beat_stale = 0;
+  s_rr_beat_idle = 0;
+}
+''',
+    )
 
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"

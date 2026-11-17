@@ -107,7 +107,8 @@ the hosted game and switches on the runtime trace added by
   stop point was mainline code), and `habandon=` counts suspensions the driver
   gave up on: a handler that resumes without consuming guest time, or returns an
   outcome the driver cannot continue, is dropped after a few fields rather than
-  repeated forever. `hstale=` counts records that turned out not to hold the
+  repeated forever. `hidle=` counts `WAI` waits dropped as idle halts (see
+  `### Interrupt runs`); `hstale=` counts records that turned out not to hold the
   interrupt frame at all: their continuation was adopted as mainline code
   instead, because mainline must never suppress the vblank. `hnap` does not
   exist — the rev that printed it (0.13.26) parked 256 fields' worth of time per
@@ -227,34 +228,37 @@ host is idle, the guest is waiting.
 A suspension also has to hold a frame. `hsp=` is the guest stack pointer, so
 `hsp` at or above the record's pre-interrupt `S` means the interrupt frame is
 *not* on the stack: what is being continued is mainline code, and a field spent
-continuing mainline code is a vblank the guest never sees. That was the whole of
-DKC's 0.13.27 slowdown — `nmi=6 hresume=54 hsp=$01FF`, with `habandon=6` equal to
-`nmi=6`: each stale record was resumed for eight fields until the stall guard
-dropped it, and only then did the next field deliver an NMI. Mainline never
-suppresses the vblank now: a record whose frame is back on the stack is adopted
-as a mainline continuation and the field delivers its NMI (`hstale=` counts it,
-and a `[slice_stale]` line names the adoption under `RR_VERBOSE`). A record that
-has been resumed four times is adopted the same way — a handler that has not
-finished by then is not going to.
+continuing mainline code is a vblank the guest never sees. That check catches
+records that lost their frame, but DKC's in-game handler switches to its own
+stack (`S=$01FF` while the interrupt frame sits at `$02FE`), so it never fires
+there — `hstale=0` for a title running at a tenth speed.
 
-`rr-interrupt-slice-3` (launcher 0.13.26) tried to remove that cost by parking
-hardware time a line at a time inside the handler run and resuming the handler
-whenever a line asserted. It does not work: the handler re-executes its `WAI` on
-every wake, so one field burned 256 parks with nothing else running (`hnap=15360`
-= 256 × 60 fields, `nmi=0`, `irq=0`, `hresume=60`, `hslice=60`), and DKC sat on
-its player-select screen for a minute with audio playing. That revision is
-reverted; `[slice_wai]` (see the heartbeat section) is what replaced it, because
-the wait's shape has to be known before the driver can decide how to end it.
+The vblanks in DKC go to a **`WAI` inside the handler**, and the disassembly says
+what that is:
 
-The framework yields a `WAI` only from a scheduler or quiescent run — its own
-comment says "never from a host interrupt handler, where nested delivery isn't
-set up". A `WAI` seen after an interrupt run therefore means either that a
-nested scheduler run inside compiled code yielded it or that the flag was left
-over, and both are visible in `[slice_wai]`: the resume ring names the site, and
-`ran` says whether the continuation makes progress. Ending such a wait properly
-needs the vblank NMI to be *delivered* to a waiting handler (the guest's wait is
-satisfied by the interrupt itself) rather than the handler being resumed beside
-it, which is nested delivery and is not yet in the driver.
+```
+$80E128  CB      WAI
+$80E129  80 FD   BRA $80E128
+```
+
+a plain wait-for-interrupt loop. The `[slice_wai]` lines show how it is entered
+and how it is resumed: `ran=6190` master clocks on the delivery that reaches it
+after the frame's work, then `ran=36` and the same `resume=$80E129` on every
+resume, eight times, until the stall guard drops the record — and only then does
+the next field deliver an NMI (`nmi=6`, `hresume=54`, `habandon=6` per 60
+fields). Resuming a wait-for-interrupt loop cannot work: it re-executes the
+`WAI` and yields again 36 clocks later, and the interrupt it waits for cannot be
+delivered inside the same run because a second frame cannot be nested in this
+one.
+
+So a `WAI` inside a host-invoked handler ends that handler for the field: the
+frame is popped, the record dropped, and the field delivers its own interrupt
+(`hidle=` counts it, `[slice_idle]` names it). The handler runs again from the
+vector next field, which is what the wait was waiting for. `rr-interrupt-slice-3`
+(launcher 0.13.26) tried the opposite — parking hardware time a line at a time
+and resuming — and wedged DKC on its player-select screen with `nmi=0` for a
+minute, because 256 parks per field never let anything else run; that approach is
+retired.
 
 ### SPC timeline
 
