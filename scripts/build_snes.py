@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-12"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-13"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3531,6 +3531,12 @@ static unsigned long long s_rr_age_port_events;
     const unsigned long long port_events = port_reads + port_writes;
     const int port_progress = s_rr_age_port_events != port_events;
     s_rr_age_port_events = port_events;
+    static unsigned s_rr_idle_age = 0;
+    if (port_progress) {
+        s_rr_idle_age = 0;
+    } else {
+        ++s_rr_idle_age;
+    }
     if (g_cpu.S >= s_interrupt_entry_s) {
 """,
     )
@@ -3539,8 +3545,7 @@ static unsigned long long s_rr_age_port_events;
         "runner/src/beam_frame_driver.c",
         """    } else if (cap && age >= cap) {
 """,
-        """    } else if (cap && age >= cap &&
-               (!port_progress || (hard && age >= hard))) {
+        """    } else if ((cap && s_rr_idle_age >= cap) || (hard && age >= hard)) {
 """,
     )
 
@@ -3571,7 +3576,8 @@ static unsigned long long s_rr_age_port_events;
     s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
     { unsigned long long r = 0, w = 0;
       rr_port_event_counts(&r, &w);
-      s_rr_age_port_events = r + w; }
+      s_rr_age_port_events = r + w;
+      s_rr_idle_age = 0; }
 """,
     )
 
