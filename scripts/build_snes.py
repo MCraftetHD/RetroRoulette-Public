@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-6"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-7"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2542,6 +2542,366 @@ static unsigned s_rr_beat_idle;         /* WAI waits dropped as idle halts    */
   s_rr_beat_stale = 0;
   s_rr_beat_idle = 0;
 }
+''',
+    )
+
+    # ── rr-interrupt-slice-7: consolidation and cost ────────────────────────
+    #
+    # Six revisions built the interrupt state machine incrementally, and the
+    # result worked but carried the marks of that: the same eight-field
+    # suspension clear written out eight times, `getenv` on the per-interrupt
+    # path, a diagnostic block for a code path that no longer exists, and three
+    # trace lines per frame. A record that is cleared by hand in eight places is
+    # how DKC was wedged twice -- once with the frame still pushed, once with a
+    # record that outlived its frame -- so the clear is one function now, and
+    # every path that ends a suspension ends in it.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''/* Whether an interrupt handler is mid-flight across frames. Reported by the
+ * heartbeat, which sits above this declaration. */
+''',
+        '''/* Retro Roulette: end the current suspension record. Every path that ends a
+ * suspension goes through here. A record left half-cleared -- frame still on
+ * the guest stack, slice-pause still set, age still counting -- is what wedged
+ * DKC twice, so there is exactly one place that clears it. */
+static void rr_suspension_drop(void) {
+  s_interrupt_suspended = false;
+  s_interrupt_resume_pc = 0;
+  s_interrupt_entry_s = 0;
+  s_interrupt_wake_armed = false;
+  s_interrupt_slice_pause = false;
+  s_interrupt_stalled_fields = 0;
+  s_interrupt_last_pc = 0;
+  s_interrupt_age = 0;
+}
+
+/* Retro Roulette: are the interrupt diagnostics on? This is asked once per
+ * interrupt run -- a hundred times a frame while raster IRQs are flying -- so
+ * the environment is read once and remembered. */
+static int rr_interrupt_diag(void) {
+  static int on = -1;
+  if (on < 0)
+    on = (getenv("RR_VERBOSE") || getenv("RR_INTERRUPT_DIAG")) ? 1 : 0;
+  return on;
+}
+
+/* Whether an interrupt handler is mid-flight across frames. Reported by the
+ * heartbeat, which sits above this declaration. */
+''',
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  const int trace = getenv("RR_VERBOSE") != NULL && s_trace_count < 128;
+''',
+        '''  const int trace = rr_interrupt_diag() && s_trace_count < 128;
+''',
+    )
+
+    # ── one clear, eight paths ──────────────────────────────────────────────
+    _drops = (
+        # the cooperative frame boundary (handler restored its own stack, then WAI)
+        ('''    /* A handler that restored its entry stack before WAI is using the wait as
+     * a cooperative frame boundary, not a suspended IRQ frame. */
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_age = 0;
+''', '''    /* A handler that restored its entry stack before WAI is using the wait as
+     * a cooperative frame boundary, not a suspended IRQ frame. */
+    rr_suspension_drop();
+'''),
+        # the idle halt: pop the frame, restore S and the mask, drop the record
+        ('''    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_stalled_fields = 0;
+    s_interrupt_last_pc = 0;
+    s_interrupt_age = 0;
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+''', '''    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    rr_suspension_drop();
+    if (rr_interrupt_diag()) {
+'''),
+        # RTI ran inside compiled code: adopt the stop point as mainline
+        ('''    s_rr_beat_frame_gone++;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_resume_pc = stop_pc;
+''', '''    s_rr_beat_frame_gone++;
+    rr_suspension_drop();
+    s_resume_pc = stop_pc;
+'''),
+        # a resumed handler returned
+        ('''    /* RTI has now consumed the original interrupt frame. Do not replace the
+     * interrupted mainline PC with the old handler continuation. */
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+''', '''    /* RTI has now consumed the original interrupt frame. Do not replace the
+     * interrupted mainline PC with the old handler continuation. */
+    rr_suspension_drop();
+'''),
+        # a fresh handler ran to its RTI
+        ('''  } else if (!resuming && completed) {
+    update_resume_pc();
+    s_interrupt_entry_s = 0;
+    s_interrupt_slice_pause = false;
+''', '''  } else if (!resuming && completed) {
+    update_resume_pc();
+    rr_suspension_drop();
+'''),
+        # nothing the driver knows: restore the machine and drop the record
+        ('''    s_rr_beat_abandoned++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+  }
+''', '''    s_rr_beat_abandoned++;
+    if (g_cpu.S < entry_s) g_cpu.S = entry_s;
+    g_cpu._flag_I = 0;
+    g_cpu._flag_D = 0;
+    rr_suspension_drop();
+  }
+'''),
+        # the stall guard
+        ('''      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      s_interrupt_suspended = false;
+      s_interrupt_resume_pc = 0;
+      s_interrupt_entry_s = 0;
+      s_interrupt_wake_armed = false;
+      s_interrupt_slice_pause = false;
+      s_interrupt_stalled_fields = 0;
+      s_interrupt_last_pc = 0;
+      s_interrupt_age = 0;
+      if (trace)
+''', '''      g_cpu._flag_I = 0;
+      g_cpu._flag_D = 0;
+      rr_suspension_drop();
+      if (trace)
+'''),
+        # the field-start check for a record that outlived its frame
+        ('''    s_resume_pc = s_interrupt_resume_pc;
+    s_interrupt_suspended = false;
+    s_interrupt_resume_pc = 0;
+    s_interrupt_entry_s = 0;
+    s_interrupt_wake_armed = false;
+    s_interrupt_slice_pause = false;
+    s_interrupt_stalled_fields = 0;
+    s_interrupt_last_pc = 0;
+    s_interrupt_age = 0;
+    s_rr_beat_stale++;
+    if (getenv("RR_INTERRUPT_DIAG") || getenv("RR_VERBOSE")) {
+''', '''    s_resume_pc = s_interrupt_resume_pc;
+    rr_suspension_drop();
+    s_rr_beat_stale++;
+    if (rr_interrupt_diag()) {
+'''),
+    )
+    for _old, _new in _drops:
+        replace_once("runner/src/beam_frame_driver.c", _old, _new)
+
+    # A WAI is now dropped on the spot, so a record can never be suspended *and*
+    # have taken a WAI: this diagnostic described the behaviour that was
+    # removed in slice-6 and would only ever print a misleading "stall".
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  if (getenv("RR_INTERRUPT_DIAG") && resuming && took_wai && ran < 1024u) {
+    static unsigned s_wai_stall;
+    if (s_wai_stall < 32u) {
+      fprintf(stderr,
+              "[slice_wai] stall resume=$%06X sp=$%04X ran=%llu "
+              "frames=%u cycles=%llu\\n",
+              (unsigned)vector, (unsigned)g_cpu.S, (unsigned long long)ran,
+              s_rr_beat_frames, (unsigned long long)g_cpu.master_cycles);
+      s_wai_stall++;
+    }
+  }
+''',
+        '',
+    )
+
+    # frame_gone is already "S at or above entry_s", so the second half of this
+    # test could never decide anything.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  if (took_wai && (frame_gone || g_cpu.S == entry_s)) {
+''',
+        '''  if (took_wai && frame_gone) {
+''',
+    )
+
+    # ── log volume: print a summary line when it changes ────────────────────
+    # Three trace lines per frame is seven thousand lines in a forty-second
+    # window, and the heartbeat -- the line that actually answers questions --
+    # arrives once a second. Both summaries are byte-identical across long
+    # stretches of a stable scene, so they are printed when they change and once
+    # a second otherwise. RR_TRACE_ALL=1 restores every frame.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        '''  const int repeat = field == s_rr_raster_last_field;
+  if (rr_raster_trace_wanted()) {
+''',
+        '''  const int repeat = field == s_rr_raster_last_field;
+  if (rr_raster_trace_wanted()) {
+    /* Retro Roulette: this line repeats verbatim while the scene is stable.
+     * Print it when the summary changes, and once a second otherwise. */
+    static int s_rr_last_entries = -1, s_rr_last_repeat = -1;
+    static unsigned s_rr_last_dropped, s_rr_last_inidisp, s_rr_last_tm;
+    static int s_rr_last_completed = -1;
+    static int s_rr_all = -1;
+    static unsigned s_rr_since;
+    if (s_rr_all < 0) s_rr_all = getenv("RR_TRACE_ALL") != NULL;
+    /* The field number alternates every frame by construction, so it is
+     * repeat= that carries the signal (the same field presented twice). */
+    const int changed = repeat != s_rr_last_repeat ||
+                        entries != s_rr_last_entries ||
+                        dropped != s_rr_last_dropped ||
+                        (unsigned)ppu->inidisp != s_rr_last_inidisp ||
+                        (unsigned)ppu->screenEnabled[0] != s_rr_last_tm ||
+                        completed != s_rr_last_completed;
+    if (changed || ++s_rr_since >= 60u || s_rr_all) {
+      s_rr_since = 0;
+      s_rr_last_repeat = repeat;
+      s_rr_last_entries = entries;
+      s_rr_last_dropped = dropped;
+      s_rr_last_inidisp = (unsigned)ppu->inidisp;
+      s_rr_last_tm = (unsigned)ppu->screenEnabled[0];
+      s_rr_last_completed = completed;
+''',
+    )
+    # close the sampling block after the line that was there
+    replace_once(
+        "runner/src/snes/ppu.c",
+        '''    fprintf(stderr,
+            "[raster] n=%u field=%d entries=%d dropped=%u base_inidisp=$%02X "
+            "base_tm=$%02X bnd=%u repeat=%d completed=%d\\n",
+            s_rr_raster_frame, field, entries, dropped, (unsigned)ppu->inidisp,
+            (unsigned)ppu->screenEnabled[0], s_rr_raster_boundaries, repeat,
+            completed);
+    fflush(stderr);
+  }
+''',
+        '''      fprintf(stderr,
+              "[raster] n=%u field=%d entries=%d dropped=%u base_inidisp=$%02X "
+              "base_tm=$%02X bnd=%u repeat=%d completed=%d\\n",
+              s_rr_raster_frame, field, entries, dropped,
+              (unsigned)ppu->inidisp, (unsigned)ppu->screenEnabled[0],
+              s_rr_raster_boundaries, repeat, completed);
+      fflush(stderr);
+    }
+  }
+''',
+    )
+
+    # The per-frame register summary: same treatment, keyed on the registers it
+    # reports, so a scene that stops changing stops printing.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  fprintf(stderr,
+          "[frame-state] n=%u at=%s inidisp=$%02X tm=$%02X ts=$%02X "
+          "bgmode=$%02X cgwsel=$%02X cgadsub=$%02X win=$%02X/$%02X even=%u\\n",
+          s_rr_trace_frame, tag, (unsigned)ppu->inidisp,
+          (unsigned)ppu->screenEnabled[0], (unsigned)ppu->screenEnabled[1],
+          (unsigned)ppu->bgmode, (unsigned)ppu->cgwsel, (unsigned)ppu->cgadsub,
+          (unsigned)ppu->screenWindowed[0], (unsigned)ppu->screenWindowed[1],
+          (unsigned)ppu->evenFrame);
+  fflush(stderr);
+''',
+        '''  {
+    /* Retro Roulette: print the frame the reported registers change on, and one
+     * a second otherwise. RR_TRACE_ALL=1 restores every frame. */
+    static unsigned s_rr_last_inidisp, s_rr_last_tm, s_rr_last_ts;
+    static unsigned s_rr_last_bgmode, s_rr_last_cgwsel, s_rr_last_cgadsub;
+    static unsigned s_rr_last_win0, s_rr_last_win1;
+    static int s_rr_seen = 0, s_rr_all = -1;
+    static unsigned s_rr_since;
+    const unsigned inidisp = (unsigned)ppu->inidisp;
+    const unsigned tm = (unsigned)ppu->screenEnabled[0];
+    const unsigned ts = (unsigned)ppu->screenEnabled[1];
+    const unsigned bgmode = (unsigned)ppu->bgmode;
+    const unsigned cgwsel = (unsigned)ppu->cgwsel;
+    const unsigned cgadsub = (unsigned)ppu->cgadsub;
+    const unsigned win0 = (unsigned)ppu->screenWindowed[0];
+    const unsigned win1 = (unsigned)ppu->screenWindowed[1];
+    const unsigned even = (unsigned)ppu->evenFrame;
+    if (s_rr_all < 0) s_rr_all = getenv("RR_TRACE_ALL") != NULL;
+    /* Field parity alternates every frame by construction, so it is printed but
+     * not part of the signature -- otherwise nothing would ever be sampled. */
+    if (!s_rr_seen || inidisp != s_rr_last_inidisp || tm != s_rr_last_tm ||
+        ts != s_rr_last_ts || bgmode != s_rr_last_bgmode ||
+        cgwsel != s_rr_last_cgwsel || cgadsub != s_rr_last_cgadsub ||
+        win0 != s_rr_last_win0 || win1 != s_rr_last_win1 ||
+        ++s_rr_since >= 60u || s_rr_all) {
+      s_rr_seen = 1;
+      s_rr_since = 0;
+      s_rr_last_inidisp = inidisp;
+      s_rr_last_tm = tm;
+      s_rr_last_ts = ts;
+      s_rr_last_bgmode = bgmode;
+      s_rr_last_cgwsel = cgwsel;
+      s_rr_last_cgadsub = cgadsub;
+      s_rr_last_win0 = win0;
+      s_rr_last_win1 = win1;
+      fprintf(stderr,
+              "[frame-state] n=%u at=%s inidisp=$%02X tm=$%02X ts=$%02X "
+              "bgmode=$%02X cgwsel=$%02X cgadsub=$%02X win=$%02X/$%02X "
+              "even=%u\\n",
+              s_rr_trace_frame, tag, inidisp, tm, ts, bgmode, cgwsel, cgadsub,
+              win0, win1, even);
+      fflush(stderr);
+    }
+  }
+''',
+    )
+
+    # The frame hash is over 224 KiB of pixels: keep computing it only while the
+    # trace is wanted, but print it when it changes rather than every frame.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '''  fprintf(stderr, "[frame-pixels] n=%u hash=%016llx pitch=%u\\n",
+          s_rr_trace_frame++, (unsigned long long)hash,
+          (unsigned)ppu->renderPitch);
+  fflush(stderr);
+''',
+        '''  {
+    /* Retro Roulette: a frozen hash repeated every frame is the log's bulk.
+     * Print the frame the picture changes on, and one a second otherwise. */
+    static unsigned long long s_rr_last_hash;
+    static int s_rr_hash_seen = 0;
+    static int s_rr_all = -1;
+    static unsigned s_rr_since;
+    if (s_rr_all < 0) s_rr_all = getenv("RR_TRACE_ALL") != NULL;
+    if (!s_rr_hash_seen || hash != s_rr_last_hash || ++s_rr_since >= 60u ||
+        s_rr_all) {
+      s_rr_since = 0;
+      s_rr_hash_seen = 1;
+      s_rr_last_hash = hash;
+      fprintf(stderr, "[frame-pixels] n=%u hash=%016llx pitch=%u\\n",
+              s_rr_trace_frame, (unsigned long long)hash,
+              (unsigned)ppu->renderPitch);
+      fflush(stderr);
+    }
+  }
+  s_rr_trace_frame++;
 ''',
     )
 

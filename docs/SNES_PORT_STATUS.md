@@ -74,7 +74,10 @@ the hosted game and switches on the runtime trace added by
   This separates the two ways a picture can alternate between two states on
   consecutive frames — the guest rewriting display registers per field, or the
   host rendering one of the two fields from a stale register baseline — which
-  a screenshot pair cannot distinguish.
+  a screenshot pair cannot distinguish. Both lines print when what they report
+  *changes*, and once a second otherwise, because three identical lines per
+  frame is seven thousand lines a window with the heartbeat buried in it;
+  `RR_TRACE_ALL=1` restores the old every-frame output.
 - `[raster]` — the raster journal, per rendered frame: which field the beam
   driver replayed, how many register writes that field recorded, the display
   registers it restored as the baseline, and how many V=225 field boundaries
@@ -84,7 +87,9 @@ the hosted game and switches on the runtime trace added by
   `closed_entries=0` means a boundary closed a field that recorded nothing, so
   the next render had only a baseline to draw — and if the guest held forced
   blank when the boundary fired, that baseline is a blank screen. This is the
-  window into "one frame of the picture, one frame black".
+  window into "one frame of the picture, one frame black". The per-frame render
+  line is sampled the same way as `[frame-state]` (`RR_TRACE_ALL=1` for all of
+  them); boundary lines always print.
 - `[heartbeat]` — once every 60 fields: the resume position the driver will
   restart from, whether the CPU is WAI-halted, how many NMIs and IRQs were
   delivered in that window, and the state the next delivery depends on —
@@ -120,9 +125,8 @@ the hosted game and switches on the runtime trace added by
   continued. `ran` near zero at the same PC field after field is a wait that
   never ends; the first line also dumps the last 12 resume-ring writes, which
   names the site that wrote the continuation (`wai`, `quiescent`, `deadline`,
-  `irq_pending`, …). `stall` lines repeat that shape for a continued handler
-  that consumed under 1024 clocks. Both are gated on `RR_VERBOSE` or
-  `RR_INTERRUPT_DIAG`, and bounded to 64 + 32 lines so they cannot drown a log.
+  `irq_pending`, …). Gated on `RR_VERBOSE` or `RR_INTERRUPT_DIAG`, counted once
+  at startup, and bounded to 64 lines so it cannot drown a log.
 - `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
   consecutive reads, reported three times per stuck instruction (at 4k, 32k and
   ~262k reads) with the value histogram, the port latches, the SPC's program
@@ -259,6 +263,22 @@ vector next field, which is what the wait was waiting for. `rr-interrupt-slice-3
 and resuming — and wedged DKC on its player-select screen with `nmi=0` for a
 minute, because 256 parks per field never let anything else run; that approach is
 retired.
+
+`rr-interrupt-slice-7` (launcher 0.13.30) is a cleanup of the six revisions that
+built this: no behaviour change, and the state machine is smaller. Ending a
+suspension was written out eight times, once per exit path, and a record that is
+cleared by hand in eight places is how DKC was wedged twice — once with the frame
+still pushed, once with a record that outlived its frame. Every path now ends in
+`rr_suspension_drop()`, which is the only place the record is cleared, so a new
+exit path cannot forget a field. The two `getenv` calls that gated the
+diagnostics sat on the per-interrupt path — a hundred times a frame while raster
+IRQs are flying — and are now read once into `rr_interrupt_diag()`. The
+`[slice_wai] stall` line described the re-resume behaviour that slice-6 removed
+and could only ever print a misleading "stall", so it is gone. Two invariants
+worth knowing when reading this code: a suspension is always a slice pause
+(`slice_pause` is set by the one place that suspends, so the wake-armed branch in
+the field loop is retained only because the save-state format carries its flag),
+and a record cannot both be suspended and have taken a `WAI`.
 
 ### SPC timeline
 
