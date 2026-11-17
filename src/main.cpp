@@ -2501,8 +2501,20 @@ private:
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
         QProcessEnvironment gameEnvironment = QProcessEnvironment::systemEnvironment();
-        if (verboseLogging)
+        if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
+            // The runtime traces stop after RR_FRAME_TRACE frames, default 240
+            // -- about four seconds, i.e. the boot sequence of a SNES title and
+            // nothing after it. A picture that only misbehaves once the title
+            // screen is up needs a window that reaches it, so verbose runs carry
+            // a forty-second default. An explicit setting in the environment
+            // still wins, and RR_FRAME_TRACE_START moves the window forward
+            // without lengthening it.
+            if (!gameEnvironment.contains(QStringLiteral("RR_FRAME_TRACE")))
+                gameEnvironment.insert(QStringLiteral("RR_FRAME_TRACE"), QStringLiteral("2400"));
+            if (!gameEnvironment.contains(QStringLiteral("RR_FRAME_TRACE_START")))
+                gameEnvironment.insert(QStringLiteral("RR_FRAME_TRACE_START"), QStringLiteral("0"));
+        }
         // SNESRecomp's reference SPC timeline. Its compiled default is the legacy
         // per-frame-rebased model, in which a guest that synchronises with the
         // sound driver from inside its NMI handler -- Super Mario World polls
