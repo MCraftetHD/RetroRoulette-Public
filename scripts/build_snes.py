@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-raster-1"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-spin-1"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -903,21 +903,90 @@ APU_POLL_TRACE_HELPER = r"""/* Retro Roulette: bounded APU-handshake trace (RR_V
  *
  * A guest sound-driver upload polls an APU port waiting for the SPC to
  * acknowledge each byte -- Donkey Kong Country's boot loader is exactly
- * `LDA $2140 / BNE` in a loop, one poll per byte transferred. When an
+ * `LDA $2140 / EOR $00 / BNE` in a loop, one poll per byte transferred. When an
  * acknowledgement never arrives the guest spins in that poll until the
- * interpreter's step cap and the picture freezes with no further output,
- * which looks identical to a guest hang. Report the port latches, the SPC's
- * program counter and both clocks once a poll value stops changing, so the
- * freeze can be attributed to the SPC not running, the SPC running the wrong
- * code, or the CPU read returning a latch the SPC never wrote. */
+ * interpreter's step cap and the picture freezes with no further output, which
+ * looks identical to a guest hang.
+ *
+ * Two shapes of that spin need different evidence. A poll whose value stops
+ * changing is the SPC not running, running the wrong code, or having written a
+ * value the guest will not accept. A poll whose value keeps CHANGING is a
+ * desynchronised handshake: the SPC is alive and writing port 0, just never with
+ * the token the guest waits for. So count consecutive reads at one instruction
+ * regardless of value, and report both: latches, SPC position, both clocks, and
+ * the value histogram. `rr_port_ring_dump` then prints the port events that led
+ * here (CPU writes, SPC writes, SPC reads) from the ring kept in apu.c.
+ */
 static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) {
     static int on = -1;
     static unsigned reports;
     static uint16_t last_adr;
     static uint8_t last_value;
     static unsigned repeats;
+    /* Spin tracker: consecutive reads at one instruction, whatever they return. */
+    static uint32_t spin_pc;
+    static uint16_t spin_adr;
+    static unsigned spin_reads, spin_reports, spin_threshold;
+    static uint64_t spin_master_start;
+    static uint8_t spin_val[4];
+    static unsigned spin_hits[4], spin_val_count, spin_other;
+    const uint32_t pc = (uint32_t)(g_interp816_cur_pc & 0xFFFFFFu);
     if (on < 0) on = getenv("RR_VERBOSE") != NULL;
     if (!on || !g_snes || !g_snes->apu) return;
+
+    if (adr != spin_adr || pc != spin_pc) {
+        spin_adr = adr;
+        spin_pc = pc;
+        spin_reads = 0;
+        spin_reports = 0;
+        spin_threshold = 4096u;
+        spin_val_count = 0;
+        spin_other = 0;
+        spin_master_start = cpu->master_cycles;
+    }
+    spin_reads++;
+    {
+        unsigned i;
+        for (i = 0; i < spin_val_count; i++)
+            if (spin_val[i] == value) break;
+        if (i < spin_val_count) {
+            spin_hits[i]++;
+        } else if (spin_val_count < 4u) {
+            spin_val[spin_val_count] = value;
+            spin_hits[spin_val_count] = 1;
+            spin_val_count++;
+        } else {
+            spin_other++;
+        }
+    }
+    if (spin_reads >= spin_threshold && spin_reports < 3u) {
+        const Apu *apu = g_snes->apu;
+        unsigned i;
+        spin_reports++;
+        spin_threshold = spin_reads * 8u;
+        fprintf(stderr,
+                "[apu_spin] pc=$%06X adr=$%04X reads=%u last=$%02X "
+                "in=%02X%02X%02X%02X out=%02X%02X%02X%02X "
+                "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u\n",
+                (unsigned)pc, (unsigned)adr, spin_reads, (unsigned)value,
+                (unsigned)apu->inPorts[0], (unsigned)apu->inPorts[1],
+                (unsigned)apu->inPorts[2], (unsigned)apu->inPorts[3],
+                (unsigned)apu->outPorts[0], (unsigned)apu->outPorts[1],
+                (unsigned)apu->outPorts[2], (unsigned)apu->outPorts[3],
+                apu->spc ? (unsigned)apu->spc->pc : 0u,
+                (unsigned long long)apu->portClock,
+                (unsigned long long)cpu->master_cycles,
+                (unsigned long long)(cpu->master_cycles - spin_master_start),
+                (unsigned)apu_portQueueDepth(apu));
+        for (i = 0; i < spin_val_count; i++)
+            fprintf(stderr, "[apu_spin] reads saw $%02X x%u\n",
+                    (unsigned)spin_val[i], spin_hits[i]);
+        if (spin_other)
+            fprintf(stderr, "[apu_spin] reads saw %u other values\n", spin_other);
+        fflush(stderr);
+        { void rr_port_ring_dump(const char *tag); rr_port_ring_dump("apu_spin"); }
+    }
+
     if (adr != last_adr || value != last_value) {
         last_adr = adr;
         last_value = value;
@@ -1140,6 +1209,122 @@ def patch_framework_raster_trace(framework: pathlib.Path) -> None:
     )
 
 
+APU_PORT_RING_HELPER = r"""/* Retro Roulette: bounded APU port-event ring (RR_VERBOSE).
+ *
+ * The last 64 port events -- CPU writes into $2140-$2143 as they are applied,
+ * and the SPC's own writes to and reads of $F4-$F7 -- with the SPC's clock and
+ * program counter at each. A handshake that desynchronises is a short story:
+ * one token the SPC echoed twice, one CPU byte the SPC never saw, one read that
+ * came back before the write that preceded it landed. Printing the tail of that
+ * story at the moment the guest stalls names the event instead of the symptom.
+ * Dumped by rr_port_ring_dump(), called from the spin trace in interp_bridge.c.
+ */
+#define RR_PORT_RING 64
+typedef struct {
+  uint8_t kind;   /* 'c' CPU write, 'w' SPC write, 'r' SPC read */
+  uint8_t port;
+  uint8_t val;
+  uint16_t spc_pc;
+  uint64_t clock;
+} RrPortEvent;
+static RrPortEvent s_rr_port_ring[RR_PORT_RING];
+static unsigned s_rr_port_ring_n;
+static int s_rr_port_ring_on = -1;
+
+static int rr_port_ring_enabled(void) {
+  if (s_rr_port_ring_on < 0) s_rr_port_ring_on = getenv("RR_VERBOSE") != NULL;
+  return s_rr_port_ring_on;
+}
+
+static void rr_port_event(Apu *apu, char kind, unsigned port, uint8_t val) {
+  RrPortEvent *e;
+  if (!rr_port_ring_enabled()) return;
+  e = &s_rr_port_ring[s_rr_port_ring_n++ & (RR_PORT_RING - 1)];
+  e->kind = (uint8_t)kind;
+  e->port = (uint8_t)port;
+  e->val = val;
+  e->spc_pc = (apu && apu->spc) ? (uint16_t)apu->spc->pc : 0;
+  e->clock = apu ? apu->portClock + apu->spc->accessCycle : 0;
+}
+
+/* Oldest first. The newest event is the one the dump ends on, so it sits
+ * adjacent to the [apu_spin] line that asked for it. */
+void rr_port_ring_dump(const char *tag) {
+  unsigned i, n = s_rr_port_ring_n < RR_PORT_RING ? s_rr_port_ring_n : RR_PORT_RING;
+  if (!rr_port_ring_enabled() || !n) return;
+  for (i = 0; i < n; i++) {
+    const RrPortEvent *e =
+        &s_rr_port_ring[(s_rr_port_ring_n - n + i) & (RR_PORT_RING - 1)];
+    fprintf(stderr, "[apu_ring] %s %c port=%u val=$%02X spc_pc=$%04X clk=%llu\n",
+            tag, (char)e->kind, (unsigned)e->port, (unsigned)e->val,
+            (unsigned)e->spc_pc, (unsigned long long)e->clock);
+  }
+  fflush(stderr);
+}
+
+"""
+
+
+def patch_framework_apu_port_ring(framework: pathlib.Path) -> None:
+    """Keep the last 64 APU port events and dump them when a guest stalls.
+
+    The spin trace knows where the guest is waiting; it cannot know what the two
+    sides last told each other. Recording CPU writes as they take effect and the
+    SPC's own port traffic costs a few instructions per event and turns the
+    stall into a sequence: token written, token echoed, token echoed again.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/apu.c",
+        "static int s_read_bias, s_write_bias;\n",
+        APU_PORT_RING_HELPER + "static int s_read_bias, s_write_bias;\n",
+    )
+    # CPU -> APU, at the point the write becomes visible to the SPC.
+    replace_once(
+        "runner/src/snes/apu.c",
+        """void apu_writePortNow(Apu* apu, uint8_t port, uint8_t val) {
+  port &= 3;
+  apu->inPorts[port] = val;
+""",
+        """void apu_writePortNow(Apu* apu, uint8_t port, uint8_t val) {
+  port &= 3;
+  apu->inPorts[port] = val;
+  rr_port_event(apu, 'c', port, val);
+""",
+    )
+    # SPC -> CPU.
+    replace_once(
+        "runner/src/snes/apu.c",
+        """      apu_portLog(apu, 'W', val, adr - 0xf4u);
+      audio_trace_on_spc_port_write((uint8_t)(adr - 0xf4), val);
+""",
+        """      apu_portLog(apu, 'W', val, adr - 0xf4u);
+      rr_port_event(apu, 'w', (unsigned)(adr - 0xf4u), val);
+      audio_trace_on_spc_port_write((uint8_t)(adr - 0xf4), val);
+""",
+    )
+    # SPC reading the CPU's latch -- the other half of every handshake.
+    replace_once(
+        "runner/src/snes/apu.c",
+        """      apu_portLog(apu, 'R', v, adr - 0xf4u);
+      audio_trace_on_spc_port_read((uint8_t)(adr - 0xf4), v);
+""",
+        """      apu_portLog(apu, 'R', v, adr - 0xf4u);
+      rr_port_event(apu, 'r', (unsigned)(adr - 0xf4u), v);
+      audio_trace_on_spc_port_read((uint8_t)(adr - 0xf4), v);
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -1161,6 +1346,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_frame_state_trace(temporary)
     patch_framework_apu_poll_trace(temporary)
     patch_framework_raster_trace(temporary)
+    patch_framework_apu_port_ring(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")

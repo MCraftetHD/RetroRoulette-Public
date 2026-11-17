@@ -85,12 +85,39 @@ the hosted game and switches on the runtime trace added by
   the next render had only a baseline to draw — and if the guest held forced
   blank when the boundary fired, that baseline is a blank screen. This is the
   window into "one frame of the picture, one frame black".
+- `[apu_spin]` — a guest polling one APU port at one instruction for 4,096
+  consecutive reads, reported three times per stuck instruction (at 4k, 32k and
+  ~262k reads) with the value histogram, the port latches, the SPC's program
+  counter and both clocks. Unlike `[apu_poll]` it does not require the value to
+  stop changing: a handshake whose latch flips between two values spins just as
+  hard, and that is what a desynchronised token looks like.
+- `[apu_ring]` — the 64 port events that led to an `[apu_spin]` report: CPU
+  writes into `$2140-$2143` as they became visible to the SPC (`c`), the SPC's
+  own writes to `$F4-$F7` (`w`) and its reads of them (`r`), each with the SPC
+  clock and program counter. A stuck upload is a short sequence — a token the
+  SPC echoed twice, a byte it never saw — and this prints it in order.
 - `[apu_poll]` — the first 24 times a guest poll of an APU port stops changing
   value for 20,000 consecutive polls, with the guest PC, the SPC program
   counter, both clocks and the port latches. A sound-driver upload polls one
   port per byte transferred (Donkey Kong Country's boot loader is `LDA $2140 /
   BNE` in a loop), so this separates "the SPC stopped running" from "the SPC
   runs but never answers" without a logic-analyser round trip.
+
+### APU port timing
+
+The framework's port timing is access-exact: an SPC port access happens on its
+own cycle and CPU port writes are mapped onto the SPC clock, which is what a
+tight upload handshake needs. Three environment variables expose the model for
+triage without a rebuild, and a title that stalls in a port poll is worth trying
+against them before the trace is read:
+
+- `SNESRECOMP_SPC_ACCESS_CYCLES=0` — instruction-start timing (the pre-2026
+  model), the coarse fallback.
+- `SNESRECOMP_SPC_READ_BIAS` / `SNESRECOMP_SPC_WRITE_BIAS` — shift the cycle a
+  port access is taken to land on, in SPC cycles.
+
+These are probes, not settings: a fix belongs in the runtime, and the trace is
+what says which side moved.
 
 ### SPC timeline
 
