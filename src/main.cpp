@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPair>
 #include <QStyleOptionButton>
 #include <QMessageBox>
@@ -47,6 +48,7 @@
 #include <QMutexLocker>
 #include <QMediaPlayer>
 #include <QPlainTextEdit>
+#include <QSizePolicy>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressBar>
@@ -1060,6 +1062,87 @@ QString gameCardStyle() {
 }
 enum class RunMode { ClassicHearts = 0, SoftcoreMedals = 1 };
 
+/* A heart at unit scale: two lobes and a point, drawn in a 1x1 box so the row
+ * can scale it to whatever size fits. */
+QPainterPath heartUnitPath() {
+    QPainterPath path;
+    path.moveTo(0.5, 0.98);
+    path.cubicTo(0.12, 0.66, 0.0, 0.42, 0.06, 0.24);
+    path.cubicTo(0.12, 0.04, 0.36, 0.02, 0.5, 0.20);
+    path.cubicTo(0.64, 0.02, 0.88, 0.04, 0.94, 0.24);
+    path.cubicTo(1.0, 0.42, 0.88, 0.66, 0.5, 0.98);
+    path.closeSubpath();
+    return path;
+}
+
+/* The live-run hearts. Drawn rather than set as text so the row can carry the
+ * whole range: a run can hold up to twenty, and a fixed glyph size either
+ * overflows the panel at twenty or looks lost at one. Each heart is as tall as
+ * the row allows, and once the count no longer fits the width they shrink
+ * together -- at twenty the row is full edge to edge, with fewer they stay
+ * large and left-aligned. Hearts already spent are drawn as outlines. */
+class HeartsWidget final : public QWidget {
+public:
+    static constexpr int kMaxHearts = 20;
+
+    explicit HeartsWidget(QWidget* parent = nullptr) : QWidget(parent) {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setMinimumHeight(30);
+    }
+
+    /* `total` is the run's starting hearts and `filled` how many remain; the
+     * pair is capped at kMaxHearts so a larger setting cannot grow the row
+     * without bound. */
+    void setHearts(int filled, int total) {
+        const int shown = std::clamp(total, 0, kMaxHearts);
+        const int alive = std::clamp(filled, 0, shown);
+        if (shown == shown_ && alive == alive_) return;
+        shown_ = shown;
+        alive_ = alive;
+        setToolTip(shown > 0 ? QStringLiteral("%1 of %2 hearts remaining").arg(alive).arg(shown) : QString());
+        update();
+    }
+
+    QSize sizeHint() const override { return QSize(240, 46); }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (shown_ <= 0) return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        /* A third of a heart between hearts, so twenty of them land on the full
+         * width and anything fewer keeps a readable gap. */
+        const qreal row = std::min<qreal>(height(), 46.0);
+        const qreal fit = width() / (shown_ + (shown_ - 1) / 3.0);
+        const qreal size = std::max<qreal>(6.0, std::min<qreal>(row, std::min<qreal>(40.0, fit)));
+        const qreal gap = std::max<qreal>(2.0, size / 3.0);
+        const qreal top = (height() - size) / 2.0;
+        static const QPainterPath heart = heartUnitPath();
+        const QColor full(0xff, 0x78, 0x86);
+        const QColor spent(0xff, 0x78, 0x86, 0x50);
+        for (int i = 0; i < shown_; ++i) {
+            painter.save();
+            painter.translate(i * (size + gap), top);
+            painter.scale(size, size);
+            if (i < alive_) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(full);
+            } else {
+                QPen pen(spent, 1.4);
+                pen.setCosmetic(true);
+                painter.setPen(pen);
+                painter.setBrush(Qt::NoBrush);
+            }
+            painter.drawPath(heart);
+            painter.restore();
+        }
+    }
+
+private:
+    int shown_ = 0;
+    int alive_ = 0;
+};
+
 QString medalTierName(int tier) {
     switch (tier) {
     case 1: return QStringLiteral("BRONZE");
@@ -1167,6 +1250,9 @@ public:
         progress_->setFixedHeight(5);
         progress_->setStyleSheet("QProgressBar{background:#26384d;border:0;border-radius:0;} QProgressBar::chunk{background:#c5f36b;border-radius:0;}");
         root->addWidget(progress_);
+        heartsWidget_ = new HeartsWidget;
+        heartsWidget_->setHearts(lives_, startingLives_);
+        root->addWidget(heartsWidget_);
         twitchAlertLabel_ = new QLabel;
         twitchAlertLabel_->setAlignment(Qt::AlignCenter);
         twitchAlertLabel_->setStyleSheet("background:#c5f36b;color:#141a12;padding:9px;font-weight:800;letter-spacing:1px;");
@@ -1176,8 +1262,6 @@ public:
         connect(&twitchAlertTimer_, &QTimer::timeout, this, [this] { twitchAlertLabel_->hide(); });
 
         auto* meta = new QHBoxLayout;
-        heartsLabel_ = new QLabel;
-        heartsLabel_->setStyleSheet("color:#ff7886;font-size:17px;letter-spacing:3px;");
         medalLabel_ = new QLabel;
         medalLabel_->setStyleSheet("color:#e5c15b;font-size:10px;font-weight:800;letter-spacing:1px;");
         reopenButton_ = new QPushButton("↻ REOPEN GAME");
@@ -1189,7 +1273,6 @@ public:
         statusLabel_->setStyleSheet("color:#92969e;font-size:10px;");
         timeLabel_ = new QLabel("00:00");
         timeLabel_->setStyleSheet("color:#c5f36b;font-family:monospace;font-size:12px;font-weight:700;");
-        meta->addWidget(heartsLabel_);
         meta->addWidget(medalLabel_);
         meta->addWidget(reopenButton_);
         meta->addStretch();
@@ -2438,9 +2521,7 @@ private:
             progress_->setRange(0, goal_);
             progress_->setValue(std::clamp(levelsCleared_, 0, goal_));
         }
-        QString hearts;
-        for (int i = 0; i < startingLives_; ++i) hearts += i < lives_ ? "♥ " : "♡ ";
-        heartsLabel_->setText(hearts.trimmed());
+        heartsWidget_->setHearts(lives_, startingLives_);
     }
     void launchCurrent() {
         if (stage_ >= stages_.size()) return;
@@ -2744,9 +2825,7 @@ private:
         launchCurrent();
     }
     void updateDisplayAfterGameOver() {
-        QString hearts;
-        for (int i = 0; i < startingLives_; ++i) hearts += i < lives_ ? "♥ " : "♡ ";
-        heartsLabel_->setText(hearts.trimmed());
+        heartsWidget_->setHearts(lives_, startingLives_);
         progress_->setRange(0, goal_);
         progress_->setValue(std::clamp(levelsCleared_, 0, goal_));
     }
@@ -2859,7 +2938,7 @@ private:
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;
-    QLabel* heartsLabel_ = nullptr;
+    HeartsWidget* heartsWidget_ = nullptr;
     QLabel* medalLabel_ = nullptr;
     QLabel* twitchAlertLabel_ = nullptr;
     QLabel* timeLabel_ = nullptr;
@@ -3823,8 +3902,8 @@ private:
         goalSpin_->setToolTip("Number of levels in a Classic Hearts course.");
         styleCompactNumber(goalSpin_, 62, 15);
         auto* livesLabel = new QLabel("STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
-        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, 9); livesSpin_->setValue(lives_);
-        livesSpin_->setToolTip("Shared hearts for the run.");
+        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, HeartsWidget::kMaxHearts); livesSpin_->setValue(lives_);
+        livesSpin_->setToolTip("Shared hearts for the run, up to twenty.");
         styleCompactNumber(livesSpin_, 46, 15);
         runLimits->addWidget(courseGoalLabel_, 0, 0);
         runLimits->addWidget(livesLabel, 0, 1);
