@@ -2723,24 +2723,62 @@ private:
                                                 : QStringLiteral("master clock (reference timeline)")),
                                    "apu");
             if (game.title == "Super Mario World") {
-                static const int kSmwLevels[] = {
+                // The stages the gauntlet may play, as room numbers, in the
+                // order the game's own worlds run them. Every entry is a room
+                // that has level data: a room the game has none for falls back
+                // to $1FF, the test level, which is the screen the hosted flow
+                // used to land on. Two entries of the earlier pool did not
+                // belong to the world they were filed under, and Star World 4
+                // and four of the eight Special World levels were missing.
+                // The names are Lunar Magic's, so a support log says which
+                // level a stage was given.
+                struct SmwLevel {
+                    int number;
+                    const char *name;
+                };
+                static const SmwLevel kSmwLevels[] = {
                     // Yoshi's Island
-                    0x105, 0x106, 0x103, 0x102, 0x101,
+                    {0x105, "Yoshi's Island 1"}, {0x106, "Yoshi's Island 2"},
+                    {0x103, "Yoshi's Island 3"}, {0x102, "Yoshi's Island 4"},
+                    {0x101, "Iggy's Castle"},
                     // Donut Plains
-                    0x015, 0x009, 0x005, 0x006, 0x00A, 0x004, 0x007,
+                    {0x015, "Donut Plains 1"}, {0x009, "Donut Plains 2"},
+                    {0x005, "Donut Plains 3"}, {0x006, "Donut Plains 4"},
+                    {0x00A, "Donut Secret 1"}, {0x10B, "Donut Secret 2"},
+                    {0x004, "Donut Ghost House"}, {0x007, "Morton's Castle"},
                     // Vanilla Dome
-                    0x11A, 0x118, 0x10A, 0x119, 0x10B, 0x117, 0x10E,
+                    {0x11A, "Vanilla Dome 1"}, {0x118, "Vanilla Dome 2"},
+                    {0x10A, "Vanilla Dome 3"}, {0x119, "Vanilla Dome 4"},
+                    {0x107, "Vanilla Ghost House"}, {0x00B, "Vanilla Fortress"},
+                    {0x109, "Vanilla Secret 1"},
                     // Twin Bridges
-                    0x00C, 0x00D, 0x00B, 0x00E, 0x00F,
+                    {0x00C, "Butter Bridge 1"}, {0x00D, "Butter Bridge 2"},
+                    {0x00F, "Cheese Bridge Area"}, {0x011, "Soda Lake"},
+                    {0x00E, "Ludwig's Castle"},
                     // Forest of Illusion
-                    0x11E, 0x120, 0x123, 0x11F, 0x122, 0x11D, 0x11B,
+                    {0x11E, "Forest of Illusion 1"}, {0x120, "Forest of Illusion 2"},
+                    {0x123, "Forest of Illusion 3"}, {0x11F, "Forest of Illusion 4"},
+                    {0x122, "Forest Secret Area"}, {0x11D, "Forest Ghost House"},
+                    {0x11B, "Red Switch Palace"},
                     // Chocolate Island
-                    0x022, 0x024, 0x023, 0x01D, 0x01C, 0x021, 0x01A,
+                    {0x022, "Chocolate Island 1"}, {0x024, "Chocolate Island 2"},
+                    {0x023, "Chocolate Island 3"}, {0x01D, "Chocolate Island 4"},
+                    {0x01C, "Chocolate Island 5"}, {0x021, "Choco-Ghost House"},
+                    {0x01B, "Chocolate Fortress"}, {0x117, "Chocolate Secret"},
+                    {0x01A, "Wendy's Castle"},
                     // Valley of Bowser
-                    0x116, 0x115, 0x113, 0x110, 0x10F,
-                    // Star World & Special World
-                    0x136, 0x134, 0x132, 0x130,
-                    0x12A, 0x128, 0x127, 0x126, 0x125
+                    {0x116, "Valley of Bowser 1"}, {0x115, "Valley of Bowser 2"},
+                    {0x113, "Valley of Bowser 3"}, {0x10F, "Valley of Bowser 4"},
+                    {0x114, "Valley Ghost House"}, {0x111, "Valley Fortress"},
+                    {0x110, "Larry's Castle"},
+                    // Star World
+                    {0x134, "Star World 1"}, {0x130, "Star World 2"},
+                    {0x132, "Star World 3"}, {0x135, "Star World 4"},
+                    {0x136, "Star World 5"},
+                    // Special World
+                    {0x125, "Funky"}, {0x126, "Outrageous"}, {0x127, "Mondo"},
+                    {0x128, "Groovy"}, {0x12A, "Gnarly"}, {0x12B, "Tubular"},
+                    {0x12C, "Way Cool"}, {0x12D, "Awesome"}
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 static QSet<int> s_usedSmwLevels;
@@ -2749,19 +2787,26 @@ private:
                 }
                 QVector<int> candidates;
                 for (int i = 0; i < kCount; ++i) {
-                    if (!s_usedSmwLevels.contains(kSmwLevels[i])) {
-                        candidates.push_back(kSmwLevels[i]);
+                    if (!s_usedSmwLevels.contains(kSmwLevels[i].number)) {
+                        candidates.push_back(kSmwLevels[i].number);
                     }
                 }
                 if (candidates.isEmpty()) {
                     s_usedSmwLevels.clear();
                     for (int i = 0; i < kCount; ++i) {
-                        candidates.push_back(kSmwLevels[i]);
+                        candidates.push_back(kSmwLevels[i].number);
                     }
                 }
                 const int targetLevel = candidates.at(
                     QRandomGenerator::global()->bounded(candidates.size()));
                 s_usedSmwLevels.insert(targetLevel);
+                const char *targetName = "";
+                for (int i = 0; i < kCount; ++i) {
+                    if (kSmwLevels[i].number == targetLevel) {
+                        targetName = kSmwLevels[i].name;
+                        break;
+                    }
+                }
                 gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
@@ -2769,11 +2814,12 @@ private:
                                            QStringLiteral("1"));
                 }
                 // Lives are the game's own counter, not the run's hearts: the
-                // hosted flow writes three once, at the level it injects, and
-                // then a death is a death. RR_SMW_LIVES overrides the count
+                // hosted flow writes three once, on the run's first map field,
+                // and then a death is a death. RR_SMW_LIVES overrides the count
                 // from the environment for anyone tuning it by hand.
-                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 (gauntlet %2/%3)")
-                                           .arg(QString::number(targetLevel, 16))
+                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 %2 (gauntlet %3/%4)")
+                                           .arg(QString::number(targetLevel, 16),
+                                                QString::fromLatin1(targetName))
                                            .arg(stage_ + 1)
                                            .arg(stages_.size()));
             }
