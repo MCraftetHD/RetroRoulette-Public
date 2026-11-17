@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-58"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-59"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1570,7 +1570,10 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
 #define RR_SMW_OW_LEVELS       0xD000u   /* $7E:D000: position -> translevel       */
 #define RR_SMW_OW_SUBMAP_BIAS  0x0400u
 #define RR_SMW_MUSIC           0x0DDAu
-#define RR_SMW_MUSIC_REQUEST   0x1DFBu
+#define RR_SMW_MUSIC_REQUEST   0x1DFBu   /* the queue the NMI empties         */
+#define RR_SMW_MUSIC_SENT      0x1DFFu   /* what the NMI last handed the SPC  */
+#define RR_SMW_MUSIC_CHECKS    4u
+#define RR_SMW_FLASH_FIELDS    2u        /* a dark field this short is a flash */
 #define RR_SMW_CLOCK           0x0F31u   /* hundreds, tens, ones of the timer      */
 #define RR_SMW_CLOCK_DEFAULT   300u
 #define RR_SMW_EXIT_TABLE      0x19B8u
@@ -1610,8 +1613,10 @@ typedef struct RrSmw {
   uint8_t origin_real;  /* $0109 before this module touches it            */
   uint8_t raw_origin;   /* ...and what the game itself leaves there       */
   uint8_t raw_entry;    /* $141A before this module touches it            */
-  bool music_played;    /* the level's own music has been looked at        */
+  unsigned music_checks;/* fields the level's music has been looked at     */
   bool clock_set;       /* the level's clock has been checked              */
+  bool flash_hold;      /* a one-field black frame is being covered        */
+  unsigned dark_run;    /* consecutive fields not at full brightness       */
   unsigned built;       /* the room the loader assembled, at the end of it */
   uint8_t trace_mode;   /* the mode the load trace last spoke for          */
   unsigned trace_count; /* fields traced in this mode                      */
@@ -1627,6 +1632,7 @@ static RrSmw s_rr_smw;
 
 static void rr_smw_step(void);
 int rr_smw_present_hold(void);
+int rr_smw_present_repeat(void);
 
 /* ── the environment, read once ─────────────────────────────────────────── */
 
@@ -1730,8 +1736,35 @@ static void rr_smw_hold_picture(uint8_t mode) {
   }
 }
 
-/* The presenter's one question: is the picture being held right now? */
+/* A one-field black frame is a flash, not a fade.
+ *
+ * The NMI blanks the screen on its way in and restores it on its way out
+ * ($00:81A4: `LDA #$80 / STA $2100`), and the presenter renders whatever the
+ * PPU holds at the moment it presents. A present that lands inside the handler
+ * therefore draws the blanked field, and a transition that blanks every other
+ * field alternates black / picture -- the flicker a player reports at a screen
+ * change, and the reason it stops when the animation is allowed to play out.
+ *
+ * Nothing can un-blank a field that has already been simulated, but the picture
+ * that reaches the screen is this port's choice: a dark field is covered with
+ * the last complete frame while the dark run is short enough to be a flash.
+ * A real fade runs longer than that after two fields and is shown as the game
+ * draws it, so this never stands still for a fade, and it never touches input. */
+static void rr_smw_hold_flash(void) {
+  if (rr_smw_lit()) {
+    s_rr_smw.dark_run = 0;
+    s_rr_smw.flash_hold = false;
+    return;
+  }
+  if (s_rr_smw.dark_run < 0xFFFFu) ++s_rr_smw.dark_run;
+  s_rr_smw.flash_hold = s_rr_smw.dark_run <= RR_SMW_FLASH_FIELDS;
+}
+
+/* The presenter's questions. `hold` is the load's fade-in and masks the guest's
+ * controller; `repeat` is anything that should keep the last complete picture
+ * on screen -- the fade-in, and a flash. */
 int rr_smw_present_hold(void) { return s_rr_smw.hold; }
+int rr_smw_present_repeat(void) { return s_rr_smw.hold || s_rr_smw.flash_hold; }
 
 /* ── the level ──────────────────────────────────────────────────────────── */
 
@@ -1811,15 +1844,21 @@ static unsigned rr_smw_ow_slot(unsigned sub) {
 /* Aim the loader at this stage's room, for the length of the transfer.
  *
  * The room reaches the loader along one of three routes, and the game -- not
- * this module -- picks which, out of $141A and $0109. So all three are filled,
- * and $141A is left alone, because it is not "entered from the map": it is
- * "entered through an exit", and it also gates two things we want.
+ * this module -- picks which, out of $141A and $0109:
  *
  *   $141A != 0   the exit table ($19B8, one byte per screen in $95).
  *   $141A == 0   $0109 when it is non-zero -- the loader takes it and turns it
  *                into a room itself ($D8A2: room = $0109 < $25 ? $0109 : -$24).
  *   $141A == 0   otherwise $7E:D000, the overworld's own position table.
  *   and $0109 == 0
+ *
+ * The first and the third are filled, which between them cover both values of
+ * $141A, so the second is never needed -- and $0109 is held at zero instead.
+ * That is not tidiness: $0109 is also what the load reads to decide whether to
+ * request the level's music ($00:971B: `LDA $0109 / BEQ` plays it, `CMP #$E9 /
+ * BNE` skips it), so a $0109 that names the room is a level that starts silent
+ * and keeps whatever was playing before it. Writing a translevel there is what
+ * made the last revision play the title screen's music in the level.
  *
  * Forcing $141A to 1 for the first route is what emptied the clock: the level's
  * TIME LIMIT is only initialised when it is zero (`$05:857D LDA $141A / BNE`,
@@ -1872,7 +1911,7 @@ static void rr_smw_aim_load(void) {
     }
     g_snes->ram[RR_SMW_OW_LEVELS + slot] = (uint8_t)translevel;
   }
-  g_snes->ram[RR_SMW_LOAD_ORIGIN] = (uint8_t)translevel;
+  g_snes->ram[RR_SMW_LOAD_ORIGIN] = 0;    /* "no level named here": plays the music */
   rr_smw_point_exits();
 }
 
@@ -1911,11 +1950,12 @@ static void rr_smw_trace_load(uint8_t mode) {
   fprintf(stderr,
           "[rr_smw] load: mode=$%02X game[$141A=$%02X $0109=$%02X] pos=$%04X "
           "sub[$%u]=$%02X slot=$%03X screen=$%02X exit=$%02X $0E=$%02X $0F=$%02X "
-          "$13BF=$%02X\n",
+          "$13BF=$%02X $0DDA=$%02X $1DFF=$%02X\n",
           mode, s_rr_smw.raw_entry, s_rr_smw.raw_origin, pos, index,
           g_snes->ram[RR_SMW_SUBMAP + index], rr_smw_ow_slot(index), screen,
           g_snes->ram[RR_SMW_EXIT_TABLE + screen], g_snes->ram[RR_SMW_ROOM],
-          g_snes->ram[RR_SMW_ROOM_HI], g_snes->ram[RR_SMW_TRANSLEVEL]);
+          g_snes->ram[RR_SMW_ROOM_HI], g_snes->ram[RR_SMW_TRANSLEVEL],
+          g_snes->ram[RR_SMW_MUSIC], g_snes->ram[RR_SMW_MUSIC_SENT]);
   fflush(stderr);
 }
 
@@ -1937,34 +1977,49 @@ static void rr_smw_note_level(uint8_t mode) {
   fflush(stderr);
 }
 
-/* The level's music, looked at once, on its first field.
+/* The level's music.
  *
  * The loader works out the level's music and stores it, with two flags, in
  * $0DDA ($05:854E-$8560: the number out of the table at $05:84DB, bit 7 carried
  * over from what was there, bit 6 set when the number is the one that was
- * already loaded -- "do not restart it"). The request is then made at
- * $00:9729, and that is skipped when the byte is $40 or more (`CMP #$40 /
- * BCS`), and also when $0109 is neither zero nor $E9 -- and $0109 is one of the
- * routes this module uses to name the room. Either way the level starts silent,
- * so the track the loader chose is requested here if the game did not.
+ * already loaded -- "do not restart it"). The request is made at $00:9729, and
+ * that block is skipped when the byte is $40 or more (`CMP #$40 / BCS`) and when
+ * $0109 is neither zero nor $E9 ($00:971B). The module keeps $0109 at zero for
+ * exactly that reason, so the game's own request is the one that runs.
  *
- * $1DFB is the request register. Bit 7 of $0DDA is the star/P-switch flag and is
- * left alone. */
+ * What it cannot know from outside is whether the request *arrived*: $1DFB is a
+ * queue that the NMI empties into the sound port a frame later ($00:8179:
+ * `LDA $1DFB / STA $2142 / STA $1DFF / STZ $1DFB`), so an empty $1DFB says
+ * nothing at all. $1DFF is the value last handed over, and that is the one worth
+ * comparing: if it does not carry the level's track a few fields into the level,
+ * the request the game made was lost and is made again here.
+ *
+ * Bit 7 of $0DDA is the star/P-switch flag and is left alone. */
 static void rr_smw_apply_music(uint8_t mode) {
   uint8_t flags;
   uint8_t track;
-  if (mode != RR_SMW_MODE_LEVEL || s_rr_smw.music_played) return;
-  s_rr_smw.music_played = true;
+
+  if (mode != RR_SMW_MODE_LEVEL) return;
+  if (s_rr_smw.music_checks >= RR_SMW_MUSIC_CHECKS) return;
+  s_rr_smw.music_checks++;
   flags = g_snes->ram[RR_SMW_MUSIC];
   track = (uint8_t)(flags & 0x3Fu);
-  fprintf(stderr, "[rr_smw] music: $0DDA=$%02X $1DFB=$%02X (track $%02X)\n",
-          flags, g_snes->ram[RR_SMW_MUSIC_REQUEST], track);
-  if (track != 0 && g_snes->ram[RR_SMW_MUSIC_REQUEST] != track) {
-    g_snes->ram[RR_SMW_MUSIC_REQUEST] = track;
-    g_snes->ram[RR_SMW_MUSIC] = (uint8_t)((flags & 0x80u) | track);
-    fprintf(stderr, "[rr_smw] music: the game did not request track $%02X, "
-                    "asking for it\n", track);
+  if (s_rr_smw.music_checks == 1u) {
+    /* The first field only reports: the game queued its request in the load and
+     * the NMI that takes it out of the queue runs after this hook, so $1DFF
+     * cannot have moved yet. */
+    fprintf(stderr, "[rr_smw] music: $0DDA=$%02X (track $%02X) $1DFF=$%02X "
+                    "$1DFB=$%02X\n",
+            flags, track, g_snes->ram[RR_SMW_MUSIC_SENT],
+            g_snes->ram[RR_SMW_MUSIC_REQUEST]);
+    return;
   }
+  if (track == 0 || g_snes->ram[RR_SMW_MUSIC_SENT] == track) return;
+  g_snes->ram[RR_SMW_MUSIC_REQUEST] = track;
+  g_snes->ram[RR_SMW_MUSIC] = (uint8_t)((flags & 0x80u) | track);
+  fprintf(stderr, "[rr_smw] music: track $%02X was never handed over "
+                  "($1DFF=$%02X), asking again\n",
+          track, g_snes->ram[RR_SMW_MUSIC_SENT]);
   fflush(stderr);
 }
 
@@ -2021,7 +2076,7 @@ static void rr_smw_track_map(uint8_t mode) {
   if (mode == RR_SMW_MODE_MAP) {
     s_rr_smw.level_logged = false;
     s_rr_smw.completed = false;
-    s_rr_smw.music_played = false;
+    s_rr_smw.music_checks = 0;
     s_rr_smw.clock_set = false;
   }
 }
@@ -2088,6 +2143,7 @@ static void rr_smw_step(void) {
   }
 
   rr_smw_hold_picture(mode);
+  rr_smw_hold_flash();
   rr_smw_note_clear(mode);
 }
 '''
@@ -2124,6 +2180,7 @@ static int g_frozen_w, g_frozen_h;
  * follows the guest, so it lives beside the field driver; this is the only
  * thing the presenter has to ask. */
 int rr_smw_present_hold(void);
+int rr_smw_present_repeat(void);
 
 """,
     )
@@ -2149,7 +2206,7 @@ int rr_smw_present_hold(void);
    * load in progress: what is simulated and what is shown are then both exact,
    * and only the moment they are swapped moves. g_frozen_* is filled below from
    * whatever was presented, so the held picture stays put for the whole load. */
-  if (rr_smw_present_hold() && g_frozen_w > 0 && g_frozen_h > 0 &&
+  if (rr_smw_present_repeat() && g_frozen_w > 0 && g_frozen_h > 0 &&
       g_frozen_w == g_snes_width * render_scale &&
       g_frozen_h == g_snes_height * render_scale) {
     const int rows = g_snes_height * render_scale;

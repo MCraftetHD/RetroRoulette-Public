@@ -435,7 +435,7 @@ guesswork any more: every address below was read out of the exact catalogued ROM
 
 `rr-interrupt-slice-53` (launcher 0.14.45) is the first revision that works from
 that table, and `rr-interrupt-slice-56` (launcher 0.14.48) is the first to point the exit
-table, `rr-interrupt-slice-58` (launcher 0.14.51) is the one that makes the
+table, `rr-interrupt-slice-59` (launcher 0.14.52) is the one that makes the
 loader actually read it; launcher 0.14.49 changes only the level pool and the
 line that logs it. `rr-interrupt-slice-54` (launcher 0.14.46) is the same
 behaviour as one module, `patch_framework_smw_host` in `scripts/build_snes.py`,
@@ -447,6 +447,7 @@ addresses with the instruction that establishes each one, one `RrSmw` state
 struct instead of eight file-scope flags, and one function per concern
 (`rr_smw_apply_lives`, `rr_smw_hold_picture`, `rr_smw_point_exits`,
 `rr_smw_aim_load`, `rr_smw_ow_slot`, `rr_smw_apply_music`, `rr_smw_apply_clock`,
+`rr_smw_hold_flash`,
 `rr_smw_track_map`, `rr_smw_note_clear`) driven by
 `rr_smw_step`. The presenter
 asks it one question, `rr_smw_present_hold()`, and nothing else.
@@ -499,7 +500,7 @@ room from one of three places (`$05:D7AB`, `$05:D842`, `$05:D89B`):
 | First test | Second test | Source of the room |
 | --- | --- | --- |
 | `$141A` non-zero | — | the exit table for the player's screen (`$19B8,$95`), bit 8 from `$1F11[$0DD6>>2]` |
-| `$141A` zero | `$0109` non-zero | `$0109` itself: `$D8A2` makes a room of it (`< $25` as it is, otherwise `-$24`), bit 8 from `$1F11[0]` — which the load has just cleared (`$00:96D2 STY $1F11`) |
+| `$141A` zero | `$0109` non-zero | `$0109` itself: `$D8A2` makes a room of it (`< $25` as it is, otherwise `-$24`), bit 8 from `$1F11[0]` — **held at zero** by this port, because it also gates the music below |
 | `$141A` zero | `$0109` zero | the **overworld position table**: `$7E:D000` indexed by the ten bits `$1F1F,X`/`$1F21,X` (X = `$0DD6`, `+$0400` for a submap) hold, i.e. the level under Mario's feet |
 
 `$141A` is therefore **not** "came from the map". It is "came through an exit",
@@ -527,10 +528,12 @@ filled instead, each one worth its own lever:
   itself below `$100`, and `room & $FF + $24` above it. `$0400`'s half of the
   table is memory the main map never uses, and the byte is put back on the first
   field of the level, so the map draws as the player left it when they die.
-- **`$0109`** is written with the same translevel, and `$1F11[0]` with bit 8,
-  because that route reads both. `$0109` is also what the load reads to decide
-  whether to request the level's music (below), and the player's own value is
-  back before the level's first field.
+- **`$0109` is held at zero**, not used as a lever: the two above already cover
+  both values of `$141A`, and `$0109` is also what the load reads to decide
+  whether to request the level's music (`$00:971B`). Writing a translevel there
+  is what made the revision before this one play the title screen's music in a
+  level — the request was skipped and the previous track simply carried on. The
+  player's own value is back before the level's first field.
 
 Bit 8 of the room is not a table: the game takes it from the submap byte
 (`$1F11`, indexed by `$0DD6>>2` for the table route and by 0 for the `$0109`
@@ -583,28 +586,46 @@ index 0 of that table is "no time limit" — and is left alone.
 
 The loader works the level's music out and stores it in `$0DDA` with two flags
 (`$05:854E`): bit 7 is the star/P-switch flag, carried over from what was there,
-and bit 6 means "this is the number that was already loaded, do not restart it"
-— it is set when the new number equals the old one. The request is then made far
-later in the same mode (`$00:9729`), and that whole block is skipped when `$0DDA`
-is `$40` or more (`CMP #$40 / BCS`) **or** when `$0109` is neither zero nor
-`$E9` (`LDA $0109 / BEQ / CMP #$E9 / BNE`) — and `$0109` is one of the routes
-this module uses to name the room. Either way the level starts silent.
+and bit 6 means "this is the number that was already loaded, do not restart it".
+The request is made far later in the same mode (`$00:9729`) and is skipped in two
+cases: `$0DDA >= $40` (`CMP #$40 / BCS`, i.e. either flag), and `$0109` being
+neither zero nor `$E9` (`LDA $0109 / BEQ / CMP #$E9 / BNE`). The second is why
+`$0109` is not a lever here: naming the room through it silenced the level and
+left the previous track playing, which is the *"it's the title screen music, and
+after dying it's the overworld music"* report.
 
-So the track the loader chose is requested once, on the level's first field, if
-the game did not request it: `$1DFB = $0DDA & $3F`, with bit 7 left alone. It
-costs nothing when the game already did it — `$1DFB` still holds the number —
-and after a death the next level entered asks again, which is what "music must
-survive death" needs. `[rr_smw] music:` reports the byte, the request and the
-track once per entry:
+Whether a request ever *arrived* cannot be read from `$1DFB`: the NMI empties
+that queue into the sound port a frame later (`$00:8179`: `LDA $1DFB /
+STA $2142 / STA $1DFF / STZ $1DFB`), so it is almost always zero. `$1DFF` is the
+value last handed over, and that is the one compared: if it does not carry the
+level's track by the level's second field, it is requested again — four fields
+at most, and nothing at all when the game's own request landed.
 
 ```
-[rr_smw] music: $0DDA=$0A $1DFB=$0A (track $0A)
-[rr_smw] music: the game did not request track $0A, asking for it
+[rr_smw] music: $0DDA=$0A (track $0A) $1DFF=$0A $1DFB=$00
+[rr_smw] music: track $05 was never handed over ($1DFF=$0A), asking again
 ```
 
 `$0DDA` itself is never written outside that repair: bit 7 of it is the
 star/P-switch flag and `$4535` is `LDA $0DDA / BMI / STA $1DFB`, so a value left
-there silences the map and every level after it.
+there silences the map and every level after it. The load trace carries `$0DDA`
+and `$1DFF` on every line, so a silent level can be read off one line.
+
+### A flash is not a fade
+
+A screen change in this game blanks the display every other field: the NMI
+forces blank on its way in and restores the brightness on its way out (`$00:81A4`
+`LDA #$80 / STA $2100`), and the presenter draws whatever the PPU holds at the
+moment it presents. A present that lands inside the handler draws the blanked
+field, so the screen alternates black / picture — the flicker reported at screen
+changes, and the reason it stops when the animation is allowed to play out.
+
+The picture that reaches the screen is this port's choice, so a dark field is
+covered with the last complete frame **while the dark run is at most two fields**.
+Two fields is a flash; a real fade is longer than that after two fields and is
+shown as the game draws it, so this never stands a fade still. It is separate
+from the fade-in hold below, which masks the controller too — covering a flash
+must not eat a button press.
 
 ### The level pool
 
@@ -644,7 +665,7 @@ presented frame instead of the guest: `beam_frame_driver.c` exports
 `rr_smw_present_hold()`, and `host_main.c`'s `DrawPpuFrameWithPerf` uploads the
 last complete frame while it reports a load in progress. It arms once the transfer has reached the load and the
 screen is still dark (`$13` or `$14`, INIDISP not at full brightness) and by
-nothing else — an earlier revision armed on any mode from `$13` onward, and a
+nothing else, and it is the only hold that masks the controller — an earlier revision armed on any mode from `$13` onward, and a
 hold taken after the level (mode `$17`, the exit walk) had no fade-in left to
 release it and stood the picture still for the whole 120-field cap. The fade **out** and the load are the game's own picture and are
 shown as it draws them: holding from the first field of the fade froze a bright
