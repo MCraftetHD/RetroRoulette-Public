@@ -218,7 +218,11 @@ def main() -> int:
     if args.generate_only:
         payload = {"project": str(project), "generated": str(generated_dir), "rom_sha256": rom_digest}
     else:
-        build = project / "build"
+        # Keep MSBuild's intermediate/TLog paths short. The source tree sits
+        # under a game/flavor-specific AppData directory, so nesting `build`
+        # beneath the long project name can exceed MSBuild's path handling.
+        build = projects_root / "b"
+        emit(f"Using shortened CMake build directory: {build}")
         run([
             cmake, "-S", tool_path(project), "-B", tool_path(build),
             "-DCMAKE_BUILD_TYPE=Release",
