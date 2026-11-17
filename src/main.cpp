@@ -5322,6 +5322,8 @@ int main(int argc, char* argv[]) {
     initializeDiagnosticLogging(mirrorLogsToConsole, mirrorLogsToConsole);
 #endif
     QApplication::setStyle("Fusion");
+    const bool nativeBuildWorker = commandLine.isSet(nativeBuildWorkerOption);
+    if (nativeBuildWorker) QApplication::setQuitOnLastWindowClosed(false);
     QFont uiFont = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
     uiFont.setStyleHint(QFont::SansSerif);
     uiFont.setPointSize(11);
@@ -5341,8 +5343,8 @@ int main(int argc, char* argv[]) {
         "QSlider::groove:horizontal{height:6px;background:#344960;} QSlider::handle:horizontal{width:18px;margin:-6px 0;background:#c5f36b;border:0;}"
         "QToolTip{background:#26384d;color:#fff;border:1px solid #425a73;padding:6px;}"));
     MainWindow window;
-    window.show();
-    if (commandLine.isSet(nativeBuildWorkerOption)) {
+    if (!nativeBuildWorker) window.show();
+    if (nativeBuildWorker) {
         const bool buildAll = commandLine.isSet(nativeBuildAllOption);
         const QString gameId = commandLine.value(nativeBuildGameOption);
         const bool decompileOnly = commandLine.isSet(nativeDecompileOnlyOption);

@@ -41,10 +41,8 @@ function Refresh-ProcessPath {
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'),
         (Join-Path $env:ProgramFiles 'Git\cmd'),
         (Join-Path $env:ProgramFiles 'Git\bin'),
-        (Join-Path $env:ProgramFiles 'Git\usr\bin'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Git\cmd'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Git\bin'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Git\usr\bin'),
         (Join-Path $env:USERPROFILE '.cargo\bin')
     )
     $validExtra = @($extra | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
@@ -289,9 +287,10 @@ function Start-NativeBuildWorker {
         [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
 
-    # VsDevCmd can rebuild PATH; restore the per-user Git and Rust locations
-    # explicitly so the worker's Qt checks and SNES Python build see them too.
-    $toolPathEntries = @()
+    # Keep Visual Studio's linker ahead of Git for Windows. Git's usr/bin has
+    # a Unix link.exe that otherwise shadows MSVC link.exe in Rust builds.
+    $pythonPathEntries = @()
+    $supplementalPathEntries = @()
     $gitRoots = @()
     if ($env:ProgramFiles) { $gitRoots += (Join-Path $env:ProgramFiles 'Git') }
     if (${env:ProgramFiles(x86)}) { $gitRoots += (Join-Path ${env:ProgramFiles(x86)} 'Git') }
@@ -300,24 +299,28 @@ function Start-NativeBuildWorker {
     if ($env:LOCALAPPDATA) { $pythonRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313') }
     if ($env:ProgramFiles) { $pythonRoots += (Join-Path $env:ProgramFiles 'Python313') }
     foreach ($pythonRoot in $pythonRoots) {
-        if (Test-Path -LiteralPath $pythonRoot) { $toolPathEntries += $pythonRoot }
+        if (Test-Path -LiteralPath $pythonRoot) { $pythonPathEntries += $pythonRoot }
     }
     foreach ($gitRoot in $gitRoots) {
-        foreach ($suffix in @('cmd', 'bin', 'usr\bin')) {
+        foreach ($suffix in @('cmd', 'bin')) {
             $candidate = Join-Path $gitRoot $suffix
-            if (Test-Path -LiteralPath $candidate) { $toolPathEntries += $candidate }
+            if (Test-Path -LiteralPath $candidate) { $supplementalPathEntries += $candidate }
         }
     }
+    $gitUsrBinPaths = @($gitRoots | ForEach-Object { (Join-Path $_ 'usr\bin') -replace '[\\/]+$', '' })
     if ($env:USERPROFILE) {
         $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-        if (Test-Path -LiteralPath $cargoBin) { $toolPathEntries += $cargoBin }
+        if (Test-Path -LiteralPath $cargoBin) { $supplementalPathEntries += $cargoBin }
     }
     if ($script:PythonExecutable -and (Test-Path -LiteralPath $script:PythonExecutable)) {
         $pythonBin = Split-Path -Parent $script:PythonExecutable
-        if ($pythonBin) { $toolPathEntries += $pythonBin }
+        if ($pythonBin) { $pythonPathEntries += $pythonBin }
     }
-    $workerPathEntries = @($toolPathEntries + @($env:Path -split ';' | Where-Object { $_ }))
-    $env:Path = ($workerPathEntries | Select-Object -Unique) -join ';'
+    $vsPathEntries = @($env:Path -split ';' | Where-Object {
+        $pathEntry = ($_.Trim().Trim('"') -replace '[\\/]+$', '')
+        $_ -and ($gitUsrBinPaths -notcontains $pathEntry)
+    })
+    $env:Path = (@($pythonPathEntries + $vsPathEntries + $supplementalPathEntries) | Select-Object -Unique) -join ';'
     if ($IncludeSnes) {
         foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe', 'python.exe')) {
             $tool = Get-Command $toolName -ErrorAction SilentlyContinue
