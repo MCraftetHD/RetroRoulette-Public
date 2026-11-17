@@ -90,7 +90,32 @@ NMI handler. Super Mario World's title screen demonstrates it: on the legacy
 timeline alternate fields were presented half updated (the landscape and the
 cursor missing, the text block un-scrolled), and on the master-clock timeline
 the screen is stable. Set `SNESRECOMP_APU_MASTER_CLOCK=0` in the launcher's
-environment to compare a title against the legacy model.
+environment to compare a title against the legacy model. Every hosted SNES start
+records which timeline it used (`SNES SPC timeline: master clock (reference
+timeline)` or `… inherited from the environment (SNESRECOMP_APU_MASTER_CLOCK=…)`),
+so a log alone answers whether the default was in effect for that run.
+
+### Controller map and fast forward
+
+The hosted SNES titles are the only games whose configuration file is read by a
+second program with its own `.ini` parser: `config.ini` beside the native
+binary, `[GamepadMap]`. That reader treats a value as a bare comma-separated
+button list and knows nothing about quoting, so the launcher writes the section
+textually; a value written through Qt's INI writer arrives as `"DpadUp` / `Rb"`
+and the host rejects the seat's first and last inputs with `Unknown gamepad
+button`. The launcher log therefore states what it wrote:
+
+```
+SNES gamepad map: Controls=DpadUp,DpadDown,...,Rb Turbo=R2
+```
+
+`Turbo` in that section is the host's hold-to-fast-forward command: while the
+button is held the frame loop runs unpaced (`host_main.c` `paced_realtime`) and
+renders periodically instead of every frame. The launcher binds it to `R2` by
+default; the SNES gamepad remapping dialog carries a **Fast forward (hold)** row
+that can move it to `L2`, another button, or `None`. Only the hosted SNES
+titles need this — NES titles expose a `--input` channel and their own host, so
+the launcher does not write a turbo binding for them.
 
 ## Qualification still required
 

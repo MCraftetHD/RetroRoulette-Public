@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPair>
 #include <QStyleOptionButton>
 #include <QMessageBox>
 #include <QMutex>
@@ -855,12 +856,76 @@ QString defaultControllerMappingValue(const QString& console, const QString& act
     }
     const QHash<QString, QString> defaults{{"up", "DpadUp"}, {"down", "DpadDown"}, {"left", "DpadLeft"},
         {"right", "DpadRight"}, {"select", "Back"}, {"start", "Start"}, {"a", "B"}, {"b", "A"},
-        {"x", "Y"}, {"y", "X"}, {"l", "Lb"}, {"r", "Rb"}};
+        {"x", "Y"}, {"y", "X"}, {"l", "Lb"}, {"r", "Rb"},
+        {"fastforward", "R2"}};
     return defaults.value(action);
 }
 QString controllerMappingValue(const QString& console, const QString& action) {
     const QString key = QStringLiteral("controller/") + console.toLower() + QStringLiteral("/") + action;
     return QSettings().value(key, defaultControllerMappingValue(console, action)).toString();
+}
+// The SNES host is a different program with its own .ini reader: [GamepadMap]
+// values are a bare comma-separated button list, and that reader has no notion
+// of quoting (mmx_config.c ParseGamepadArray splits on ',' and hands each piece
+// straight to the button-name table). Qt's INI writer quotes any value that
+// carries a comma, so a Controls line written through QSettings arrives on the
+// other side as '"DpadUp' and 'Rb"' -- the first and last seat inputs are
+// rejected with "Unknown gamepad button" and the pad silently falls back to the
+// built-in defaults. Write the section textually instead.
+QString gamepadFastForwardValue() {
+    const QString value = QSettings().value(QStringLiteral("controller/snes/fastforward"),
+                                            QStringLiteral("R2")).toString().trimmed();
+    return value.isEmpty() ? QStringLiteral("R2") : value;
+}
+bool writeIniMappingSection(const QString& path, const QString& section,
+                            const QList<QPair<QString, QString>>& values, QString& error) {
+    QStringList lines;
+    QFile input(path);
+    if (input.open(QIODevice::ReadOnly | QIODevice::Text))
+        lines = QString::fromUtf8(input.readAll()).split(QLatin1Char('\n'));
+    input.close();
+    const QString header = QLatin1Char('[') + section + QLatin1Char(']');
+    int sectionStart = -1;
+    int sectionEnd = lines.size();
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString trimmed = lines.at(i).trimmed();
+        if (!trimmed.startsWith(QLatin1Char('['))) continue;
+        if (sectionStart < 0 && trimmed.compare(header, Qt::CaseInsensitive) == 0) sectionStart = i;
+        else if (sectionStart >= 0) { sectionEnd = i; break; }
+    }
+    QList<QPair<QString, QString>> pending;
+    if (sectionStart >= 0) {
+        pending = values;
+        for (int i = sectionStart + 1; i < sectionEnd; ++i) {
+            const int equals = lines.at(i).indexOf(QLatin1Char('='));
+            if (equals < 0) continue;
+            const QString key = lines.at(i).left(equals).trimmed();
+            for (int v = 0; v < pending.size(); ++v) {
+                if (key.compare(pending.at(v).first, Qt::CaseInsensitive) != 0) continue;
+                lines[i] = pending.at(v).first + QStringLiteral(" = ") + pending.at(v).second;
+                pending.removeAt(v);
+                break;
+            }
+        }
+    } else {
+        pending = values;
+        if (!lines.isEmpty() && !lines.last().trimmed().isEmpty()) lines.append(QString());
+        lines.append(header);
+        sectionEnd = lines.size();
+    }
+    for (const auto& entry : pending)
+        lines.insert(sectionEnd++, entry.first + QStringLiteral(" = ") + entry.second);
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        error = QStringLiteral("Could not open the native runner settings file for writing.");
+        return false;
+    }
+    const QByteArray contents = lines.join(QLatin1Char('\n')).toUtf8();
+    if (output.write(contents) != contents.size() || !output.commit()) {
+        error = QStringLiteral("Could not save the controller mappings.");
+        return false;
+    }
+    return true;
 }
 
 bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirectory, QString& error) {
@@ -882,18 +947,30 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
         return true;
     }
     if (game.console == "SNES") {
-        QSettings config(executableDirectory + "/config.ini", QSettings::IniFormat);
+        // Seat 1's Controls order is the host's own command order:
+        // DpadUp, DpadDown, DpadLeft, DpadRight, Back, Start, B, A, Y, X, L1, R1.
+        const QStringList actions{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"};
         QStringList controls;
-        for (const QString action : {"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"})
+        for (const QString& action : actions)
             controls << controllerMappingValue(QStringLiteral("SNES"), action);
-        config.beginGroup(QStringLiteral("GamepadMap"));
-        config.setValue(QStringLiteral("Controls"), controls.join(','));
-        config.endGroup();
-        config.sync();
-        if (config.status() != QSettings::NoError) {
-            error = "Could not save the SNES controller mappings.";
+        QList<QPair<QString, QString>> values{
+            {QStringLiteral("Controls"), controls.join(QLatin1Char(','))}};
+        // Hold-to-fast-forward. The host's Turbo command runs the frame
+        // unpaced (host_main.c paced_realtime) and keeps rendering the last
+        // drawn frame, so a held trigger is a real speed-up, not a skip.
+        const QString fastForward = gamepadFastForwardValue();
+        if (fastForward.compare(QStringLiteral("none"), Qt::CaseInsensitive) != 0)
+            values.append({QStringLiteral("Turbo"), fastForward});
+        if (!writeIniMappingSection(executableDirectory + "/config.ini",
+                                    QStringLiteral("GamepadMap"), values, error))
             return false;
-        }
+        // The native host logs nothing about the mapping it accepted, so state
+        // what was written: a pad that ignores the trigger is then either a
+        // file this line shows is correct or one it shows is not being read.
+        writeDiagnosticMessage(QStringLiteral("SNES gamepad map: Controls=%1 Turbo=%2")
+                                   .arg(controls.join(QLatin1Char(','))
+                                            .replace(QLatin1Char(' '), QString()))
+                                   .arg(fastForward), "input");
     }
     return true;
 }
@@ -2435,9 +2512,24 @@ private:
         // black one). The master-clock timeline removes the rebasing: the SPC's
         // time is the CPU's master clock, as on hardware. An explicit setting in
         // the environment still wins, so a title can be triaged against either.
-        if (game.console == "SNES" &&
-            !gameEnvironment.contains(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK")))
-            gameEnvironment.insert(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"), QStringLiteral("1"));
+        if (game.console == "SNES") {
+            const bool inheritedTimeline =
+                gameEnvironment.contains(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"));
+            if (!inheritedTimeline)
+                gameEnvironment.insert(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"), QStringLiteral("1"));
+            // Which timeline this process is about to run decides the SMW
+            // title-screen strobe, and the native side only reports the APU
+            // timeline when its verbose traces are on. Name it here so a
+            // support log always answers the question.
+            writeDiagnosticMessage(QStringLiteral("SNES SPC timeline: %1")
+                                       .arg(inheritedTimeline
+                                                ? QStringLiteral("inherited from the environment (%1=%2)")
+                                                      .arg(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"),
+                                                           gameEnvironment.value(QStringLiteral(
+                                                               "SNESRECOMP_APU_MASTER_CLOCK")))
+                                                : QStringLiteral("master clock (reference timeline)")),
+                                   "apu");
+        }
         process_.setProcessEnvironment(gameEnvironment);
         process_.start();
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
@@ -2967,17 +3059,19 @@ private:
         dialog.setWindowTitle(title);
         dialog.setMinimumWidth(430);
         auto* layout = new QVBoxLayout(&dialog);
-        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts.");
+        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts. On SNES, holding the fast-forward button runs the game unpaced until you let go.");
         description->setWordWrap(true);
         layout->addWidget(description);
         auto* form = new QFormLayout;
         layout->addLayout(form);
         const QStringList actions = nes
             ? QStringList{"a", "b", "select", "start", "up", "down", "left", "right"}
-            : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r"};
+            : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r",
+                          "fastforward"};
         const QHash<QString, QString> labels{{"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"},
             {"select", "Select"}, {"start", "Start"}, {"up", "Up"}, {"down", "Down"},
-            {"left", "Left"}, {"right", "Right"}, {"l", "L shoulder"}, {"r", "R shoulder"}};
+            {"left", "Left"}, {"right", "Right"}, {"l", "L shoulder"}, {"r", "R shoulder"},
+            {"fastforward", "Fast forward (hold)"}};
         QStringList displayOptions{"A (bottom)", "B (right)", "X (left)", "Y (top)", "Back / Select", "Start",
                                   "Left shoulder", "Right shoulder", "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
         QStringList values{"a", "b", "x", "y", "back", "start", "leftshoulder", "rightshoulder",
@@ -2990,6 +3084,13 @@ private:
             for (int i = 0; i < values.size(); ++i) selector->addItem(displayOptions.at(i), values.at(i));
             if (nes && action == QStringLiteral("a")) selector->addItem("A + B (default)", "a,b");
             if (nes && action == QStringLiteral("b")) selector->addItem("X + Y (default)", "x,y");
+            if (action == QStringLiteral("fastforward")) {
+                // The analog triggers are the natural hold-to-speed-up input;
+                // they are only offered here so a seat input keeps its own list.
+                selector->addItem("R2 (trigger)", "R2");
+                selector->addItem("L2 (trigger)", "L2");
+                selector->addItem("None", "none");
+            }
             const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
             const QString current = QSettings().value(key, controllerMappingValue(console, action)).toString();
             const int index = selector->findData(current);
@@ -3253,7 +3354,7 @@ private:
         auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
         hideMissingHelp->setWordWrap(true);
         hideMissingHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. Set up separate NES and SNES layouts with the remapping buttons below; changes apply when the next game starts. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
+        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. Set up separate NES and SNES layouts with the remapping buttons below; changes apply when the next game starts. SNES titles also bind a hold-to-fast-forward button (R2 by default): keep it held to run the game unpaced. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
         controllerHelp->setWordWrap(true);
         controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
         libraryLayout->addWidget(buildAvailabilityHelp);
