@@ -680,15 +680,18 @@ seconds after the clear. That is the *infinite coin* report.
 A clear is now read in mode `$14`, `$0C` or `$0D` — the level and the two modes
 its end passes through, `$00:A283` being `LDA #$0B / STA $0100` — and never on
 the map, where `$0DD5` stands at `1` or `2` for the whole visit and a report
-made from it would be the previous level's answer. `$13CE` is read as a signal
-in its own right: `$00:A278` is `STA $13CE` at the clear and `$05:D9C6` is
-`STZ $13CE` in the loader, so it is a latch that cannot be stale.
+made from it would be the previous level's answer.
 
-The level line carries it, with the coin counter, so the next log settles what
-the coins are doing:
+`$13CE` was read as a signal for exactly one release (0.14.64) and is **not**
+one: it is the **midway point**. `STA $13CE` at `$05:B155` sits inside the gate's
+own timed routine (`$B13F` is `LDA $13 / AND #$03 / BNE`, a frame gate; `$B145`
+is `DEC $1DF5`), and the overworld reads it back at `$04:8F35` beside `$0DD5`.
+Reading it as a clear advanced the run the moment a player touched a checkpoint.
+0.14.65 drops it from the test and keeps it in the level line, where it says
+whether the level found its own midpoint already passed:
 
 ```
-[rr_smw] level: asked $109, $13BF=$2D -> $109 (match); ... $17BB=$09, $13CE=$00 coins=$00
+[rr_smw] level: asked $109, $13BF=$2D -> $109 (match); ... $17BB=$09, midway=$00 coins=$00
 ```
 
 ### `$0109` is the room, and it was being handed back
