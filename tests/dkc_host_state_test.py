@@ -38,6 +38,10 @@ a fake WRAM, and drives the transitions a real run produces:
   its frame routine over ``$0508``), so it is asked for again -- the flag that
   keeps a start alive used to be spent on the first field that saw something
   else running, which left the run on the map: "auto advance still dowant work";
+* a cleared stage is left twelve fields later: the game's own way back to the
+  map does not finish in this host (it drops into its sound-engine handshake on
+  ``$2140`` and then an IRQ storm), so the next stage is started while the exit
+  sequence is still playing instead of waiting for a map that never arrives;
 * a run of consecutive stages (``RR_DKC_SEQUENCE``) -- a clear arms the next
   entrance and the next level starts in the same process, exactly once per
   ``$057D`` bit 4, and the last one hands the run back to the launcher.
@@ -347,11 +351,13 @@ int main(void) {
   expect("...not one more go at this one", s_rr_dkc.jumps == 2);
   expect("...with the aim on it", g_snes->ram[0x003E] == 0x16);
 
-  /* 13. A clear whose next stage the game never hands over. DKC's world map runs
-   *     the second entry of its own table ($81F0 = {$82D2, $9723}), so the map's
-   *     frame routine is this same $9723 and the level set never lets go: the
-   *     outside branch cannot see the map arrive. The next stage still has to
-   *     start, which is what "completing the stage did not auto advance" was. */
+  /* 13. A clear whose next stage the game never hands over. DKC's own way back
+   *     to the map does not finish in this host: after the exit door the game
+   *     drops into its sound-engine handshake and then an IRQ storm, and $82D2
+   *     never comes (every log of a cleared stage shows it). The next stage is
+   *     therefore started while the exit sequence is still playing -- a fifth of
+   *     a second after the clear -- instead of waiting for a map that never
+   *     arrives, which is what "it still does not auto advance" was. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   setenv("RR_DKC_SEQUENCE", "27,16", 1);
@@ -368,10 +374,11 @@ int main(void) {
   field();
   expect("a clear owes the next stage", s_rr_dkc.advance_pending);
   g_snes->ram[0x057D] = 0x0000;
-  for (int i = 0; i < 60; ++i) field();
-  expect("the map is not taken for the next stage", s_rr_dkc.jumps == 1);
-  for (int i = 0; i < 600; ++i) field();
-  expect("the next stage is started anyway", s_rr_dkc.jumps == 2);
+  g_snes->ram[0x003E] = 0x31;                 /* the exit sequence's own */
+  for (int i = 0; i < 8; ++i) field();
+  expect("the exit sequence is given a moment", s_rr_dkc.jumps == 1);
+  for (int i = 0; i < 8; ++i) field();
+  expect("the next stage is started in it", s_rr_dkc.jumps == 2);
   expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
   expect("...through the level start", word(0x0508) == 0x8070);
   expect("...and the debt is paid", !s_rr_dkc.advance_pending);

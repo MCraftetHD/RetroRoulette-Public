@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-84` (launcher 0.14.79) hosts Donkey Kong Country the way
+`rr-interrupt-slice-85` (launcher 0.14.80) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Eleven runs, each one a step
+entrance, and each clear comes back as one line. Twelve runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -952,6 +952,49 @@ Three more things changed around it:
 * the level-start budget is twelve writes rather than six, because a retry is
   not a failure.
 
+**0.14.80: a cleared stage is left in a fifth of a second.** *"it still does not
+auto advance after completing a level"*, with a log of the level being cleared
+at the very end of it. The log says something the module had been assuming away:
+**DKC's own way back to the world map does not finish here.** After the exit
+door (`14:20:15.9`, entrance `$07`, `$057D` bit 4) the game runs the exit
+sequence as entrance `$31` under `$9723` -- and then drops into its sound-engine
+handshake and never comes out:
+
+```
+14:20:16.649  [apu_spin] pc=$8AB517 adr=$2140 reads=4096  last=$81 expected=$01
+14:20:16.751  [apu_spin] pc=$8AB517 adr=$2140 reads=32768 last=$81 expected=$01
+14:20:17.298  [apu_spin] pc=$8AB209 adr=$2141 reads=4096  last=$00 expected=$80
+14:20:17.928  [heartbeat] nmi=29 irq=29696  irq_line=1
+14:20:18.927  [heartbeat] nmi=60 irq=61440  irq_line=1
+14:20:19.925  [heartbeat] nmi=60 irq=61440  irq_line=1
+```
+
+Tens of thousands of reads of `$2140` per second, then sixty thousand
+interrupts per sixty frames. `$82D2` -- the map's load -- never comes. The same
+sequence is in the 0.14.76 log of a cleared stage, so it is not new: it is what
+this host does at the end of a level, every time. 0.14.79 waited
+`RR_DKC_ADVANCE_TIMEOUT` (360 fields, six seconds) for a map that was never
+going to arrive, and then wrote the level start *into* the storm, where it was
+not called at all -- the run sat there, and 0.14.79's own log ends two seconds
+later with the player quitting.
+
+The next stage is now started **twelve fields (0.2 s) after the clear**, while
+the exit animation is still playing and long before the handshake starts (0.73 s
+in that log):
+
+```
+14:20:15.914 [rr_dkc] level_complete
+14:20:15.915 [rr_dkc] next: entrance $0C (stage 2 of 53 in this process)
+                     ... 12 fields of the exit sequence as entrance $31 ...
+14:20:16.1   [rr_dkc] advance: the game is running entrance $31 on its own (handler=$9723, after 12 fields) -- starting $0C
+14:20:16.1   [rr_dkc] start: handler $9723 -> $8070 ..., entrance $0C, lives $03 (the clear, jump 1)
+```
+
+The transition is never entered, so it cannot swallow the run. The map path is
+still there for the cases where the game *does* hand the map over (a game over,
+the first stage of a process): `$82D2` is never written, its frames get 90
+fields to settle, and a start the game replaces is asked for again.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -1029,7 +1072,9 @@ coming back into the level with the game's entrance intact, a moment outside the
 level tables that must not restart the stage, a world map running `$9723` that
 must not be taken for the stage, the game's own boot load of 1-1 being asked for
 the stage's entrance instead, the map's own load never being written into, a
-start the game's own init replaces being asked for again, a clear that arrives
+start the game's own init replaces being asked for again, a clear left in a
+fifth of a second because the game's own way back to the map does not finish, a
+clear that arrives
 after the level set has been left, the clear, a clear whose next stage
 the map never hands over (started anyway after the timeout) and one taken on the
 first field outside the set, a run of stages
