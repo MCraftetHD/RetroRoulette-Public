@@ -59,6 +59,30 @@ mismatched image into those title-specific project CFGs.
   Rust/Cargo, and the CMake/native compiler/SDL toolchain. SNESRecomp's native
   analysis engine is Rust-based and is built during generation when needed.
 
+## Build stamps
+
+A native binary is only launched by a launcher that would build it the same way
+now. `buildFlavorFor` has always covered the ROM-specific generation choices and
+the framework pin with its runtime patch revision, so bumping
+`_FRAMEWORK_PATCH_REVISION` in `scripts/build_snes.py` retired every SNES build;
+it could not cover the rest of that script -- the hosted modules, the level
+tables, the analysis flags -- or `scripts/build_bnes.py`, because those change
+without anyone bumping a revision string.
+
+Each library entry now stores a stamp as well: a SHA-256 of the launcher version,
+the console's build script and the flavour, kept in `buildStamp`. Anything that
+does not match is stale -- the executable is dropped on load, the table offers
+BUILD NATIVE again, a roulette refuses to start the stage, and the launch path
+says why in the log. An entry written before stamps existed has no stamp, so it
+is retired and rebuilt once; that is deliberate, since its binary predates
+whatever this launcher now generates.
+
+The launcher version is part of the stamp on purpose. An update that only
+changes how a game is launched does not need a rebuild, but from the outside
+that is indistinguishable from one that changes how it is built, and a stale
+binary that silently keeps the old behaviour turns a real fix into "did nothing".
+Rebuilding costs minutes; believing a fix was applied costs a round of reports.
+
 ## Diagnostics
 
 `RR_VERBOSE=1` in the environment the launcher is started from is forwarded to

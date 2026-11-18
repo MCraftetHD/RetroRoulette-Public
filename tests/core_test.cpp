@@ -456,6 +456,11 @@ int main() {
     check(catalogTitles.size() == 27);
     check(snesCatalogEntries == 5);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
+    // A library written before build stamps existed has no stamp to read, so the
+    // field has to be last and default to empty: the entry is then retired and
+    // rebuilt instead of being launched from a binary of unknown vintage.
+    const rr::Game unstamped{"id", "Title", "SNES", 1, "", "", ""};
+    check(unstamped.buildStamp.empty());
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},
         {"cookie", "Yoshi’s Cookie", "NES", 2, "", "", ""},

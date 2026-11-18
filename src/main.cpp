@@ -448,6 +448,39 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
 }
+/* A native build belongs to the inputs that produced it, and the flavour alone
+ * does not name all of them. `buildFlavorFor` covers the ROM-specific
+ * generation choices plus the framework pin and its runtime patch revision, so
+ * a patch bump retires builds; it says nothing about the rest of
+ * `scripts/build_snes.py` (the hosted modules, the level tables, the analysis
+ * flags) or about `scripts/build_bnes.py`, and it cannot: those change without
+ * anyone remembering to bump a revision string. This digest closes that gap.
+ *
+ * It is deliberately the *launcher version too*. An update that changes how a
+ * game is launched without changing how it is built does not need a rebuild,
+ * but the two are indistinguishable from the outside, and a stale binary that
+ * silently keeps the old behaviour is the one failure this project cannot
+ * afford -- the fix is then reported as "did nothing". Rebuilding once per
+ * update costs a few minutes; believing a fix was applied when it was not costs
+ * a whole round of reports.
+ *
+ * Every place that used to compare `buildFlavor` alone asks this instead. */
+QString nativeBuildStampFor(const rr::Game& game) {
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    digest.addData(QStringLiteral(RR_VERSION).toUtf8());
+    const QString script = game.console == "SNES" ? QStringLiteral("scripts/build_snes.py")
+                                                 : QStringLiteral("scripts/build_bnes.py");
+    QFile source(supportRoot() + "/" + script);
+    if (source.open(QIODevice::ReadOnly)) digest.addData(source.readAll());
+    else digest.addData("<unreadable>");
+    digest.addData(buildFlavorFor(game).toUtf8());
+    return QString::fromLatin1(digest.result().toHex().left(16));
+}
+bool nativeBuildIsCurrent(const rr::Game& game) {
+    return game.buildFlavor == ss(buildFlavorFor(game)) &&
+        game.buildStamp == ss(nativeBuildStampFor(game));
+}
+
 QString buildFlavorDirectoryKey(const QString& buildFlavor) {
     // Keep deeply nested MSBuild intermediates below Windows' legacy MAX_PATH limit.
     return QString::fromLatin1(QCryptographicHash::hash(buildFlavor.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
@@ -2848,8 +2881,9 @@ private:
                 "launcher", true);
             statusLabel_->setText(reason);
         };
-        if (game.buildFlavor != ss(buildFlavorFor(game))) {
-            refuseLaunch("Native build is out of date. Use REBUILD NATIVE beside this ROM in the launcher.");
+        if (!nativeBuildIsCurrent(game)) {
+            refuseLaunch("Native build is out of date: it was produced by an older build script or launcher. "
+                         "Use REBUILD NATIVE beside this ROM in the launcher.");
             return;
         }
         if (!binary.exists()) {
@@ -4305,7 +4339,12 @@ private:
             const QString expectedFlavor = buildFlavorFor(game);
             const QString storedFlavor = map.value("buildFlavor", QStringLiteral("legacy")).toString();
             game.buildFlavor = ss(storedFlavor);
-            if (storedFlavor == expectedFlavor)
+            game.buildStamp = ss(map.value("buildStamp").toString());
+            // A library written before stamps existed carries an empty one, so
+            // its builds are retired too: they predate whatever this launcher
+            // now generates, and that is the whole point of the stamp.
+            if (storedFlavor == expectedFlavor &&
+                qs(game.buildStamp) == nativeBuildStampFor(game))
                 game.executablePath = ss(map.value("native").toString());
             games_.push_back(game);
             useSelection_[game.id] = map.value("use", true).toBool();
@@ -4323,6 +4362,7 @@ private:
             map.insert("use", selected == useSelection_.end() || selected->second);
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
             map.insert("buildFlavor", qs(game.buildFlavor));
+            map.insert("buildStamp", qs(game.buildStamp));
             entries.push_back(map);
         }
         QSettings settings;
@@ -4775,7 +4815,7 @@ private:
                 cmp = (a > b) - (a < b);
             } else if (key == "build") {
                 auto built = [](const rr::Game* game) {
-                    return game && game->buildFlavor == ss(buildFlavorFor(*game)) &&
+                    return game && nativeBuildIsCurrent(*game) &&
                         !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
                 };
                 cmp = static_cast<int>(built(left.game)) - static_cast<int>(built(right.game));
@@ -4881,7 +4921,7 @@ private:
             table_->setCellWidget(row, GameColumnDifficulty, difficulty);
             table_->setCellWidget(row, GameColumnWeight, weightControl);
             const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
-            const bool built = game.buildFlavor == ss(buildFlavorFor(game)) && hasExecutable;
+            const bool built = nativeBuildIsCurrent(game) && hasExecutable;
             auto* buildActions = new QWidget;
             auto* buildLayout = new QHBoxLayout(buildActions);
             buildLayout->setContentsMargins(0, 0, 0, 0);
@@ -5011,7 +5051,7 @@ private:
             const int year = game ? game->releaseYear : missing->releaseYear;
             const int stars = game ? game->difficulty : missing->difficulty;
             const int weight = game ? game->selectionWeight : 0;
-            const bool built = game && game->buildFlavor == ss(buildFlavorFor(*game)) &&
+            const bool built = game && nativeBuildIsCurrent(*game) &&
                 !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
             const bool selected = game && (useSelection_.find(game->id) == useSelection_.end() || useSelection_.at(game->id));
             const auto& genres = game ? game->genres : missing->genres;
@@ -5100,7 +5140,7 @@ private:
         const rr::Game gameInfo = *game;
         const auto romHashes = hashRomFile(qs(gameInfo.romPath));
         const bool hasExecutable = !gameInfo.executablePath.empty() && QFileInfo::exists(qs(gameInfo.executablePath));
-        const bool currentBuild = hasExecutable && gameInfo.buildFlavor == ss(buildFlavorFor(gameInfo));
+        const bool currentBuild = hasExecutable && nativeBuildIsCurrent(gameInfo);
         std::optional<RomHashes> executableHashes;
         if (hasExecutable) executableHashes = hashRomFile(qs(gameInfo.executablePath));
 
@@ -5654,6 +5694,7 @@ private:
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
                 saveLibrary(); refreshTable();
                 outputView->appendPlainText("\nNative SNES build complete. Gameplay still needs title-specific qualification; clear levels manually.");
                 finishDialog();
@@ -5905,6 +5946,7 @@ private:
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
                 saveLibrary(); refreshTable();
                 outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
                 finishDialog();
@@ -6103,7 +6145,7 @@ private:
                 missingRoms << qs(catalog->gameTitle);
                 continue;
             }
-            const bool currentBuild = match->buildFlavor == ss(buildFlavorFor(*match)) &&
+            const bool currentBuild = nativeBuildIsCurrent(*match) &&
                 !match->executablePath.empty() && QFileInfo::exists(qs(match->executablePath));
             if (!currentBuild) {
                 missingBuilds << qs(catalog->gameTitle);
@@ -6179,7 +6221,7 @@ private:
                 QMessageBox::warning(this, "Checkpoint unavailable", "One or more games from this run are no longer in your library.");
                 return;
             }
-            const bool currentBuild = found->buildFlavor == ss(buildFlavorFor(*found)) &&
+            const bool currentBuild = nativeBuildIsCurrent(*found) &&
                 !found->executablePath.empty() && QFileInfo::exists(qs(found->executablePath));
             if (!currentBuild) missing << qs(found->title);
             rr::Game copy = *found;
@@ -6217,7 +6259,7 @@ private:
         QStringList missing;
         for (auto index : selected) {
             const auto& game = games_[index];
-            const bool staleBuild = game.buildFlavor != ss(buildFlavorFor(game));
+            const bool staleBuild = !nativeBuildIsCurrent(game);
             if (staleBuild || game.executablePath.empty() || !QFileInfo::exists(qs(game.executablePath)))
                 missing << qs(game.title);
         }

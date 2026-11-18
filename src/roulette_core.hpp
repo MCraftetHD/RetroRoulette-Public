@@ -20,6 +20,11 @@ struct Game {
     std::string series = {};
     int releaseYear = 0;
     std::vector<std::string> genres = {};
+    // What produced the native binary: the generation flavour plus a digest of
+    // the build scripts and the launcher version that drove them. A build whose
+    // stamp does not match the running launcher is not launched; see
+    // nativeBuildStampFor in main.cpp.
+    std::string buildStamp = {};
 };
 
 struct Stage {
