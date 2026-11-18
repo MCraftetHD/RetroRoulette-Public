@@ -431,6 +431,10 @@ int main() {
     check(smwSnes && smwSnes->gameTitle == "Super Mario World" && smwSnes->console == "SNES");
     const auto* superMetroidSnes = rr::findSupportedRom(3145728, "754bfab196c40799a74a79d2bf51dbb850163334");
     check(superMetroidSnes && superMetroidSnes->gameTitle == "Super Metroid" && superMetroidSnes->console == "SNES");
+    const auto* yoshisIslandSnes = rr::findSupportedRom(
+        2097152, "34612a93741f156d6e497462ab7f253cb8a959a0");
+    check(yoshisIslandSnes && yoshisIslandSnes->gameTitle == "Super Mario World 2: Yoshi’s Island" &&
+          yoshisIslandSnes->console == "SNES" && yoshisIslandSnes->revision == "USA (Rev 1)");
     check(rr::findSupportedRom(24592, "0000000000000000000000000000000000000000") == nullptr);
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
@@ -443,9 +447,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 25);
-    check(catalogTitles.size() == 25);
-    check(snesCatalogEntries == 3);
+    check(rr::supportedRoms().size() == 26);
+    check(catalogTitles.size() == 26);
+    check(snesCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     const std::vector<rr::Game> games{
         {"pac", "Pac-Man", "NES", 1, "", "", ""},

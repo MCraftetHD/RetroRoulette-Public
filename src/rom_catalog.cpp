@@ -59,6 +59,9 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Nintendo", "Super Mario", 1990, {"Action", "Platformer"}, "SNES"},
         {"Super Metroid", "USA / Europe VC", 3145728, "754bfab196c40799a74a79d2bf51dbb850163334", 5,
          "Nintendo", "Metroid", 1994, {"Action", "Adventure", "Platformer"}, "SNES"},
+        {"Super Mario World 2: Yoshi’s Island", "USA (Rev 1)", 2097152,
+         "34612a93741f156d6e497462ab7f253cb8a959a0", 3,
+         "Nintendo", "Yoshi", 1995, {"Action", "Platformer"}, "SNES"},
     };
     return catalog;
 }

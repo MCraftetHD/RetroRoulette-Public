@@ -1810,35 +1810,49 @@ that can move it to `L2`, another button, or `None`. Only the hosted SNES
 titles need this — NES titles expose a `--input` channel and their own host, so
 the launcher does not write a turbo binding for them.
 
-## Super Mario World 2: Yoshi's Island (requested)
+## Super Mario World 2: Yoshi's Island (imported, not hosted)
 
-The title has been asked for with the same treatment as the two hosted games:
-level randomization plus automatic advance on a clear. Nothing is built yet and
-the image is not in the repository, so the following is the state of the work
-rather than a result.
+The image is in the repository and in the catalog: 2,097,152 bytes, SHA-1
+`34612a93741f156d6e497462ab7f253cb8a959a0`, internal title `YOSHI'S ISLAND`,
+LoROM, cartridge type `$15`, region USA, checksum valid. The framework's own
+probe agrees (lorom / USA / SuperFX / 2048 KiB / checksum_valid=True) and its
+project wizard scaffolds the title without complaint, so the coprocessor is
+recognised from the header rather than guessed at.
 
-* The cartridge is Super FX (the GSU runs the level logic, not the 65816 alone).
-  The pinned framework emulates the GSU and its wizard recognises the Super FX
-  cartridge types, but its README qualifies only Star Fox on that coprocessor
-  and lists this title only as a separate project, so a boot of this image has
-  to be tried and watched before a host module is written on top of it.
-* The catalog admits an image by exact file size and SHA-1 and nothing else, so
-  the first step is one line from `scripts/snes_rom_report.py` run against the
-  file the user actually has (it prints the size, the hash, the mapping, the
-  coprocessor and a `SupportedRom` row, and reproduces the three catalogued SNES
-  entries correctly).
-* Level randomization cannot be guessed at. The other hosted titles were
-  brought up by reading the game's own variables at run time (the framework
-  runner's `read_ram` path), and the same has to happen here: which value names
-  the level being entered from the world map, and which value records a clear.
-  Neither is documented anywhere this project has validated.
-* Auto advance stays off until such a signal is confirmed across starts, deaths
-  and transitions; the stage then falls back to manual clear as every SNES title
-  does today.
+Two things stand between that and a hosted stage, and neither is a matter of
+guessing:
 
-Order of work: catalog row and a stock build that reaches the title screen;
-then the level variable, with the roulette choosing the level; then the clear
-signal and the delayed advance.
+**Generation needs Rust here.** The framework retired its Python analyzer;
+`snesrecomp_cli.py` says so outright and resolves the emitter to
+`recompiler-rs/target/release/snesrecomp-analyze`. This repository has no Rust
+toolchain and the sandbox cannot download one (only Windows binaries are
+published, and rust-lang.org is unreachable), so `regen.sh` cannot produce the
+generated C. The scaffold, the probe and the catalog row are done; the
+generation and the build happen on the user's machine, which already builds
+Super Mario World and Donkey Kong Country.
+
+**The level and the clear have to be read out of the running game.** The
+disassembly (brunovalads/yoshisisland-disassembly) names the candidates:
+`$7E:021A` `r_cur_stage` is the 16-bit level index the loader takes, computed
+in the world map's `level_select` at `$17E03E` as
+`initial_world_stage[world/2] + icon_id - 1`; `$7E:0979` is set when a stage
+tile has been selected; `$7E:0218` is the world, `$7E:1112` the tile under the
+cursor, `$7E:038C` the level load type, `$7E:038E` the exit being taken,
+`$7E:0118` the game mode; and the results routine at `$01BEC2` reads
+`r_cur_stage` and writes `$7E:0222+stage` (levels beaten) and `$7E:02B8+stage`
+(high score). What the listing does not settle is whether overwriting `$021A`
+after selection is honoured by the loader, and which of those bytes moves on a
+clear but not on a death — the two facts the host module must be built on.
+
+`scripts/yi_probe.py` answers both without a code change: the framework ships a
+debug server (`SNESRECOMP_DEBUG_PORT`, commands `read_ram` / `write_ram`), and
+the script samples that state a few times a second and prints the changes.
+`--set-level 0xNN` writes the level index into `$021A` as soon as the map has a
+stage selected, which is the cheapest test of the injection. One run of
+map -> level -> goal produces the whole answer.
+
+Until that log exists, the title behaves like every other SNES game in the
+library: it can be imported, built and played, and a stage is cleared manually.
 
 ## Qualification still required
 
