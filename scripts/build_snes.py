@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-71"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-72"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2012,7 +2012,7 @@ def patch_framework_smw_host(framework: pathlib.Path) -> None:
  */
 #define RR_SMW_END_LEVEL       0x0Cu /* the mode a level ends in, see below    */
 #define RR_SMW_END_LOAD        0x0Du /* ...and the fade that follows it        */
-#define RR_SMW_CLEARED         0x13CEu /* $00:A278/$05:B155: this level cleared */
+#define RR_SMW_MIDWAY          0x13CEu /* the midway point, NOT a clear (below)  */
 #define RR_SMW_COINS           0x0DBFu /* the coin counter, for the trace       */
 #define RR_SMW_LENT_SLOTS      4u   /* position slots lent at once, see below */
 #define RR_SMW_ROOM_RECORD     0x17BBu /* $05:D8A9: the room the loader chose */
@@ -2620,13 +2620,13 @@ static void rr_smw_note_level(uint8_t mode) {
   fprintf(stderr,
           "[rr_smw] level: asked $%03X, $13BF=$%02X -> $%03X (%s); ninth bit "
           "$1F11[$%X]=$%02X ($13C3=$%02X) makes the room $%03X, $17BB=$%02X, "
-          "$13CE=$%02X coins=$%02X%s\n",
+          "midway=$%02X coins=$%02X%s\n",
           s_rr_smw.target_level, translevel, room,
           room == (unsigned)s_rr_smw.target_level ? "match" : "MISMATCH",
           ninth_index, (unsigned)g_snes->ram[RR_SMW_SUBMAP + ninth_index],
           (unsigned)g_snes->ram[RR_SMW_SUBMAP_HIGH],
           ninth_room, (unsigned)g_snes->ram[RR_SMW_ROOM_RECORD],
-          (unsigned)g_snes->ram[RR_SMW_CLEARED],
+          (unsigned)g_snes->ram[RR_SMW_MIDWAY],
           (unsigned)g_snes->ram[RR_SMW_COINS],
           ninth_room == (unsigned)s_rr_smw.target_level ? "" : "  <- not this stage's");
   fflush(stderr);
@@ -2764,7 +2764,6 @@ static void rr_smw_track_map(uint8_t mode) {
  * is the smallest window that cannot be a load: the level has faded in and
  * taken input by then. */
 static void rr_smw_note_clear(uint8_t mode) {
-  const uint8_t cleared = g_snes->ram[RR_SMW_CLEARED];
   if (!s_rr_smw.auto_advance || s_rr_smw.completed) return;
   /* The level and the two modes its end passes through -- never the map.
    *
@@ -2778,14 +2777,18 @@ static void rr_smw_note_clear(uint8_t mode) {
    * $00:A283 is `LDA #$0B / STA $0100`, so the modes after a clear are $0C, $0D
    * and then the map ($0E). The map is excluded on purpose: $0DD5 stands at 1 or
    * 2 for the whole visit there, and a report made from it would be the previous
-   * level's answer. $13CE (`STA $13CE` at $00:A278, and `STZ $13CE` at
-   * $05:D9C6 in the loader) is the loader-cleared latch for exactly this, and is
-   * read as a signal in its own right. */
+   * $13CE is NOT one of the signals, and was for one release: it is the MIDWAY
+   * POINT. `STA $13CE` at $05:B155 sits in the gate's own timed routine ($B13F
+   * is `LDA $13 / AND #$03 / BNE`, a frame gate; $B145 `DEC $1DF5`), and the
+   * overworld reads it back at $04:8F35 beside $0DD5 -- so a checkpoint sets it,
+   * and reading it as a clear advanced the run the moment a player touched a
+   * midpoint. It stays in the level line, where it says whether the level found
+   * its own checkpoint already passed. */
   if (mode != RR_SMW_MODE_LEVEL && mode != RR_SMW_END_LEVEL &&
       mode != RR_SMW_END_LOAD)
     return;
   if (s_rr_smw.level_fields < 30u) return;
-  if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 && cleared == 0 &&
+  if (g_snes->ram[RR_SMW_CLEAR_FLAG] == 0 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x01 &&
       g_snes->ram[RR_SMW_EXIT_TYPE] != 0x02)
     return;
@@ -2795,7 +2798,7 @@ static void rr_smw_note_clear(uint8_t mode) {
    * answer, and the exit type it carries is not ours to clear. That is the whole
    * difference between this and the previous rule: a life lost into a ghost
    * house or a castle used to start with its death flag wiped. */
-  if (cleared == 0 && s_rr_smw.entry_exit_seen &&
+  if (s_rr_smw.entry_exit_seen &&
       g_snes->ram[RR_SMW_EXIT_TYPE] == s_rr_smw.entry_exit_type)
     return;
   s_rr_smw.completed = true;
