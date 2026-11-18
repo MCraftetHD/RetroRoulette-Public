@@ -152,15 +152,14 @@ void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& contex
  * candidate level sits from it into a weight.
  *
  * Falling over the target costs more than falling under it, and both tighten as
- * the run goes on. On the first stage of a 53-stage run a level rated 2 weighs
- * about three thousand times a level rated 10, and a hard one can still turn up
- * -- which is the request ("easier levels in the beginning more often") rather
- * than a filter that would make the opening five stages the same five levels
- * every run. Measured over 4000 simulated 53-stage runs against the 40-level DKC
- * pool: the opening stage averages difficulty 3.2 and is 4-or-easier 83% of the
- * time, the middle stage averages 8.0, and a level rated 8+ still appears in the
- * first five stages of 17% of runs. RampStyle::None turns the weighting off
- * entirely, which is the flat draw these pickers used to do. */
+ * the run goes on. A hard level can still open a run -- which is the request
+ * ("easier levels in the beginning more often") rather than a filter that would
+ * make the opening five stages the same five levels every run. Measured over
+ * 4000 simulated 53-stage runs against the 40-level DKC pool: the opening stage
+ * averages difficulty 3.6 and is 4-or-easier in 77% of runs, the middle stage
+ * averages 8.1, and a level rated 8+ still appears in the first five stages of
+ * 18% of runs. RampStyle::None turns the weighting off entirely, which is the
+ * flat draw these pickers used to do. */
 struct LevelDifficultyRamp {
     double target = 5.5;
     double above = 1.75;
@@ -188,9 +187,13 @@ LevelDifficultyRamp levelDifficultyRamp(qsizetype stageIndex, qsizetype stageCou
         return flat;
     }
     LevelDifficultyRamp ramp;
-    ramp.target = progress * 9.0 + 1.0;   // 1 on the first stage, 10 on the last
-    ramp.above = 1.0 + 1.5 * progress;    // room over the target
-    ramp.below = 4.0 - 2.5 * progress;    // room under it
+    /* 2.5 on the first stage, not 1: the pool's easy end is five levels wide, and
+     * asking for 1 made 1-1 the opening stage of 47% of runs -- "did you break
+     * the randomizer". Asking for 2.5 keeps the opening easy (77% of runs open
+     * on a level rated 4 or easier) and spreads it over that end. */
+    ramp.target = 2.5 + 7.5 * progress;   // 2.5 on the first stage, 10 on the last
+    ramp.above = 1.0 + 0.8 * progress;    // room over the target
+    ramp.below = 2.0 - 0.7 * progress;    // room under it
     return ramp;
 }
 
@@ -201,6 +204,23 @@ double levelDifficultyWeight(int difficulty, const LevelDifficultyRamp& ramp) {
                       : d < ramp.target ? (ramp.target - d) / ramp.below
                                         : 0.0;
     return std::exp(-miss);
+}
+
+/* The easy end of a level pool is narrow, so the same opening stage turns up
+ * often: with the curve above, 1-1 opens about three runs in ten. Two runs in a
+ * row are not opened on the same level -- the pitch redraws, and the used-set the
+ * pickers keep makes the second draw a different level -- and the level that was
+ * used is remembered by key, so a launcher restart does not forget it. */
+int avoidRepeatedOpening(int picked, const char *key, const std::function<int()>& redraw) {
+    if (picked < 0) return picked;
+    const QSettings settings;
+    if (settings.value(QString::fromLatin1(key), -1).toInt() != picked) {
+        QSettings().setValue(QString::fromLatin1(key), picked);
+        return picked;
+    }
+    const int next = redraw();
+    QSettings().setValue(QString::fromLatin1(key), next);
+    return next;
 }
 
 /* One file per launch. The launcher is restarted constantly while a port is
@@ -2894,41 +2914,57 @@ private:
                  * opens on the easy end of the world order and finishes on the
                  * hard end, and a level is still only played once until the
                  * pool runs out. */
-                QVector<int> candidates;
-                for (int i = 0; i < kCount; ++i) {
-                    if (!s_usedSmwLevels.contains(kSmwLevels[i].number)) {
-                        candidates.push_back(i);
-                    }
-                }
-                if (candidates.isEmpty()) {
-                    s_usedSmwLevels.clear();
+                const auto pickSmwLevel = [&](qsizetype stageIndex) {
+                    QVector<int> candidates;
                     for (int i = 0; i < kCount; ++i) {
-                        candidates.push_back(i);
+                        if (!s_usedSmwLevels.contains(kSmwLevels[i].number)) {
+                            candidates.push_back(i);
+                        }
                     }
+                    if (candidates.isEmpty()) {
+                        s_usedSmwLevels.clear();
+                        for (int i = 0; i < kCount; ++i) {
+                            candidates.push_back(i);
+                        }
+                    }
+                    const LevelDifficultyRamp ramp =
+                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
+                    double total = 0.0;
+                    QVector<double> weights;
+                    weights.reserve(candidates.size());
+                    for (const int i : candidates) {
+                        const double weight = levelDifficultyWeight(kSmwLevels[i].difficulty, ramp);
+                        weights.push_back(weight);
+                        total += weight;
+                    }
+                    double roll = QRandomGenerator::global()->generateDouble() * total;
+                    int chosen = candidates.last();
+                    for (qsizetype i = 0; i < candidates.size(); ++i) {
+                        roll -= weights.at(i);
+                        if (roll <= 0.0) {
+                            chosen = candidates.at(i);
+                            break;
+                        }
+                    }
+                    const int picked = kSmwLevels[chosen].number;
+                    s_usedSmwLevels.insert(picked);
+                    return picked;
+                };
+                int targetLevel = pickSmwLevel(stage_);
+                if (stage_ == 0) {
+                    targetLevel = avoidRepeatedOpening(
+                        targetLevel, "smw/lastOpening",
+                        [&]() { return pickSmwLevel(stage_); });
                 }
-                const LevelDifficultyRamp ramp =
-                    levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle);
-                double total = 0.0;
-                QVector<double> weights;
-                weights.reserve(candidates.size());
-                for (const int i : candidates) {
-                    const double weight = levelDifficultyWeight(kSmwLevels[i].difficulty, ramp);
-                    weights.push_back(weight);
-                    total += weight;
-                }
-                double roll = QRandomGenerator::global()->generateDouble() * total;
-                int chosen = candidates.last();
-                for (qsizetype i = 0; i < candidates.size(); ++i) {
-                    roll -= weights.at(i);
-                    if (roll <= 0.0) {
-                        chosen = candidates.at(i);
+                int targetDifficulty = 0;
+                const char *targetName = "";
+                for (int i = 0; i < kCount; ++i) {
+                    if (kSmwLevels[i].number == targetLevel) {
+                        targetDifficulty = kSmwLevels[i].difficulty;
+                        targetName = kSmwLevels[i].name;
                         break;
                     }
                 }
-                const int targetLevel = kSmwLevels[chosen].number;
-                const int targetDifficulty = kSmwLevels[chosen].difficulty;
-                const char *targetName = kSmwLevels[chosen].name;
-                s_usedSmwLevels.insert(targetLevel);
                 writeDiagnosticMessage(QStringLiteral(
                     "SMW random level: 0x%1 %2 (stage %3/%4, difficulty %5/10, ramp target %6)")
                                            .arg(QString::number(targetLevel, 16),
@@ -2936,7 +2972,9 @@ private:
                                            .arg(stage_ + 1)
                                            .arg(stages_.size())
                                            .arg(targetDifficulty)
-                                           .arg(ramp.target, 0, 'f', 1));
+                                           .arg(levelDifficultyRamp(stage_, stages_.size(),
+                                                                    runSettings_.rampStyle).target,
+                                                0, 'f', 1));
                 gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
@@ -2947,11 +2985,6 @@ private:
                 // hosted flow writes three once, on the run's first map field,
                 // and then a death is a death. RR_SMW_LIVES overrides the count
                 // from the environment for anyone tuning it by hand.
-                writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 %2 (gauntlet %3/%4)")
-                                           .arg(QString::number(targetLevel, 16),
-                                                QString::fromLatin1(targetName))
-                                           .arg(stage_ + 1)
-                                           .arg(stages_.size()));
             } else if (game.title == "Donkey Kong Country") {
                 // DKC's level a stage plays is an ENTRANCE ID, the byte the
                 // loader reads from $7E:003E. The forty below are the game's
@@ -3043,7 +3076,12 @@ private:
                     s_usedDkcLevels.insert(picked);
                     return picked;
                 };
-                const int targetLevel = pickDkcLevel(stage_);
+                int targetLevel = pickDkcLevel(stage_);
+                if (stage_ == 0) {
+                    targetLevel = avoidRepeatedOpening(
+                        targetLevel, "dkc/lastOpening",
+                        [&]() { return pickDkcLevel(stage_); });
+                }
                 const char *targetName = "";
                 int targetDifficulty = 0;
                 for (int i = 0; i < kCount; ++i) {

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-80"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-81"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3021,6 +3021,15 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * them and keeps its own stage bookkeeping -- and the next entrance is started
  * from the map as soon as the level ends.
  *
+ * **The clear is not a field the level owns.** `$057D` bit 4 is set by the exit
+ * door (`$BCB912`) and the game's own exit sequence takes `$0508` off the level
+ * set before the tally -- so bit 4 is ordinarily spent while the module is
+ * looking at something that is *not* the level's frame routine. It used to be
+ * read only from inside `$9723`, which missed it and started the same stage
+ * again from the map: "auto advance did not work and I'm in 1-1 for the second
+ * time". The clear is now read before the handler is dispatched, in every state
+ * the module can be in.
+ *
  * **A clear owes the next stage.** DKC's world map runs the second entry of its
  * own table -- `$81F0` is `{$82D2, $9723}` -- so the map's frame routine is the
  * same `$9723` a level runs. The outside-a-level branch therefore cannot see the
@@ -3205,6 +3214,35 @@ static void rr_dkc_aim(void) {
 /* Hand the frame routine the level start for the stage this module is on. The
  * aim is armed here and stays armed until the level's own frame routine takes
  * over; everything the stage counts is reset, so a clear spends exactly one. */
+/* The clear: `$057D` bit 4 (`$BCB912` is `LDA #$0010 / TSB $057D`), reported
+ * once per level. It is checked before the handler is dispatched, because it
+ * does not always arrive with the level's routine still running -- the exit
+ * door's own sequence takes `$0508` off the level set before the tally, so a
+ * module that only looked for bit 4 from inside `$9723` never saw it, started
+ * the same stage again from the map and left the run on 1-1 a second time. */
+static void rr_dkc_beat(unsigned flags) {
+  if (!s_rr_dkc.auto_advance || s_rr_dkc.completed || s_rr_dkc.gave_up) return;
+  if (!s_rr_dkc.beat_armed || !(flags & RR_DKC_BEAT)) return;
+  printf("[rr_dkc] level_complete\n");
+  fflush(stdout);
+  s_rr_dkc.beat_armed = false;
+  if (s_rr_dkc.seq_index + 1u < s_rr_dkc.seq_len) {
+    /* Another stage is ours: the next field the game is willing to start one, it
+     * gets this entrance. `beat_armed` stays down until `$80CF21` clears bit 4
+     * on the way into it, so this cannot fire twice. */
+    ++s_rr_dkc.seq_index;
+    s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
+    s_rr_dkc.advance_pending = true;
+    s_rr_dkc.advance_fields = 0;
+    fprintf(stderr,
+            "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
+            (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
+  } else {
+    s_rr_dkc.completed = true;
+  }
+  fflush(stderr);
+}
+
 static void rr_dkc_start(unsigned handler, const char *why) {
   rr_dkc_aim();
   s_rr_dkc.out_fields = 0;
@@ -3237,6 +3275,11 @@ static void rr_dkc_step(void) {
   if (!s_rr_dkc.enabled) return;
   handler = rr_dkc_word(RR_DKC_HANDLER);
   flags = rr_dkc_word(RR_DKC_FLAGS);
+  /* Bit 4 clear while the level is ours arms the clear; bit 4 set spends it,
+   * wherever the game is at that moment. */
+  if (rr_dkc_in_game(handler) && !(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
+  rr_dkc_beat(flags);
+  if (s_rr_dkc.completed) return;
 
   /* The start has been written and not run yet. */
   if (handler == RR_DKC_LEVEL_START) {
@@ -3307,28 +3350,6 @@ static void rr_dkc_step(void) {
               (unsigned)g_snes->ram[RR_DKC_LIVES],
               s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
       fflush(stderr);
-    }
-    if (!(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
-    if (s_rr_dkc.auto_advance && s_rr_dkc.beat_armed && !s_rr_dkc.completed &&
-        (flags & RR_DKC_BEAT)) {
-      printf("[rr_dkc] level_complete\n");
-      fflush(stdout);
-      if (s_rr_dkc.seq_index + 1u < s_rr_dkc.seq_len) {
-        /* Another stage is ours: the next field the game is willing to start
-         * one, it gets this entrance. `beat_armed` stays down until `$80CF21`
-         * clears bit 4 on the way into it, so this cannot fire twice. */
-        ++s_rr_dkc.seq_index;
-        s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
-        s_rr_dkc.beat_armed = false;
-        s_rr_dkc.advance_pending = true;
-        s_rr_dkc.advance_fields = 0;
-        fprintf(stderr,
-                "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
-                (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
-        fflush(stderr);
-      } else {
-        s_rr_dkc.completed = true;
-      }
     }
     /* The clear owes the next stage and the level set never let go of the
      * frame routine -- which is what the world map looks like, because it runs

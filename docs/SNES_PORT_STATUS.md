@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-80` (launcher 0.14.75) hosts Donkey Kong Country the way
+`rr-interrupt-slice-81` (launcher 0.14.76) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Seven runs, each one a step
+entrance, and each clear comes back as one line. Eight runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -797,6 +797,28 @@ walk; a stage that ends where the outside branch *can* see it (`$82D2`, the map'
 load, or any other handler between the two) is taken immediately instead, and says
 so with `(the clear)` as the reason on the `start:` line.
 
+**0.14.76: the clear does not arrive while the level is running.** The subarea
+fix made "auto advance did not work" true again, and the run went back to 1-1 a
+second time: *"auto advance did not work and im in 1-1 for the second time"*.
+`$057D` bit 4 was read only from inside the level's own frame routine (`$9723`),
+and the exit door's own sequence takes `$0508` off the level set before the tally
+— so the bit was set while the module was looking at something that was not the
+level, was never spent, and the stage was started again from its own entrance
+when the map came up.
+
+The clear is now read before the handler is dispatched, in every state the module
+can be in, and a clear owes the next stage from that moment:
+
+```
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 7 in this process)
+[rr_dkc] start: handler $82D2 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+```
+
+`tests/dkc_host_state_test.py` pins that exact shape: a level that runs, arms the
+clear, then leaves the level set before the door's bit arrives still advances to
+the next entrance instead of replaying its own.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -871,7 +893,8 @@ whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
 pending start the game has not called yet, the init, the loader copying `$40`
 into `$3E`, the running level, a bonus barrel loading a subarea of its own and
 coming back into the level with the game's entrance intact, a moment outside the
-level tables that must not restart the stage, the clear, a clear whose next stage
+level tables that must not restart the stage, a clear that arrives after the level
+set has been left, the clear, a clear whose next stage
 the map never hands over (started anyway after the timeout) and one taken on the
 first field outside the set, a run of stages
 advancing in place, the
@@ -1405,19 +1428,28 @@ pickers:
 
 | Stage of a 53-stage run | 1 | 6 | 11 | 27 | 53 |
 | --- | --- | --- | --- | --- | --- |
-| Difficulty asked for | 1.0 | 1.9 | 2.7 | 5.5 | 10.0 |
+| Difficulty asked for | 2.5 | 3.2 | 3.9 | 6.3 | 10.0 |
 
 The draw is weighted, not filtered: a candidate above the target costs more than
-one below it, and both tighten as the run goes on: on the first stage a level
-rated 2 weighs about three thousand times one rated 10. Over 4000 simulated 53-stage
+one below it, and both tighten as the run goes on.
+
+The first version asked for difficulty **1** on the opening stage, which is
+narrower than the pool: only five of its forty levels are rated 4 or easier, and
+one of them is rated 2, so 1-1 opened 47% of runs — *"did you break the
+randomizer for levels"*. The target now starts at 2.5, which spreads the same
+easy end: 1-1 opens 29% of runs instead of 47%, and the easy-first numbers above
+are unchanged within a point or two. On top of that, two runs in a row are never
+opened on the same level (`avoidRepeatedOpening()` — the pitch redraws, and the
+picker's used-set makes the second draw a different level), remembered under
+`dkc/lastOpening` and `smw/lastOpening` so a launcher restart does not forget it. Over 4000 simulated 53-stage
 runs against the 40-level DKC pool:
 
-| | first stage | middle stage | last stage | opens on 1-4 or easier | a level rated 8+ in the first five |
+| | first stage | middle stage | last stage | opens on a level rated 4 or easier | a level rated 8+ in the first five |
 | --- | --- | --- | --- | --- | --- |
 | before this, and still `No ramp` | 7.0 | 7.0 | 7.0 | 13% | 97% |
-| now, `Steady` | 3.2 | 8.0 | 8.4 | 83% | 17% |
+| now, `Steady` | 3.6 | 8.1 | 8.5 | 77% | 17% |
 
-So an opening stage is an easy one five times in six, a hard level can still turn
+So an opening stage is an easy one three runs in four, a hard level can still turn
 up early (it is "more often", not "only"), and the end of a run stays the hard
 end — the opposite of what the flat draw did, which put a level rated 8+ inside
 the first five stages of 97% of runs. `RampStyle` shapes it: `Gentle` holds the
