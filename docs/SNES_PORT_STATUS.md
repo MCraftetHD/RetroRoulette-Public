@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-78` (launcher 0.14.72) hosts Donkey Kong Country the way
+`rr-interrupt-slice-79` (launcher 0.14.74) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Five runs, each one a step
+entrance, and each clear comes back as one line. Six runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -739,6 +739,33 @@ The launcher counts those clears against its own stage list without stopping the
 game; the last stage of the run falls through to the ordinary path, which stops
 the process and launches whatever comes next.
 
+**0.14.74: a subarea is a level like any other.** The aim was rewritten on every
+field the level tables were in while the level was not running -- correct for the
+one load a stage start causes, wrong for every load the game runs afterwards. A
+bonus barrel's subarea is a level in this game: the barrel runs the same loader
+(`$8279`) with the subarea's own entrance in `$3E`, and the way out runs it again
+with the level's *from-bonus* entrance, the one that puts the Kong back at the
+barrel's exit rather than at the start. Writing this stage's entrance over either
+of them loaded the main level from its own entrance instead, which is *"going in
+subareas just puts me at the beginning of a stage"*.
+
+The aim now belongs to the stage start, not to the level: it is armed when
+`$0508` is handed `$8070`, held on every field until `$9723` runs, and spent from
+then on. A load the game runs by itself is described once and left alone, and it
+is not a reason to start the stage again either -- a start is taken only when one
+is owed (the first of the process, the map after a clear, or a game over after
+the level tables went quiet for good), not merely because they went quiet for a
+moment. The two lines, as `tests/dkc_host_state_test.py` produces them:
+
+```
+[rr_dkc] subarea: the game is loading its own level (handler=$8279 $3E=$8A $40=$8A, asked $27) -- left alone
+[rr_dkc] subarea: back in the level (handler=$9723 $3E=$8A)
+```
+
+`$3E` is the game's there, so `$8A` in that second line is whatever the barrel
+came back with -- the from-bonus entrance -- where 0.14.72 would have printed
+`asked $27`.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -789,8 +816,10 @@ door's first use, `$80E296` plays `!Define_DKC1_MusicID_BeatLevel` off it, and
 stale -- which is also what stops one clear from firing twice. Bit 0 of the same
 word is "an exit was taken" of any kind (`$B88383`). A clear ends the stage only
 when the run has no stages left; otherwise it arms the next leaf and the next
-level starts. Anything else that leaves the level set -- the map, a game over, a
-level that ended without a clear -- starts the current level again.
+level starts. A game over -- the level set left and the map up with no clear --
+starts the current level again, and so does a start the game never took (up to six
+of them). A load the game runs for itself does not: `$3E` and `$40` are its own
+from the moment the level runs.
 
 What the log says (0.14.71, a real clear):
 
@@ -809,7 +838,10 @@ sets it).
 `tests/dkc_host_state_test.py` drives those transitions against a fake WRAM -- a
 whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
 pending start the game has not called yet, the init, the loader copying `$40`
-into `$3E`, the running level, the clear, a run of stages advancing in place, the
+into `$3E`, the running level, a bonus barrel loading a subarea of its own and
+coming back into the level with the game's entrance intact, a moment outside the
+level tables that must not restart the stage, the clear, a run of stages
+advancing in place, the
 last stage of the run handing back, the map after a clear, a game over, an
 uncalled start and a boot that never finishes -- so a change to the module has to
 keep them. It reads the module out of the patch, so there is no second copy to
