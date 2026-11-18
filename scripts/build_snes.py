@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-75"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-76"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2985,48 +2985,66 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * patch_framework_dkc_host in scripts/build_snes.py for the ROM behind every
  * constant.
  *
- * `$7E:0508` is the routine the frame routine calls: $80A9's `LDX.w #$0000 /
- * JSR.w ($0508,x)`. `$8081C9` is what normally fills it from a table based at
- * `$050A`; writing it directly is the same lever one lookup earlier. The value
- * is the level start at `$8070`, which is where the map's own A press lands: it
- * forces blank, resets $4200, runs its init, installs the level tables and hands
- * over to `$80A9`.
+ * `$7E:0508` is the routine the frame routine calls: `$80A9` is
+ * `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)`. `$8081C9` is what
+ * normally fills it from a table based at `$050A`; writing it directly is the
+ * same lever one lookup earlier. The value is the level start at `$8070`, which
+ * is where the map's own A press lands: it forces blank, resets `$4200`, runs
+ * its init, installs the level tables and hands over to `$80A9`.
  *
  * `$7E:001C` is the NMI handler. The intro and the title screen run their own
- * one and never touch `$0508`, which is why the first build sat there for
- * twenty-four seconds waiting for a level that only a button press could start:
- * the 0.14.68 log has `aim: ... handler=$0000` and then nothing until the
- * player pressed Start. While `$0508` is still empty the module also writes
- * `$1C = $80A9`, the value `$8070` itself stores there (`LDA #$80A9 / JMP $810E`
- * -> `STA.b $1C`), so the next NMI runs the frame routine and the frame routine
- * runs the level start.
+ * one and never touch `$0508`, which is why 0.14.68 sat on `handler=$0000` for
+ * twenty-four seconds waiting for a level that only a button press could start.
+ * So while a start is pending the module also writes `$1C = $80A9`, the value
+ * `$8070` itself stores there (`LDA #$80A9 / JMP $810E` -> `STA.b $1C`), and it
+ * rewrites it every field: 0.14.69 wrote it once, the intro replaced it with
+ * `$E677`, and the whole intro played before the start was ever taken.
  *
- * The aim outlives the jump, and it has to: the loader reads `$3E`, `$40` and
- * `$0527` two or three fields later, and the level's init handler is already in
- * place by then, so an aim that stopped at the first level handler was gone by
- * the time it mattered. The 0.14.68 run then took `$8082B0` (`LDX $3E / LDA
- * $7EF9FC,x`) with `$0527` set, read a continue-barrel entrance of zero for a
- * level that was never entered, and fell through `$8082AC` to the `#EntranceID
- * _JungleHijinxs_Main` default -- the first level in the game.
+ * The entrance has to be standing when the loader reads it, and that is later
+ * than it looks. `$8279` is the loader -- `$80827B` in v1.0 -- and the field its
+ * handler appears in is the field it runs in, not the field it is installed in:
+ *
+ *   $8082E8  LDA $40 / ASL / TAX / LDA.l DATA_81D102,x / STA $1E15
+ *   $8082A2  LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E     <- $3E becomes $40
+ *   $8082AC  LDA $3E / BNE ... / LDA #EntranceID_JungleHijinxs_Main / STA $3E
+ *
+ * 0.14.69 stopped aiming a fixed thirty fields after the jump, but the jump is
+ * taken by the intro's own frame routine whenever that happens to be -- two
+ * seconds later in the 0.14.69 log -- so the aim was long gone by the time the
+ * loader ran, `$3E` became whatever `$40` held, and `$8082AC` supplied its
+ * default: the first level in the game. The aim is now written on every field
+ * from the jump until the level is actually running.
+ *
+ * "The level is running" is `$9723` (v1.0 `$9713`, `CODE_809713`): it is the
+ * second entry of both level tables -- `$81E4` is `{$8279, $9723}` and `$81F0`
+ * is the map's `{$82D2, $9723}` -- and it dispatches `$3E` through
+ * `DATA_80C5BD`, two words per entrance, which is why `$3E` at that moment is
+ * the level actually being played and is what the trace reports.
  */
 
-#define RR_DKC_ENTRANCE      0x003Eu  /* $80CF21: the byte the loader reads   */
+#define RR_DKC_ENTRANCE      0x003Eu  /* $8082A2: the byte the loader reads   */
 #define RR_DKC_ENTRANCE_HI   0x003Fu  /* ...and the high half of its index    */
 #define RR_DKC_EXIT_ID       0x0040u  /* "ID of last exit taken", same byte   */
 #define RR_DKC_MAP_ASK       0x0527u  /* $80827B reads $3E as an index if set */
+#define RR_DKC_NEXT_ID       0x0565u  /* the entrance an exit hands over to   */
 #define RR_DKC_NMI           0x001Cu  /* the handler the host's NMI calls     */
 #define RR_DKC_FRAME         0x80A9u  /* CODE_8080AB: it calls $0508          */
 #define RR_DKC_HANDLER       0x0508u  /* ...which is this                     */
 #define RR_DKC_HANDLER_BASE  0x050Au  /* $8081C9: the table it came from      */
 #define RR_DKC_LEVEL_START   0x8070u  /* CODE_80806F in v1.0: level start     */
+#define RR_DKC_LEVEL_INIT    0x822Cu  /* $81E1[0]; $80822E in v1.0            */
+#define RR_DKC_LEVEL_LOADER  0x8279u  /* $81E4[0]; $80827B in v1.0            */
+#define RR_DKC_LEVEL_RUN     0x9723u  /* $81E4[1]; $809713 in v1.0            */
+#define RR_DKC_LEVEL_ALT     0x9ADAu  /* $81E8[1]; $809ACC in v1.0            */
+#define RR_DKC_MAP           0x82D2u  /* $81F0[0]; $8082CF in v1.0            */
 #define RR_DKC_FLAGS         0x057Du  /* the game's global flag word          */
 #define RR_DKC_BEAT          0x0010u  /* $BCB912: this level's exit was used  */
-#define RR_DKC_LEVEL_FLAGS   0x1E15u  /* $80827B: the level header's flags    */
+#define RR_DKC_LEVEL_FLAGS   0x1E15u  /* $8082E8: DATA_81D102[$40]            */
 #define RR_DKC_LIVES         0x0575u  /* the life counter                     */
 #define RR_DKC_SLOT0         0x0000u  /* sprite slot 0, for the trace         */
-#define RR_DKC_BOOT_GRACE    45u      /* fields outside a level before a jump  */
-#define RR_DKC_AIM_AFTER     30u      /* ...and how long the aim outlives it   */
-#define RR_DKC_JUMPS_MAX     30u      /* level-start writes before giving up   */
+#define RR_DKC_BOOT_GRACE    45u      /* fields before the first jump          */
+#define RR_DKC_PENDING_MAX   900u     /* fields a start may stay uncalled      */
+#define RR_DKC_JUMPS_MAX     6u       /* level-start writes before giving up   */
 #define RR_DKC_STATE_FIELDS  600u     /* one state line every ten seconds      */
 #define RR_DKC_LIVES_DEFAULT 5
 
@@ -3040,7 +3058,7 @@ typedef struct RrDkc {
   bool aim_logged;        /* the aim has been reported once                */
   bool in_game;           /* the handler was in or entering a level        */
   unsigned out_fields;    /* consecutive fields outside a level            */
-  unsigned in_flight;     /* fields the aim still has to be written for    */
+  unsigned pending;       /* consecutive fields a start has gone uncalled  */
   unsigned jumps;         /* level-start writes made                       */
   bool gave_up;           /* the jump budget is spent                      */
   bool level_logged;      /* the running level has been described          */
@@ -3059,18 +3077,16 @@ static unsigned rr_dkc_word(uint16_t address) {
   return (unsigned)g_snes->ram[address] | ((unsigned)g_snes->ram[address + 1] << 8);
 }
 
-/* The four entries of this ROM's level tables -- $822C (init), $8279 (loader),
- * $9723 and $9ADA -- and nothing else. The map's table is {$82D2, $9723}, so
- * $9723 is in here as well; it comes after the map's $82D2, which is the field
- * the module reacts to, so a map visit is still caught. */
+/* The level tables of this image, both halves. `$822C` is the init the level
+ * start installs, `$8279` the loader, `$9723` the running level and `$9ADA` its
+ * variant entry; the map's `$82D2` is in neither set. */
 static bool rr_dkc_in_game(unsigned handler) {
-  return handler == 0x822Cu || handler == 0x8279u ||
-         handler == 0x9723u || handler == 0x9ADAu;
+  return handler == RR_DKC_LEVEL_INIT || handler == RR_DKC_LEVEL_LOADER ||
+         handler == RR_DKC_LEVEL_RUN || handler == RR_DKC_LEVEL_ALT;
 }
 
-/* The two the level actually runs as, for the clear. */
 static bool rr_dkc_level_running(unsigned handler) {
-  return handler == 0x8279u || handler == 0x9ADAu;
+  return handler == RR_DKC_LEVEL_RUN || handler == RR_DKC_LEVEL_ALT;
 }
 
 static void rr_dkc_load(void) {
@@ -3096,9 +3112,8 @@ static void rr_dkc_load(void) {
   }
 }
 
-/* The entrance has to be standing before the jump lands, and it has to still be
- * standing when the loader reads it. $0527 is cleared because it is what makes
- * that loader treat $3E as an index into $7EF9FC instead of an entrance. */
+/* `$0527` is cleared because it is what makes the loader read `$3E` as an index
+ * into `$7EF9FC` (a level's continue barrel) instead of as an entrance. */
 static void rr_dkc_aim(void) {
   g_snes->ram[RR_DKC_ENTRANCE] = (uint8_t)s_rr_dkc.target;
   g_snes->ram[RR_DKC_ENTRANCE_HI] = 0x00u;
@@ -3110,6 +3125,11 @@ static void rr_dkc_aim(void) {
   }
 }
 
+static void rr_dkc_hold_nmi(void) {
+  g_snes->ram[RR_DKC_NMI] = (uint8_t)(RR_DKC_FRAME & 0xFFu);
+  g_snes->ram[RR_DKC_NMI + 1] = (uint8_t)(RR_DKC_FRAME >> 8);
+}
+
 static void rr_dkc_step(void) {
   unsigned handler;
   unsigned flags;
@@ -3119,111 +3139,126 @@ static void rr_dkc_step(void) {
   handler = rr_dkc_word(RR_DKC_HANDLER);
   flags = rr_dkc_word(RR_DKC_FLAGS);
 
-  if (s_rr_dkc.in_flight > 0) {
-    --s_rr_dkc.in_flight;
+  /* The start has been written and not run yet: the intro, the title screen or
+   * the map still owns the NMI, so keep both halves standing. */
+  if (handler == RR_DKC_LEVEL_START) {
+    if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
     rr_dkc_aim();
-  }
-
-  if (!rr_dkc_in_game(handler)) {
-    ++s_rr_dkc.out_fields;
-    if (s_rr_dkc.in_game && !s_rr_dkc.ended_logged) {
-      s_rr_dkc.ended_logged = true;
+    rr_dkc_hold_nmi();
+    if (++s_rr_dkc.pending >= RR_DKC_PENDING_MAX) {
+      s_rr_dkc.gave_up = true;
       fprintf(stderr,
-              "[rr_dkc] level ended: handler=$%04X $057D=$%04X (beat=%u exit=%u) "
-              "lives=$%02X completed=%u\n",
-              handler, flags, (flags & RR_DKC_BEAT) ? 1u : 0u,
-              (flags & 0x0001u) ? 1u : 0u,
-              (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.completed ? 1u : 0u);
+              "[rr_dkc] start: giving up after %u fields on an uncalled level start "
+              "(handler=$%04X $1C=$%04X $050A=$%04X)\n",
+              s_rr_dkc.pending, handler, rr_dkc_word(RR_DKC_NMI),
+              rr_dkc_word(RR_DKC_HANDLER_BASE));
       fflush(stderr);
     }
-    s_rr_dkc.in_game = false;
-    /* A clear ends the stage: the launcher is moving on, and jumping back into
-     * the level here would fight it. Anything else -- a game over, the map, a
-     * start that was not taken -- is a reason to aim and start again. */
-    if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
-    if (s_rr_dkc.out_fields < RR_DKC_BOOT_GRACE) return;
-    rr_dkc_aim();
-    if (!s_rr_dkc.aim_logged) {
-      s_rr_dkc.aim_logged = true;
+    return;
+  }
+  s_rr_dkc.pending = 0;
+
+  if (rr_dkc_in_game(handler)) {
+    s_rr_dkc.out_fields = 0;
+    s_rr_dkc.in_game = true;
+    if (!rr_dkc_level_running(handler)) {
+      /* Init or the loader itself: the loader reads $3E and $40 in this very
+       * field, so the aim is rewritten right up to it. */
+      rr_dkc_aim();
+      return;
+    }
+    ++s_rr_dkc.level_fields;
+    if (!s_rr_dkc.level_logged) {
+      s_rr_dkc.level_logged = true;
       fprintf(stderr,
-              "[rr_dkc] aim: holding entrance $%02X in $003E/$0040 with $0527 clear "
-              "(handler=$%04X $050A=$%04X $1C=$%04X lives=$%02X)\n",
-              (unsigned)s_rr_dkc.target, handler,
-              rr_dkc_word(RR_DKC_HANDLER_BASE), rr_dkc_word(RR_DKC_NMI),
+              "[rr_dkc] level: entrance $%02X (asked $%02X%s) handler=$%04X "
+              "$1E15=$%04X $0527=$%02X $0565=$%02X slot0=$%02X $057D=$%04X "
+              "lives=$%02X\n",
+              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target,
+              (unsigned)g_snes->ram[RR_DKC_ENTRANCE] == (unsigned)s_rr_dkc.target
+                  ? "" : " MISMATCH",
+              handler, rr_dkc_word(RR_DKC_LEVEL_FLAGS),
+              (unsigned)g_snes->ram[RR_DKC_MAP_ASK],
+              (unsigned)g_snes->ram[RR_DKC_NEXT_ID],
+              (unsigned)g_snes->ram[RR_DKC_SLOT0], flags,
               (unsigned)g_snes->ram[RR_DKC_LIVES]);
       fflush(stderr);
     }
-    if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
-      s_rr_dkc.gave_up = true;
+    if (!(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
+    if (s_rr_dkc.auto_advance && s_rr_dkc.beat_armed && !s_rr_dkc.completed &&
+        (flags & RR_DKC_BEAT)) {
+      s_rr_dkc.completed = true;
+      printf("[rr_dkc] level_complete\n");
+      fflush(stdout);
+    }
+    if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
+      s_rr_dkc.state_fields = 0;
       fprintf(stderr,
-              "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
-              "$1C=$%04X) -- the game never took the handler\n",
-              RR_DKC_JUMPS_MAX, handler, rr_dkc_word(RR_DKC_NMI));
+              "[rr_dkc] state: entrance $%02X handler=$%04X slot0=$%02X "
+              "$1E15=$%04X $057D=$%04X lives=$%02X fields=%u\n",
+              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], handler,
+              (unsigned)g_snes->ram[RR_DKC_SLOT0],
+              rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
+              (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.level_fields);
       fflush(stderr);
-      return;
     }
-    s_rr_dkc.out_fields = 0;
-    s_rr_dkc.ended_logged = false;
-    s_rr_dkc.level_logged = false;
-    s_rr_dkc.beat_armed = false;
-    s_rr_dkc.level_fields = 0;
-    s_rr_dkc.state_fields = 0;
-    s_rr_dkc.in_flight = RR_DKC_AIM_AFTER;
-    g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
-    g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
-    if (handler == 0) {
-      /* The intro and the title screen run their own NMI handler and never look
-       * at $0508, so this is the only way in before a button is pressed. */
-      g_snes->ram[RR_DKC_NMI] = (uint8_t)(RR_DKC_FRAME & 0xFFu);
-      g_snes->ram[RR_DKC_NMI + 1] = (uint8_t)(RR_DKC_FRAME >> 8);
-    }
-    fprintf(stderr,
-            "[rr_dkc] start: handler $%04X -> $%04X%s, entrance $%02X, lives $%02X "
-            "(jump %u)\n",
-            handler, (unsigned)RR_DKC_LEVEL_START,
-            handler == 0 ? " and $1C -> $80A9" : "",
-            (unsigned)s_rr_dkc.target,
-            (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.jumps);
-    fflush(stderr);
     return;
   }
 
-  s_rr_dkc.out_fields = 0;
-  s_rr_dkc.in_game = true;
-  if (!rr_dkc_level_running(handler)) return;
-  ++s_rr_dkc.level_fields;
-  if (!s_rr_dkc.level_logged) {
-    s_rr_dkc.level_logged = true;
+  /* Outside a level: the boot, the intro, the title screen, the map, a game
+   * over, or a level that ended. */
+  ++s_rr_dkc.out_fields;
+  if (s_rr_dkc.in_game && !s_rr_dkc.ended_logged) {
+    s_rr_dkc.ended_logged = true;
     fprintf(stderr,
-            "[rr_dkc] level: entrance $%02X (asked $%02X, $0527=$%02X) handler=$%04X "
-            "slot0=$%02X $1E15=$%04X $057D=$%04X lives=$%02X\n",
-            (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target,
-            (unsigned)g_snes->ram[RR_DKC_MAP_ASK], handler,
-            (unsigned)g_snes->ram[RR_DKC_SLOT0],
-            rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
+            "[rr_dkc] level ended: handler=$%04X $057D=$%04X (beat=%u exit=%u) "
+            "lives=$%02X completed=%u\n",
+            handler, flags, (flags & RR_DKC_BEAT) ? 1u : 0u,
+            (flags & 0x0001u) ? 1u : 0u,
+            (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.completed ? 1u : 0u);
+    fflush(stderr);
+  }
+  s_rr_dkc.in_game = false;
+  /* A clear ends the stage: the launcher is moving on, and jumping back into the
+   * level here would fight it. Anything else is a reason to start again. */
+  if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
+  if (s_rr_dkc.out_fields < RR_DKC_BOOT_GRACE) return;
+  rr_dkc_aim();
+  rr_dkc_hold_nmi();
+  if (!s_rr_dkc.aim_logged) {
+    s_rr_dkc.aim_logged = true;
+    fprintf(stderr,
+            "[rr_dkc] aim: holding entrance $%02X in $003E/$0040 with $0527 clear "
+            "(handler=$%04X $050A=$%04X $1C=$%04X lives=$%02X)\n",
+            (unsigned)s_rr_dkc.target, handler,
+            rr_dkc_word(RR_DKC_HANDLER_BASE), rr_dkc_word(RR_DKC_NMI),
             (unsigned)g_snes->ram[RR_DKC_LIVES]);
     fflush(stderr);
   }
-  if (!(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
-  if (s_rr_dkc.auto_advance && s_rr_dkc.beat_armed && !s_rr_dkc.completed &&
-      (flags & RR_DKC_BEAT)) {
-    s_rr_dkc.completed = true;
-    printf("[rr_dkc] level_complete\n");
-    fflush(stdout);
-  }
-  if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
-    s_rr_dkc.state_fields = 0;
+  if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
+    s_rr_dkc.gave_up = true;
     fprintf(stderr,
-            "[rr_dkc] state: entrance $%02X handler=$%04X slot0=$%02X $1E15=$%04X "
-            "$057D=$%04X lives=$%02X fields=%u\n",
-            (unsigned)g_snes->ram[RR_DKC_ENTRANCE], handler,
-            (unsigned)g_snes->ram[RR_DKC_SLOT0],
-            rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
-            (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.level_fields);
+            "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
+            "$1C=$%04X) -- the game never took the handler\n",
+            RR_DKC_JUMPS_MAX, handler, rr_dkc_word(RR_DKC_NMI));
     fflush(stderr);
+    return;
   }
+  s_rr_dkc.out_fields = 0;
+  s_rr_dkc.ended_logged = false;
+  s_rr_dkc.level_logged = false;
+  s_rr_dkc.beat_armed = false;
+  s_rr_dkc.level_fields = 0;
+  s_rr_dkc.state_fields = 0;
+  g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
+  g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
+  fprintf(stderr,
+          "[rr_dkc] start: handler $%04X -> $%04X and $1C -> $80A9, entrance $%02X, "
+          "lives $%02X (jump %u)\n",
+          handler, (unsigned)RR_DKC_LEVEL_START, (unsigned)s_rr_dkc.target,
+          (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.jumps);
+  fflush(stderr);
 }
-
 '''
     replace_once(
         "runner/src/beam_frame_driver.c",
