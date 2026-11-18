@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-81"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-82"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3030,6 +3030,16 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * time". The clear is now read before the handler is dispatched, in every state
  * the module can be in.
  *
+ * **`$9723` is not proof of a level.** The world map's table is `$81F0 =
+ * `{$82D2, $9723}`, the same frame routine a level runs, and DKC's own load of
+ * the map -- and of the level the map's A press picks -- goes through the level
+ * tables under it. 0.14.76 took any `$9723` for "a level of ours is playing",
+ * so the map that came up at boot counted as one: the module then waited for a
+ * stage to end that had never started, and every stage the run asked for
+ * arrived as the map's own 1-1. What is running is ours only when the entrance
+ * it dispatches is the stage's; anything else that runs `$9723` is the game's,
+ * and a stage is started over it -- at boot, or after a clear.
+ *
  * **A clear owes the next stage.** DKC's world map runs the second entry of its
  * own table -- `$81F0` is `{$82D2, $9723}` -- so the map's frame routine is the
  * same `$9723` a level runs. The outside-a-level branch therefore cannot see the
@@ -3088,7 +3098,7 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
 #define RR_DKC_RESTART_GRACE 1800u    /* fields outside a level before a start
                                        * that nothing asked for is taken      */
-#define RR_DKC_ADVANCE_TIMEOUT 480u   /* fields after a clear before the next
+#define RR_DKC_ADVANCE_TIMEOUT 360u   /* fields after a clear before the next
                                        * stage is started over the map        */
 #define RR_DKC_LIVES_DEFAULT 5
 
@@ -3114,7 +3124,7 @@ typedef struct RrDkc {
   bool beat_armed;        /* $057D bit 4 was clear while the level ran     */
   bool completed;         /* a clear has been reported                     */
   bool advance_pending;   /* a clear owes the next stage                   */
-  unsigned advance_fields;/* fields since that clear                       */
+  unsigned foreign_fields;/* fields a level that is not ours has been      */
   bool hold_logged;       /* a start was declined and why, once            */
   bool aiming;            /* the aim is ours until the level takes it      */
   bool started;           /* a level has run in this process               */
@@ -3233,7 +3243,7 @@ static void rr_dkc_beat(unsigned flags) {
     ++s_rr_dkc.seq_index;
     s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
     s_rr_dkc.advance_pending = true;
-    s_rr_dkc.advance_fields = 0;
+    s_rr_dkc.foreign_fields = 0;
     fprintf(stderr,
             "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
             (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
@@ -3253,7 +3263,7 @@ static void rr_dkc_start(unsigned handler, const char *why) {
   s_rr_dkc.own_load_logged = false;
   s_rr_dkc.hold_logged = false;
   s_rr_dkc.advance_pending = false;
-  s_rr_dkc.advance_fields = 0;
+  s_rr_dkc.foreign_fields = 0;
   s_rr_dkc.level_fields = 0;
   s_rr_dkc.state_fields = 0;
   s_rr_dkc.pending = 0;
@@ -3270,6 +3280,7 @@ static void rr_dkc_start(unsigned handler, const char *why) {
 static void rr_dkc_step(void) {
   unsigned handler;
   unsigned flags;
+  unsigned entrance;
 
   rr_dkc_load();
   if (!s_rr_dkc.enabled) return;
@@ -3322,66 +3333,96 @@ static void rr_dkc_step(void) {
       }
       return;
     }
-    /* The level is running: from here the aim is spent, and `$3E` is the game's
-     * for the rest of the stage. */
-    s_rr_dkc.aiming = false;
-    s_rr_dkc.started = true;
-    if (s_rr_dkc.own_load_logged) {
-      s_rr_dkc.own_load_logged = false;
-      fprintf(stderr,
-              "[rr_dkc] subarea: back in the level (handler=$%04X $3E=$%02X)\n",
-              handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE]);
-      fflush(stderr);
-    }
     ++s_rr_dkc.level_fields;
-    if (!s_rr_dkc.level_logged) {
-      s_rr_dkc.level_logged = true;
-      fprintf(stderr,
-              "[rr_dkc] level: entrance $%02X (asked $%02X%s) handler=$%04X "
-              "$1E15=$%04X $0527=$%02X $0565=$%02X slot0=$%02X $057D=$%04X "
-              "lives=$%02X seq=%u/%u\n",
-              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target,
-              (unsigned)g_snes->ram[RR_DKC_ENTRANCE] == (unsigned)s_rr_dkc.target
-                  ? "" : " MISMATCH",
-              handler, rr_dkc_word(RR_DKC_LEVEL_FLAGS),
-              (unsigned)g_snes->ram[RR_DKC_MAP_ASK],
-              (unsigned)g_snes->ram[RR_DKC_NEXT_ID],
-              (unsigned)g_snes->ram[RR_DKC_SLOT0], flags,
-              (unsigned)g_snes->ram[RR_DKC_LIVES],
-              s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
-      fflush(stderr);
+    /* `$9723` is a level's frame routine *and* the world map's -- `$81F0` is
+     * `{$82D2, $9723}` -- so what is running has to be told apart by the
+     * entrance it dispatches (`LDA $3E / ASL / ASL / TAX / JSR.w
+     * (DATA_80C5BD,x)`). Ours is the stage's. Taking anything that ran `$9723`
+     * for "the level" is what left every stage on 1-1: the map ran it first,
+     * the module believed a level of its own was playing and never started
+     * one. */
+    entrance = (unsigned)g_snes->ram[RR_DKC_ENTRANCE];
+    if (entrance == (unsigned)s_rr_dkc.target) {
+      s_rr_dkc.aiming = false;
+      s_rr_dkc.started = true;
+      s_rr_dkc.foreign_fields = 0;
+      if (s_rr_dkc.own_load_logged) {
+        s_rr_dkc.own_load_logged = false;
+        fprintf(stderr,
+                "[rr_dkc] subarea: back in the level (handler=$%04X $3E=$%02X)\n",
+                handler, entrance);
+        fflush(stderr);
+      }
+      if (!s_rr_dkc.level_logged) {
+        s_rr_dkc.level_logged = true;
+        fprintf(stderr,
+                "[rr_dkc] level: entrance $%02X (asked $%02X) handler=$%04X "
+                "$1E15=$%04X $0527=$%02X $0565=$%02X slot0=$%02X $057D=$%04X "
+                "lives=$%02X seq=%u/%u\n",
+                entrance, (unsigned)s_rr_dkc.target,
+                handler, rr_dkc_word(RR_DKC_LEVEL_FLAGS),
+                (unsigned)g_snes->ram[RR_DKC_MAP_ASK],
+                (unsigned)g_snes->ram[RR_DKC_NEXT_ID],
+                (unsigned)g_snes->ram[RR_DKC_SLOT0], flags,
+                (unsigned)g_snes->ram[RR_DKC_LIVES],
+                s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
+        fflush(stderr);
+      }
+      if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
+        s_rr_dkc.state_fields = 0;
+        fprintf(stderr,
+                "[rr_dkc] state: entrance $%02X handler=$%04X slot0=$%02X "
+                "$1E15=$%04X $057D=$%04X lives=$%02X fields=%u\n",
+                entrance, handler, (unsigned)g_snes->ram[RR_DKC_SLOT0],
+                rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
+                (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.level_fields);
+        fflush(stderr);
+      }
+      return;
     }
-    /* The clear owes the next stage and the level set never let go of the
-     * frame routine -- which is what the world map looks like, because it runs
-     * this same `$9723`. The exit sequence has had its time by now, so the next
-     * stage is started from here. */
-    if (s_rr_dkc.advance_pending &&
-        ++s_rr_dkc.advance_fields >= RR_DKC_ADVANCE_TIMEOUT) {
-      fprintf(stderr,
-              "[rr_dkc] advance: nothing took the next stage after %u fields "
-              "(handler=$%04X $057D=$%04X $3E=$%02X) -- starting entrance $%02X\n",
-              s_rr_dkc.advance_fields, handler, flags,
-              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target);
-      fflush(stderr);
+    /* Something else is running the level routine: the world map, an exit
+     * scene, or a load the game did for itself. `started` is only ever set by a
+     * level that dispatched *our* entrance, so it still means "this process has
+     * played a stage of ours" here. Nothing has, or a clear owes one -- both are
+     * a reason to start a stage over whatever this is. */
+    s_rr_dkc.aiming = false;          /* the start did not take, if there was one */
+    if (!s_rr_dkc.started || s_rr_dkc.advance_pending) {
+      /* The game is running its own level -- its boot load, the world map, an
+       * exit scene -- and either nothing of ours has started yet or a clear
+       * owes the next stage. The map never leaves the level set (`$9723`
+       * again), so the stage is started from here, exactly as its A press
+       * would. */
+      const unsigned foreign = ++s_rr_dkc.foreign_fields;
+      const unsigned limit = s_rr_dkc.advance_pending ? RR_DKC_ADVANCE_TIMEOUT
+                                                      : RR_DKC_BOOT_GRACE;
+      if (foreign < limit) return;
       if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
         s_rr_dkc.gave_up = true;
-        fprintf(stderr, "[rr_dkc] advance: giving up after %u level starts\n",
-                RR_DKC_JUMPS_MAX);
+        fprintf(stderr,
+                "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
+                "$3E=$%02X, asked $%02X)\n",
+                RR_DKC_JUMPS_MAX, handler, entrance, (unsigned)s_rr_dkc.target);
         fflush(stderr);
         return;
       }
-      rr_dkc_start(handler, "the clear never came back");
+      fprintf(stderr,
+              "[rr_dkc] %s: the game is running entrance $%02X on its own "
+              "(handler=$%04X, after %u fields) -- starting $%02X\n",
+              s_rr_dkc.advance_pending ? "advance" : "first", entrance, handler,
+              foreign, (unsigned)s_rr_dkc.target);
+      fflush(stderr);
+      rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear"
+                                                     : "the game's own level");
       return;
     }
-    if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
-      s_rr_dkc.state_fields = 0;
+    /* Mid-stage and not ours: a bonus barrel's subarea, or the exit door's own
+     * scene. The game owns `$3E` here and the aim is spent. */
+    if (!s_rr_dkc.own_load_logged) {
+      s_rr_dkc.own_load_logged = true;
       fprintf(stderr,
-              "[rr_dkc] state: entrance $%02X handler=$%04X slot0=$%02X "
-              "$1E15=$%04X $057D=$%04X lives=$%02X fields=%u\n",
-              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], handler,
-              (unsigned)g_snes->ram[RR_DKC_SLOT0],
-              rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
-              (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.level_fields);
+              "[rr_dkc] subarea: the game is running its own level (handler=$%04X "
+              "$3E=$%02X, asked $%02X) -- left alone\n",
+              handler, entrance, (unsigned)s_rr_dkc.target);
       fflush(stderr);
     }
     return;

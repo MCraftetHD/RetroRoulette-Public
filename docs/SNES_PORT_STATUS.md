@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-81` (launcher 0.14.76) hosts Donkey Kong Country the way
+`rr-interrupt-slice-82` (launcher 0.14.77) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Eight runs, each one a step
+entrance, and each clear comes back as one line. Nine runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -819,6 +819,48 @@ can be in, and a clear owes the next stage from that moment:
 clear, then leaves the level set before the door's bit arrives still advances to
 the next entrance instead of replaying its own.
 
+**0.14.77: `$9723` is not proof of a level.** The 0.14.76 log is the whole
+story in three lines:
+
+```
+[rr_dkc] subarea: the game is loading its own level (handler=$822C $3E=$16 $40=$00, asked $D9) -- left alone
+[rr_dkc] subarea: back in the level (handler=$9723 $3E=$16)
+[rr_dkc] level: entrance $16 (asked $D9 MISMATCH) handler=$9723 ...
+```
+
+The game loaded **the world map** through the level tables at boot, the module
+took the `$9723` that followed for "a level of ours is playing", and from then on
+it was waiting for a stage to end that had never started. Every stage of the run
+arrived as the map's own 1-1 — *"all the other times it send me into 1-1"* — and
+the one clear it reported was 1-1's.
+
+`$81F0` is `{$82D2, $9723}`, so the map runs the same frame routine a level runs.
+What is running is ours only when the entrance it dispatches is the stage's —
+`LDA $3E / ASL / ASL / TAX / JSR.w (DATA_80C5BD,x)` is the dispatch. Anything else
+that runs `$9723` is the game's own, and a stage is started over it:
+
+```
+[rr_dkc] first: the game is running entrance $16 on its own (handler=$9723, after 45 fields) -- starting $D9
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $D9, lives $05 (the game's own level, jump 2)
+[rr_dkc] level: entrance $D9 (asked $D9) handler=$9723 ...
+```
+
+The same rule settles the clear: after the exit door the game runs its exit scene
+on an entrance of its own (`$08` in that log) and never leaves the level set, so
+the stage that the clear owes is started over *that* once `RR_DKC_ADVANCE_TIMEOUT`
+(360 fields, six seconds) has passed:
+
+```
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $0C (stage 2 of 2 in this process)
+[rr_dkc] advance: the game is running entrance $08 on its own (handler=$9723, after 360 fields) -- starting $0C
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $0C, lives $05 (the clear, jump 3)
+```
+
+`started` now means what it says — a level that dispatched *our* entrance has
+run — so a boot that ends on the map is not mistaken for one, and the subarea fix
+is untouched: mid-stage, a level that is not ours is left alone.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -893,8 +935,9 @@ whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
 pending start the game has not called yet, the init, the loader copying `$40`
 into `$3E`, the running level, a bonus barrel loading a subarea of its own and
 coming back into the level with the game's entrance intact, a moment outside the
-level tables that must not restart the stage, a clear that arrives after the level
-set has been left, the clear, a clear whose next stage
+level tables that must not restart the stage, a world map running `$9723` that
+must not be taken for the stage (a stage is started over it), a clear that arrives
+after the level set has been left, the clear, a clear whose next stage
 the map never hands over (started anyway after the timeout) and one taken on the
 first field outside the set, a run of stages
 advancing in place, the
