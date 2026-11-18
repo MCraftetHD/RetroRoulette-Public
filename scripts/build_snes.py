@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-84"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-85"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3051,6 +3051,16 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * a level. The aim now stands on the load itself, so the boot's own load is
  * asked for the stage the run picked and 1-1 never comes up.
  *
+ * **A cleared stage is left in a fifth of a second.** DKC's way back to the
+ * world map does not complete in this host: after the exit door the game runs
+ * the exit sequence and then drops into its sound-engine handshake -- `$8AB517`
+ * spinning on `$2140`, "expected $01, last $81", tens of thousands of reads --
+ * and from there into an IRQ storm (`irq=61440` per sixty frames). The map's
+ * own load (`$82D2`) never comes, so waiting for it is waiting forever, and
+ * 0.14.79 waited six seconds before taking the stage anyway. The next stage is
+ * now started while the exit animation is still playing: twelve fields after
+ * the clear. The transition is never entered, so it cannot swallow the run.
+ *
  * **A start the game throws away has to be asked for again.** `$82D2` is the
  * map's loader and its own init ends by installing the map's frame routine over
  * whatever `$0508` held, so a level start written into it can be replaced before
@@ -3133,8 +3143,10 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
 #define RR_DKC_RESTART_GRACE 1800u    /* fields outside a level before a start
                                        * that nothing asked for is taken      */
-#define RR_DKC_ADVANCE_TIMEOUT 360u   /* fields after a clear before the next
-                                       * stage is started over the map        */
+#define RR_DKC_LEAVE_SETTLE  12u      /* fields a cleared level is given before
+                                       * the next one is started: the game's own
+                                       * way back to the map does not finish in
+                                       * this host (see the notes above)      */
 #define RR_DKC_MAP_SETTLE    90u      /* map frames before a stage is started
                                        * from it: its own init runs under the
                                        * frame routine for a moment and the last
@@ -3565,8 +3577,14 @@ static void rr_dkc_step(void) {
          * game replaced it, or the load went somewhere else. Ask again soon. */
         limit = RR_DKC_BOOT_GRACE;
       } else if (s_rr_dkc.why == 1) {
-        /* The exit sequence: the tally, then the map. */
-        limit = RR_DKC_ADVANCE_TIMEOUT;
+        /* The level is over. DKC's own way back -- the exit sequence, the
+         * tally, the map -- does not finish here: the game drops into its
+         * sound-engine handshake (`$8AB517` reading `$2140`, tens of thousands
+         * of times) and from there into an IRQ storm, and the map never comes.
+         * That is in every log of a cleared stage, on every version, and it is
+         * why waiting for the map is not an option: the next stage is started
+         * while the exit animation is still playing, a fifth of a second in. */
+        limit = RR_DKC_LEAVE_SETTLE;
       } else {
         limit = RR_DKC_BOOT_GRACE;
       }
