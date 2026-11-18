@@ -6,23 +6,25 @@ SNESRecomp host, so there is nothing to link against at build time. This reads
 the module straight out of the patch (one source, no copy to drift), wraps it in
 a fake WRAM, and drives the transitions a real run produces:
 
-* boot -- ``$0508`` empty (the intro runs its own NMI handler), so nothing is
-  written until the grace has passed, and then the level start and the frame
-  routine's NMI pointer both go in, which is what skips the intro;
+* boot -- the intro is still playing: ``$0508`` is empty, ``$1C`` holds the
+  intro's own handler and nothing at all is written, not even ``$1C``. 0.14.70
+  started the level from here and left the run on a blank screen with the CPU
+  parked, which is the case this pins down;
+* the wait -- it reports itself every five seconds and gives up after a minute
+  rather than starting a level the boot sequence cannot survive;
+* the handover -- ``$1C == $80A9`` means the game's own frame routine is armed,
+  so ``$0508`` is handed the level start and the next frame runs it;
 * a pending start -- ``$0508`` holds the level start and nobody has called it
-  yet, which is the intro rewriting ``$1C`` and ``$3E`` every frame; the module
-  has to keep both, or the twenty-four second intro plays first;
+  yet; the aim stays and ``$1C`` is left alone;
 * the init and the loader -- the loader reads ``$3E`` and ``$40`` in its own
-  field, and copies ``$40`` into ``$3E`` first, so the aim is written right up
-  to it; a zero there is what became Jungle Hijinxs;
+  field and copies ``$40`` into ``$3E`` first, so the aim is written right up to
+  it; a zero there is what became Jungle Hijinxs;
 * the level -- ``$9723``, the running frame of the level tables, where the
   game's own ``$3E`` is the entrance the level dispatches on and survives;
 * the exit door -- ``$057D`` bit 4, which is the clear, reported once;
 * the map after the clear -- no second jump, because the launcher is advancing;
 * a game over -- the handler leaves the level set with no clear, which is what
-  makes the module aim and start the level again;
-* a start nobody calls -- it gives up after fifteen seconds instead of
-  rewriting ``$0508`` thirty times.
+  makes the module aim and start the level again.
 
 Run it directly (``python3 tests/dkc_host_state_test.py``) or through CTest.
 """
@@ -75,6 +77,11 @@ static unsigned word(unsigned address) {
   return (unsigned)g_snes->ram[address] | ((unsigned)g_snes->ram[address + 1] << 8);
 }
 
+static void set_nmi(unsigned frame) {
+  g_snes->ram[0x001C] = (uint8_t)(frame & 0xFF);
+  g_snes->ram[0x001D] = (uint8_t)(frame >> 8);
+}
+
 static void set_handler(unsigned handler) {
   g_snes->ram[0x0508] = (uint8_t)(handler & 0xFF);
   g_snes->ram[0x0509] = (uint8_t)(handler >> 8);
@@ -85,40 +92,48 @@ int main(void) {
   setenv("RR_DKC_TARGET_LEVEL", "27", 1);
   setenv("RR_DKC_AUTO_ADVANCE", "1", 1);
 
-  /* 1. Boot: `$0508` empty, so nothing is taken over inside the grace. */
+  /* 1. The intro. `$0508` is empty and `$1C` is the intro's own handler, so
+   *    there is no frame routine to hand anything to and nothing is written --
+   *    in particular `$1C` is not touched, which is what broke 0.14.70. */
   set_handler(0);
-  for (int i = 0; i < 30; ++i) field();
-  expect("nothing is written before the grace", g_snes->ram[0x003E] == 0x00);
+  set_nmi(0xE677);
+  for (int i = 0; i < 400; ++i) field();
+  expect("nothing is written while the intro plays", g_snes->ram[0x003E] == 0x00);
+  expect("the level start is not installed", word(0x0508) == 0x0000);
+  expect("the NMI handler is left alone", word(0x001C) == 0xE677);
+  expect("...and the wait is reported", s_rr_dkc.waited > 300);
 
-  /* 2. Past the grace the aim goes in with the level start, and -- because
-   *    `$0508` was empty -- the frame routine's NMI pointer as well. */
-  for (int i = 0; i < 20; ++i) field();
+  /* 2. The game arms its own frame routine: `$1C = $80A9` ($A97A jumps through
+   *    it). That is the state the map's A press runs in, so now it is safe. */
+  set_nmi(0x80A9);
+  field();
   expect("the aim is written", g_snes->ram[0x003E] == 0x27);
   expect("the exit id is written", g_snes->ram[0x0040] == 0x27);
   expect("the map's ask flag is cleared", g_snes->ram[0x0527] == 0x00);
   expect("the high half is cleared", g_snes->ram[0x003F] == 0x00);
   expect("the lives are left once", g_snes->ram[0x0575] == 5);
-  expect("the frame loop is handed $8070", word(0x0508) == 0x8070);
-  expect("the NMI handler is handed $80A9", word(0x001C) == 0x80A9);
+  expect("the frame routine is handed $8070", word(0x0508) == 0x8070);
+  expect("the NMI handler is still the game's", word(0x001C) == 0x80A9);
   expect("...one jump", s_rr_dkc.jumps == 1);
 
-  /* 3. The start is in place and not called yet: the intro owns the machine and
-   *    rewrites `$1C`, `$3E` and `$0527` every frame. 0.14.69 wrote `$1C` once
-   *    and the intro took it back, so both have to survive a whole intro. */
+  /* 3. The start is in place and not called yet: mid-frame `$1C` becomes
+   *    `$A98E` ($80B9), and the game rewrites `$3E`/`$0527`. The aim survives
+   *    and `$1C` stays exactly what the game left there. */
   for (int i = 0; i < 120; ++i) {
     set_handler(0x8070);
-    g_snes->ram[0x001C] = 0x77;      /* the intro's own handler, $E677 low */
+    set_nmi(0xA98E);
     g_snes->ram[0x003E] = 0x00;
     g_snes->ram[0x0527] = 0x01;
     field();
   }
   expect("a pending start keeps the aim", g_snes->ram[0x003E] == 0x27);
   expect("...and re-clears $0527", g_snes->ram[0x0527] == 0x00);
-  expect("...and takes $1C back every field", word(0x001C) == 0x80A9);
+  expect("...and never writes $1C", word(0x001C) == 0xA98E);
   expect("a pending start is not another jump", s_rr_dkc.jumps == 1);
 
   /* 4. The game runs the start: the init, then the loader -- which copies `$40`
    *    into `$3E` before it reads either, in its own field. */
+  set_nmi(0x80A9);
   set_handler(LEVEL_INIT);
   g_snes->ram[0x003E] = 0x00;         /* `$80822E` zeroes `$1E15` and friends */
   field();
@@ -158,17 +173,19 @@ int main(void) {
   for (int i = 0; i < 120; ++i) field();
   expect("a clear is not followed by another start", s_rr_dkc.jumps == 1);
 
-  /* 9. A game over, on a fresh process: the same aim, then a second start. */
+  /* 9. A game over, on a fresh process: the map handler is itself proof the game
+   *    is running, so the aim and a second start follow. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
-  set_handler(TITLE_ISH);
+  set_handler(MAP_HANDLER);
+  set_nmi(0x80A9);
   for (int i = 0; i < 70; ++i) field();
   expect("the first start happens", s_rr_dkc.jumps == 1);
   set_handler(LEVEL_LOADER);
   for (int i = 0; i < 10; ++i) field();
   set_handler(LEVEL_RUN);
   for (int i = 0; i < 10; ++i) field();
-  set_handler(TITLE_ISH);             /* the Kong ran out of lives */
+  set_handler(MAP_HANDLER);           /* the Kong ran out of lives */
   for (int i = 0; i < 70; ++i) field();
   expect("a game over is started again", s_rr_dkc.jumps == 2);
   expect("...and a clear was never reported", !s_rr_dkc.completed);
@@ -177,6 +194,7 @@ int main(void) {
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   set_handler(0);
+  set_nmi(0x80A9);
   for (int i = 0; i < 60; ++i) field();
   for (int i = 0; i < 950; ++i) {
     set_handler(0x8070);
@@ -184,6 +202,16 @@ int main(void) {
   }
   expect("an uncalled start gives up", s_rr_dkc.gave_up);
   expect("...after one jump", s_rr_dkc.jumps == 1);
+
+  /* 11. A game that never arms its frame routine: no level start at all. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  set_handler(0);
+  set_nmi(0xE677);
+  for (int i = 0; i < 4000; ++i) field();
+  expect("a boot that never finishes is left alone", s_rr_dkc.jumps == 0);
+  expect("...and reported", s_rr_dkc.gave_up);
+  expect("...with the screen untouched", g_snes->ram[0x0508] == 0x00);
 
   if (s_failures) {
     printf("\n%d dkc module check(s) failed\n", s_failures);
@@ -206,7 +234,7 @@ def main() -> int:
     module = module_source()
     for marker in ("rr_dkc_step(void) {", "RR_DKC_BEAT", "level_complete",
                    "RR_DKC_LEVEL_START", "RR_DKC_NMI", "RR_DKC_LEVEL_RUN",
-                   "RR_DKC_PENDING_MAX"):
+                   "RR_DKC_PENDING_MAX", "RR_DKC_WAIT_MAX", "rr_dkc_ready"):
         if marker not in module:
             print(f"the DKC module is missing {marker!r}", file=sys.stderr)
             return 1
