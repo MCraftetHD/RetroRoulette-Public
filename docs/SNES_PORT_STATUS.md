@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-83` (launcher 0.14.78) hosts Donkey Kong Country the way
+`rr-interrupt-slice-84` (launcher 0.14.79) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Ten runs, each one a step
+entrance, and each clear comes back as one line. Eleven runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -916,6 +916,42 @@ $9723, $9ADA   the running level: ours only if the entrance is the stage's *and*
 anything else  the boot, the intro, a game over screen: the last-resort `$8070`
 ```
 
+**0.14.79: a start the map throws away is asked for again.** *"random levels
+work now but auto advance still dowant work"* -- the loads were right and the
+advance was not, and the flag that keeps a start alive was dropped one field too
+early. `$82D2` is the map's loader, and its init ends by installing the map's
+own frame routine over whatever `$0508` held, so the level start written into it
+is replaced before the frame machine ever calls it:
+
+```
+[rr_dkc] advance: the game is running entrance $16 on its own (handler=$9723, after 90 fields) -- starting $0C
+[rr_dkc] start: handler $9723 -> $8070 ..., entrance $0C (the clear, jump 1)
+```
+
+The module's "a start is in flight" flag (`aiming`) was cleared on the first
+field it saw something else running, and `aiming` was part of what "a stage is
+owed" means -- so from the next field on nothing was owed, the map was left
+alone, and the run sat on it. The flag is now spent only when nothing is owed at
+all, and the start is asked for again by itself:
+
+```
+[rr_dkc] start: the level start was replaced after 10 fields (handler=$9723 $050A=$0000) -- asking again
+[rr_dkc] advance: the game is running entrance $16 on its own (handler=$9723, after 45 fields) -- starting $0C
+[rr_dkc] start: handler $9723 -> $8070 ..., entrance $0C (the clear, jump 2)
+[rr_dkc] level: entrance $0C (asked $0C) handler=$9723 ...
+```
+
+Three more things changed around it:
+
+* the settle that starts a stage from the map counts **map frames** (90, a
+  second and a half) and starts again from zero on any other handler, instead of
+  inheriting the exit sequence's count -- the map's init is not over when its
+  first frame runs;
+* why a stage is owed is remembered (`the clear`, `the map`, `the stage start`),
+  so a retry still says what it is retrying and keeps its own patience;
+* the level-start budget is twelve writes rather than six, because a retry is
+  not a failure.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -993,7 +1029,7 @@ coming back into the level with the game's entrance intact, a moment outside the
 level tables that must not restart the stage, a world map running `$9723` that
 must not be taken for the stage, the game's own boot load of 1-1 being asked for
 the stage's entrance instead, the map's own load never being written into, a
-clear that arrives
+start the game's own init replaces being asked for again, a clear that arrives
 after the level set has been left, the clear, a clear whose next stage
 the map never hands over (started anyway after the timeout) and one taken on the
 first field outside the set, a run of stages

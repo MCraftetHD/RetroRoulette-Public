@@ -34,6 +34,10 @@ a fake WRAM, and drives the transitions a real run produces:
   there is "a level square which was not a level";
 * the world map's frames -- the same ``$9723`` a level runs -- where the stage
   is started from the map once it is up, which is its own A press;
+* the map's own init throws that start away instead of calling it (it installs
+  its frame routine over ``$0508``), so it is asked for again -- the flag that
+  keeps a start alive used to be spent on the first field that saw something
+  else running, which left the run on the map: "auto advance still dowant work";
 * a run of consecutive stages (``RR_DKC_SEQUENCE``) -- a clear arms the next
   entrance and the next level starts in the same process, exactly once per
   ``$057D`` bit 4, and the last one hands the run back to the launcher.
@@ -239,7 +243,7 @@ int main(void) {
   expect("...and nothing is started on it", s_rr_dkc.jumps == 0);
   expect("...it is reported", s_rr_dkc.map_logged);
   set_handler(LEVEL_RUN);             /* the map's own frames */
-  for (int i = 0; i < 70; ++i) field();
+  for (int i = 0; i < 120; ++i) field();
   expect("the first start happens", s_rr_dkc.jumps == 1);
   expect("...with the stage's entrance", g_snes->ram[0x003E] == 0x27);
   set_handler(LEVEL_LOADER);
@@ -252,7 +256,7 @@ int main(void) {
   for (int i = 0; i < 70; ++i) field();
   expect("a game over is not written into the map", s_rr_dkc.jumps == 1);
   set_handler(LEVEL_RUN);
-  for (int i = 0; i < 70; ++i) field();
+  for (int i = 0; i < 120; ++i) field();
   expect("a game over is started again", s_rr_dkc.jumps == 2);
   expect("...and a clear was never reported", !s_rr_dkc.completed);
 
@@ -301,7 +305,7 @@ int main(void) {
   for (int i = 0; i < 10; ++i) field();
   expect("the map is not written", s_rr_dkc.jumps == 1);
   set_handler(LEVEL_RUN);
-  for (int i = 0; i < 70; ++i) field();
+  for (int i = 0; i < 120; ++i) field();
   expect("the second stage starts by itself", s_rr_dkc.jumps == 2);
   expect("...with the second entrance", g_snes->ram[0x003E] == 0x16);
   set_handler(LEVEL_LOADER);
@@ -445,6 +449,53 @@ int main(void) {
   for (int i = 0; i < 60; ++i) field();
   expect("...and is started from it", s_rr_dkc.jumps == 1);
   expect("...with the stage's entrance", g_snes->ram[0x003E] == 0x27);
+
+  /* 17. Auto advance, from the map's own side. `$82D2` ends by installing the
+   *     map's frame routine, so a level start written into it is replaced
+   *     before it is ever called -- the start is asked for again, and the
+   *     settle that starts a stage from the map counts the map's own frames,
+   *     not the exit sequence's. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16", 1);
+  set_handler(LEVEL_INIT);
+  set_nmi(0x80A9);
+  g_snes->ram[0x003E] = 0x00;
+  g_snes->ram[0x0040] = 0x00;
+  field();
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  for (int i = 0; i < 5; ++i) field();
+  g_snes->ram[0x057D] = 0x0010;               /* the exit door */
+  field();
+  g_snes->ram[0x057D] = 0x0000;
+  expect("a clear owes the next stage", s_rr_dkc.advance_pending);
+  set_handler(MAP_HANDLER);                   /* the map's own load */
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x0040] = 0x27;
+  field();
+  expect("the map's load is not written after a clear",
+         g_snes->ram[0x003E] == 0x27 && g_snes->ram[0x0040] == 0x27);
+  expect("...and it is not a start either", s_rr_dkc.jumps == 0);
+  set_handler(LEVEL_RUN);                     /* the map's own frames */
+  g_snes->ram[0x003E] = 0x27;
+  for (int i = 0; i < 80; ++i) field();
+  expect("the map is given its second", s_rr_dkc.jumps == 0);
+  set_handler(MAP_HANDLER);                   /* its init runs one more field */
+  field();
+  set_handler(LEVEL_RUN);
+  for (int i = 0; i < 80; ++i) field();
+  expect("...which starts again after it", s_rr_dkc.jumps == 0);
+  for (int i = 0; i < 40; ++i) field();
+  expect("the next stage is started from the map", s_rr_dkc.jumps == 1);
+  expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
+  set_handler(LEVEL_RUN);                     /* the start is thrown away */
+  g_snes->ram[0x003E] = 0x16;
+  for (int i = 0; i < 60; ++i) field();
+  expect("a start the game throws away is asked again", s_rr_dkc.jumps == 2);
 
   /* 12. A game that never arms its frame routine: no level start at all. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);

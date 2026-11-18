@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-83"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-84"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3051,6 +3051,17 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * a level. The aim now stands on the load itself, so the boot's own load is
  * asked for the stage the run picked and 1-1 never comes up.
  *
+ * **A start the game throws away has to be asked for again.** `$82D2` is the
+ * map's loader and its own init ends by installing the map's frame routine over
+ * whatever `$0508` held, so a level start written into it can be replaced before
+ * it is ever called. 0.14.78 cleared its "a start is in flight" flag on the
+ * first field it saw something else running, and from then on nothing was owed
+ * and the module left the map alone for good -- *"auto advance still dowant
+ * work"*. The flag is now spent only when nothing is owed at all, so the start
+ * is asked for again 45 fields later, and the settle that starts a stage from
+ * the map counts *map frames* (90 of them) instead of whatever the exit
+ * sequence had already accumulated.
+ *
  * What is written where follows from the same reading:
  *
  *   `$822C`, `$8279`   a stage that is owed is asked for here, over the load
@@ -3117,15 +3128,17 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_WAIT_MAX      3600u    /* fields waiting for the frame machine  */
 #define RR_DKC_WAIT_LOG      300u     /* fields between waiting lines          */
 #define RR_DKC_PENDING_MAX   900u     /* fields a start may stay uncalled      */
-#define RR_DKC_JUMPS_MAX     6u       /* level-start writes before giving up   */
+#define RR_DKC_JUMPS_MAX     12u      /* level-start writes before giving up   */
 #define RR_DKC_STATE_FIELDS  600u     /* one state line every ten seconds      */
 #define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
 #define RR_DKC_RESTART_GRACE 1800u    /* fields outside a level before a start
                                        * that nothing asked for is taken      */
 #define RR_DKC_ADVANCE_TIMEOUT 360u   /* fields after a clear before the next
                                        * stage is started over the map        */
-#define RR_DKC_MAP_SETTLE    60u      /* fields the map is given to be up before
-                                       * a stage is started from it           */
+#define RR_DKC_MAP_SETTLE    90u      /* map frames before a stage is started
+                                       * from it: its own init runs under the
+                                       * frame routine for a moment and the last
+                                       * thing it does is install it again      */
 #define RR_DKC_LIVES_DEFAULT 5
 
 typedef struct RrDkc {
@@ -3159,6 +3172,7 @@ typedef struct RrDkc {
   bool load_seen;         /* a level load has run since the last start     */
   bool map_seen;          /* the map's load has run: the stage is over     */
   bool map_logged;        /* ...and it has been described                  */
+  int  why;               /* 0 the stage start, 1 a clear, 2 the map       */
   unsigned level_fields;  /* fields the level has been given               */
   unsigned state_fields;  /* fields since the last state line              */
 } RrDkc;
@@ -3279,6 +3293,7 @@ static void rr_dkc_beat(unsigned flags) {
     ++s_rr_dkc.seq_index;
     s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
     s_rr_dkc.advance_pending = true;
+    s_rr_dkc.why = 1;             /* ...and it is the clear that owes it */
     s_rr_dkc.foreign_fields = 0;
     s_rr_dkc.load_seen = false;   /* the next stage has to be loaded again */
     fprintf(stderr,
@@ -3330,6 +3345,14 @@ static bool rr_dkc_owed(void) {
          s_rr_dkc.aiming;
 }
 
+/* Why a stage is owed: what the trace calls the start, and how long it gives
+ * the game before asking again. */
+static const char *rr_dkc_reason(void) {
+  return s_rr_dkc.why == 1 ? "the clear"
+       : s_rr_dkc.why == 2 ? "the map"
+                           : "the stage start";
+}
+
 /* Take the stage: one more jump out of the budget, then the level start. */
 static void rr_dkc_take(unsigned handler) {
   if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
@@ -3343,9 +3366,7 @@ static void rr_dkc_take(unsigned handler) {
     fflush(stderr);
     return;
   }
-  rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear"
-                       : s_rr_dkc.map_seen      ? "the map"
-                                                : "the stage start");
+  rr_dkc_start(handler, rr_dkc_reason());
 }
 
 static void rr_dkc_step(void) {
@@ -3377,6 +3398,17 @@ static void rr_dkc_step(void) {
       fflush(stderr);
     }
     return;
+  }
+  if (s_rr_dkc.pending > 0 && !rr_dkc_loading(handler)) {
+    /* `$8070` was written and the game replaced it without ever calling it --
+     * the map's own init ends by installing its frame routine again, which is
+     * exactly that. Not a failure: the start is asked for again below, on the
+     * load that follows, and the map settles before it is asked at all. */
+    fprintf(stderr,
+            "[rr_dkc] start: the level start was replaced after %u fields "
+            "(handler=$%04X $050A=$%04X) -- asking again\n",
+            s_rr_dkc.pending, handler, rr_dkc_word(RR_DKC_HANDLER_BASE));
+    fflush(stderr);
   }
   s_rr_dkc.pending = 0;
 
@@ -3432,6 +3464,8 @@ static void rr_dkc_step(void) {
     s_rr_dkc.in_game = false;
     s_rr_dkc.aiming = false;
     s_rr_dkc.map_seen = true;
+    s_rr_dkc.foreign_fields = 0;   /* the settle counts map frames, not the tally */
+    if (s_rr_dkc.why == 0) s_rr_dkc.why = 2;
     if (!s_rr_dkc.map_logged) {
       s_rr_dkc.map_logged = true;
       fprintf(stderr,
@@ -3463,6 +3497,7 @@ static void rr_dkc_step(void) {
       s_rr_dkc.aiming = false;
       s_rr_dkc.started = true;
       s_rr_dkc.advance_pending = false;
+      s_rr_dkc.why = 0;
       s_rr_dkc.foreign_fields = 0;
       if (s_rr_dkc.own_load_logged) {
         s_rr_dkc.own_load_logged = false;
@@ -3503,8 +3538,10 @@ static void rr_dkc_step(void) {
      * it is a bonus barrel's or the way out of one and it is left alone. */
     {
       const bool owed = rr_dkc_owed();
-      s_rr_dkc.aiming = false;
       if (!owed) {
+        /* Nothing is owed, so the aim is spent: this is a bonus barrel's level,
+         * or the way back out of one, and the game owns `$3E` from here. */
+        s_rr_dkc.aiming = false;
         if (!s_rr_dkc.own_load_logged) {
           s_rr_dkc.own_load_logged = true;
           fprintf(stderr,
@@ -3521,9 +3558,14 @@ static void rr_dkc_step(void) {
       unsigned limit;
       if (s_rr_dkc.map_seen) {
         /* The map is up and a stage is owed: this is its A press. It gets a
-         * second to finish coming up first. */
+         * second and a half to finish coming up first. */
         limit = RR_DKC_MAP_SETTLE;
-      } else if (s_rr_dkc.advance_pending) {
+      } else if (s_rr_dkc.aiming) {
+        /* Our own start is in flight and something else is running -- the
+         * game replaced it, or the load went somewhere else. Ask again soon. */
+        limit = RR_DKC_BOOT_GRACE;
+      } else if (s_rr_dkc.why == 1) {
+        /* The exit sequence: the tally, then the map. */
         limit = RR_DKC_ADVANCE_TIMEOUT;
       } else {
         limit = RR_DKC_BOOT_GRACE;
@@ -3532,8 +3574,7 @@ static void rr_dkc_step(void) {
       fprintf(stderr,
               "[rr_dkc] %s: the game is running entrance $%02X on its own "
               "(handler=$%04X, after %u fields) -- starting $%02X\n",
-              s_rr_dkc.advance_pending ? "advance"
-                                       : (s_rr_dkc.map_seen ? "map" : "first"),
+              s_rr_dkc.why == 1 ? "advance" : s_rr_dkc.why == 2 ? "map" : "first",
               entrance, handler, foreign, (unsigned)s_rr_dkc.target);
       fflush(stderr);
       rr_dkc_take(handler);
@@ -3542,7 +3583,10 @@ static void rr_dkc_step(void) {
   }
 
   /* Outside a level: the boot, the intro, the title screen, a game over screen,
-   * or a level that ended. */
+   * or a level that ended. Whatever the running-level branch was counting is
+   * over -- the settle that starts a stage from the map counts its frames, not
+   * the exit sequence's. */
+  s_rr_dkc.foreign_fields = 0;
   ++s_rr_dkc.out_fields;
   if (s_rr_dkc.in_game && !s_rr_dkc.ended_logged) {
     s_rr_dkc.ended_logged = true;
