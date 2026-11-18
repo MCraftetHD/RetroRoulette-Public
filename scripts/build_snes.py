@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-79"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-80"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3021,6 +3021,17 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * them and keeps its own stage bookkeeping -- and the next entrance is started
  * from the map as soon as the level ends.
  *
+ * **A clear owes the next stage.** DKC's world map runs the second entry of its
+ * own table -- `$81F0` is `{$82D2, $9723}` -- so the map's frame routine is the
+ * same `$9723` a level runs. The outside-a-level branch therefore cannot see the
+ * map arrive: `$82D2` is up for about a field and `$9723` follows. A clear arms
+ * the next entrance and, from then on, the module takes the first opportunity
+ * it gets -- any field outside the level set at all, not after the boot grace --
+ * and, if the level set never lets go (`$9723` still running because it is the
+ * map), starts the next stage itself once the exit sequence has had its time
+ * (`RR_DKC_ADVANCE_TIMEOUT`). Without that, a cleared stage put the Kong on the
+ * map and left him there: "completing the stage did not auto advance".
+ *
  * **The aim belongs to the stage start, not to the level.** A bonus area is a
  * level like any other in this game: the barrel runs the same loader (`$8279`)
  * with the subarea's own entrance, and the way out of it runs the loader again
@@ -3068,6 +3079,8 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
 #define RR_DKC_RESTART_GRACE 1800u    /* fields outside a level before a start
                                        * that nothing asked for is taken      */
+#define RR_DKC_ADVANCE_TIMEOUT 480u   /* fields after a clear before the next
+                                       * stage is started over the map        */
 #define RR_DKC_LIVES_DEFAULT 5
 
 typedef struct RrDkc {
@@ -3091,6 +3104,9 @@ typedef struct RrDkc {
   bool ended_logged;      /* ...and the frame it stopped has been          */
   bool beat_armed;        /* $057D bit 4 was clear while the level ran     */
   bool completed;         /* a clear has been reported                     */
+  bool advance_pending;   /* a clear owes the next stage                   */
+  unsigned advance_fields;/* fields since that clear                       */
+  bool hold_logged;       /* a start was declined and why, once            */
   bool aiming;            /* the aim is ours until the level takes it      */
   bool started;           /* a level has run in this process               */
   bool own_load_logged;   /* the game's own load has been described        */
@@ -3186,6 +3202,33 @@ static void rr_dkc_aim(void) {
   }
 }
 
+/* Hand the frame routine the level start for the stage this module is on. The
+ * aim is armed here and stays armed until the level's own frame routine takes
+ * over; everything the stage counts is reset, so a clear spends exactly one. */
+static void rr_dkc_start(unsigned handler, const char *why) {
+  rr_dkc_aim();
+  s_rr_dkc.out_fields = 0;
+  s_rr_dkc.ended_logged = false;
+  s_rr_dkc.level_logged = false;
+  s_rr_dkc.beat_armed = false;
+  s_rr_dkc.aiming = true;
+  s_rr_dkc.own_load_logged = false;
+  s_rr_dkc.hold_logged = false;
+  s_rr_dkc.advance_pending = false;
+  s_rr_dkc.advance_fields = 0;
+  s_rr_dkc.level_fields = 0;
+  s_rr_dkc.state_fields = 0;
+  s_rr_dkc.pending = 0;
+  g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
+  g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
+  fprintf(stderr,
+          "[rr_dkc] start: handler $%04X -> $%04X (the frame routine calls it), "
+          "entrance $%02X, lives $%02X (%s, jump %u)\n",
+          handler, (unsigned)RR_DKC_LEVEL_START, (unsigned)s_rr_dkc.target,
+          (unsigned)g_snes->ram[RR_DKC_LIVES], why, s_rr_dkc.jumps);
+  fflush(stderr);
+}
+
 static void rr_dkc_step(void) {
   unsigned handler;
   unsigned flags;
@@ -3277,6 +3320,8 @@ static void rr_dkc_step(void) {
         ++s_rr_dkc.seq_index;
         s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
         s_rr_dkc.beat_armed = false;
+        s_rr_dkc.advance_pending = true;
+        s_rr_dkc.advance_fields = 0;
         fprintf(stderr,
                 "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
                 (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
@@ -3284,6 +3329,28 @@ static void rr_dkc_step(void) {
       } else {
         s_rr_dkc.completed = true;
       }
+    }
+    /* The clear owes the next stage and the level set never let go of the
+     * frame routine -- which is what the world map looks like, because it runs
+     * this same `$9723`. The exit sequence has had its time by now, so the next
+     * stage is started from here. */
+    if (s_rr_dkc.advance_pending &&
+        ++s_rr_dkc.advance_fields >= RR_DKC_ADVANCE_TIMEOUT) {
+      fprintf(stderr,
+              "[rr_dkc] advance: nothing took the next stage after %u fields "
+              "(handler=$%04X $057D=$%04X $3E=$%02X) -- starting entrance $%02X\n",
+              s_rr_dkc.advance_fields, handler, flags,
+              (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target);
+      fflush(stderr);
+      if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
+        s_rr_dkc.gave_up = true;
+        fprintf(stderr, "[rr_dkc] advance: giving up after %u level starts\n",
+                RR_DKC_JUMPS_MAX);
+        fflush(stderr);
+        return;
+      }
+      rr_dkc_start(handler, "the clear never came back");
+      return;
     }
     if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
       s_rr_dkc.state_fields = 0;
@@ -3317,7 +3384,9 @@ static void rr_dkc_step(void) {
    * level here would fight it. Anything else is a reason to start again once a
    * start is owed -- see the gate below. */
   if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
-  if (s_rr_dkc.out_fields < RR_DKC_BOOT_GRACE) return;
+  /* A clear owes the next stage, and the first field outside the level set is
+   * the map's own load: take it before the map's `$9723` replaces it. */
+  if (s_rr_dkc.out_fields < (s_rr_dkc.advance_pending ? 1u : RR_DKC_BOOT_GRACE)) return;
   /* Not until the game is running its own frames: the level start driven from
    * the boot sequence leaves the display blank and the CPU parked. */
   if (!rr_dkc_ready(handler)) {
@@ -3345,8 +3414,19 @@ static void rr_dkc_step(void) {
    * level has vanished without either -- a game over. A level that steps out of
    * the level tables for a moment on its own, which is what the way out of a
    * bonus subarea does, is not a reason to put the Kong back at the start. */
-  if (s_rr_dkc.started && handler != RR_DKC_MAP &&
-      s_rr_dkc.out_fields < RR_DKC_RESTART_GRACE) return;
+  if (s_rr_dkc.started && handler != RR_DKC_MAP && !s_rr_dkc.advance_pending &&
+      s_rr_dkc.out_fields < RR_DKC_RESTART_GRACE) {
+    if (!s_rr_dkc.hold_logged) {
+      s_rr_dkc.hold_logged = true;
+      fprintf(stderr,
+              "[rr_dkc] hold: handler=$%04X after %u fields -- no start is owed "
+              "(completed=%u advance=%u)\n",
+              handler, s_rr_dkc.out_fields, s_rr_dkc.completed ? 1u : 0u,
+              s_rr_dkc.advance_pending ? 1u : 0u);
+      fflush(stderr);
+    }
+    return;
+  }
   rr_dkc_aim();
   if (!s_rr_dkc.aim_logged) {
     s_rr_dkc.aim_logged = true;
@@ -3368,22 +3448,7 @@ static void rr_dkc_step(void) {
     fflush(stderr);
     return;
   }
-  s_rr_dkc.out_fields = 0;
-  s_rr_dkc.ended_logged = false;
-  s_rr_dkc.level_logged = false;
-  s_rr_dkc.beat_armed = false;
-  s_rr_dkc.aiming = true;
-  s_rr_dkc.own_load_logged = false;
-  s_rr_dkc.level_fields = 0;
-  s_rr_dkc.state_fields = 0;
-  g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
-  g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
-  fprintf(stderr,
-          "[rr_dkc] start: handler $%04X -> $%04X (the frame routine calls it), "
-          "entrance $%02X, lives $%02X (jump %u)\n",
-          handler, (unsigned)RR_DKC_LEVEL_START, (unsigned)s_rr_dkc.target,
-          (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.jumps);
-  fflush(stderr);
+  rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear" : "the stage start");
 }
 '''
     replace_once(

@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-79` (launcher 0.14.74) hosts Donkey Kong Country the way
+`rr-interrupt-slice-80` (launcher 0.14.75) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Six runs, each one a step
+entrance, and each clear comes back as one line. Seven runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -766,6 +766,37 @@ moment. The two lines, as `tests/dkc_host_state_test.py` produces them:
 came back with -- the from-bonus entrance -- where 0.14.72 would have printed
 `asked $27`.
 
+**0.14.75: a clear owes the next stage.** With the subareas working, a completed
+stage stopped instead of advancing: the Kong stood on the world map until the run
+was abandoned. The cause is in the map's own handler table, `$81F0`:
+
+```
+$81F0  {$82D2, $9723}      the map: its loader, then its frame routine
+$81E4  {$8279, $9723}      a level: its loader, then its frame routine
+```
+
+The map **runs the same `$9723` a level runs**. After a clear the level hands over
+to `$82D2` for about a field and `$9723` follows, so the module -- which only
+looked outside the level set, and only after a 45-field grace that is longer than
+that window -- never saw a moment it was allowed to take. It sat in its "the level
+is running" branch, counting fields on the map.
+
+A clear now owes the next stage, and the debt is paid at the first opportunity:
+the first field outside the level set (no grace at all -- a stage that has been
+cleared does not need to wait), and if the set never lets go, from inside it once
+the exit sequence has had its time. Both paths go through the same `$8070` write
+the map's A press uses:
+
+```
+[rr_dkc] advance: nothing took the next stage after 480 fields (handler=$9723 $057D=$0000 $3E=$27) -- starting entrance $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear never came back, jump 2)
+```
+
+The 480 fields are eight seconds, which is the level-end tally plus the map's
+walk; a stage that ends where the outside branch *can* see it (`$82D2`, the map's
+load, or any other handler between the two) is taken immediately instead, and says
+so with `(the clear)` as the reason on the `start:` line.
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -840,7 +871,9 @@ whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
 pending start the game has not called yet, the init, the loader copying `$40`
 into `$3E`, the running level, a bonus barrel loading a subarea of its own and
 coming back into the level with the game's entrance intact, a moment outside the
-level tables that must not restart the stage, the clear, a run of stages
+level tables that must not restart the stage, the clear, a clear whose next stage
+the map never hands over (started anyway after the timeout) and one taken on the
+first field outside the set, a run of stages
 advancing in place, the
 last stage of the run handing back, the map after a clear, a game over, an
 uncalled start and a boot that never finishes -- so a change to the module has to
