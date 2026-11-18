@@ -508,6 +508,18 @@ int main() {
         lateLevelTotal += drMarioProgression[static_cast<std::size_t>(80 + i)].gameLevel;
     }
     check(lateLevelTotal > earlyLevelTotal + 20 * 5);
+    // Dr. Mario's ramp opens at level 4 (20 viruses) rather than level 0 (4
+    // viruses), so the easy end of the ROM's range stops turning up: the old
+    // weights put about twelve of a hundred stages at level 2 or below.
+    int drMarioEasyStages = 0;
+    int drMarioHardStages = 0;
+    for (const auto& stage : drMarioProgression) {
+        check(stage.gameLevel >= 2 && stage.gameLevel <= 20); // 4 and 8 viruses stay out.
+        if (stage.gameLevel <= 3) ++drMarioEasyStages;
+        if (stage.gameLevel >= 11) ++drMarioHardStages;
+    }
+    check(drMarioEasyStages <= 20);
+    check(drMarioHardStages >= 45);
     const std::vector<rr::Game> smbGame{{"smb", "Super Mario Bros.", "NES", 3, "", "", ""}};
     const auto smbLevels = rr::makeRun(smbGame, {0}, 100, "smb-world-progression");
     const auto smbLevelsAgain = rr::makeRun(smbGame, {0}, 100, "smb-world-progression");
