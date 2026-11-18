@@ -48,6 +48,7 @@
 #include <QMutexLocker>
 #include <QMediaPlayer>
 #include <QPlainTextEdit>
+#include <QSet>
 #include <QSizePolicy>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -480,6 +481,142 @@ bool nativeBuildIsCurrent(const rr::Game& game) {
     return game.buildFlavor == ss(buildFlavorFor(game)) &&
         game.buildStamp == ss(nativeBuildStampFor(game));
 }
+
+/* ── Retro Roulette: what a native run actually did ────────────────────────
+ * A support log for a native game is thousands of register lines, and the
+ * question that decides the next move -- did the guest run its own code, stop
+ * in place, or end up executing where no program lives -- is answerable from a
+ * handful of them. The framework prints all of it already: a [heartbeat] window
+ * every 60 fields (resume pc, NMI count, whether a handler never returned),
+ * [apu_spin] when the guest polls the sound CPU without an answer, and
+ * [frame-pixels] whenever a field is presented.
+ *
+ * This reads those lines as they arrive and writes one verdict when the run
+ * ends, so neither the user nor the next person reading the log has to know how
+ * to find any of it:
+ *
+ *   OFF THE RAILS   the guest executed from WRAM ($7E/$7F) -- recompiled code
+ *                   left its own text and ran data
+ *   STUCK           a handler that never returned, or no NMI delivered at all
+ *   FROZEN PICTURE  the guest runs but presents the same field hash
+ *   AUDIO SPINS     the picture may be fine; the sound handshake is not
+ *   HEALTHY         its own code, interrupts delivered, new fields presented
+ */
+struct NativeRunTriage {
+    int heartbeats = 0;
+    int withoutNmi = 0;
+    int suspended = 0;
+    int apuSpins = 0;
+    int framesSeen = 0;
+    QSet<QString> frameHashes;
+    QString lastPc;
+    QString lastHandlerPc;
+    QString lastMarker;
+    QString lastApuPc;
+    QString lastApuExpected;
+    QString lastApuLast;
+    QString lastApuSeenByte;
+    QString lastSpcPc;
+    QString offRailsPc;
+    bool sawHeartbeat = false;
+    bool offRails = false;
+
+    static QString field(const QString& line, const char* name) {
+        const int at = line.indexOf(QLatin1String(name));
+        if (at < 0) return QString();
+        const int start = at + static_cast<int>(qstrlen(name));
+        int end = start;
+        while (end < line.size() && line.at(end) != QLatin1Char(' ')) ++end;
+        return line.mid(start, end - start);
+    }
+    static bool isWram(const QString& text) {
+        bool ok = false;
+        const uint value = text.toUInt(&ok, 16);
+        return ok && value >= 0x7E0000u && value <= 0x7FFFFFu;
+    }
+    void noteOffRails(const QString& pc) {
+        if (!offRails) offRailsPc = pc;
+        offRails = true;
+    }
+    void feed(const QString& line) {
+        if (line.contains(QStringLiteral("[heartbeat]"))) {
+            sawHeartbeat = true;
+            ++heartbeats;
+            lastPc = field(line, " pc=$");
+            lastHandlerPc = field(line, "hpc=$");
+            if (field(line, "nmi=").toInt() == 0 && field(line, "nmi_en=").toInt() == 1)
+                ++withoutNmi;
+            if (field(line, "handler=").toInt() == 1) {
+                ++suspended;
+                if (isWram(lastHandlerPc)) noteOffRails(lastHandlerPc);
+            }
+            if (isWram(lastPc)) noteOffRails(lastPc);
+        } else if (line.contains(QStringLiteral("[apu_spin]")) &&
+                   line.contains(QStringLiteral("expected=$"))) {
+            // Only the full report carries the register set; the runner follows
+            // it with "reads saw ..." lines that must not overwrite these.
+            ++apuSpins;
+            lastApuPc = field(line, "pc=$");
+            lastApuExpected = field(line, "expected=$");
+            lastApuLast = field(line, "last=$");
+            lastSpcPc = field(line, "spc_pc=$");
+        } else if (line.contains(QStringLiteral("[apu_spin] reads saw $"))) {
+            // "reads saw $AA x29": what the guest actually got back.
+            lastApuSeenByte = field(line, "reads saw $");
+        } else if (line.contains(QStringLiteral("[frame-pixels]"))) {
+            ++framesSeen;
+            frameHashes.insert(field(line, " hash="));
+        } else if (line.contains(QStringLiteral("frame service:"))) {
+            lastMarker = line;
+        }
+    }
+    /* The IPL ROM occupies $FFC0-$FFFF. An SPC parked there has not taken the
+     * kick byte the guest sent, so no sound driver of the guest's is running. */
+    bool spcInIplRom() const {
+        bool ok = false;
+        const uint value = lastSpcPc.toUInt(&ok, 16);
+        return ok && value >= 0xFFC0u;
+    }
+    QString verdict() const {
+        if (!sawHeartbeat)
+            return QStringLiteral("NO HEARTBEAT - the runner produced no field window (too short a run, or it never booted)");
+        if (offRails)
+            return QStringLiteral("OFF THE RAILS - the guest executed from $%1, which is WRAM, not program text")
+                .arg(offRailsPc);
+        if (suspended > 0 && suspended == heartbeats)
+            return QStringLiteral("STUCK - an interrupt handler has not returned in any of %1 windows").arg(heartbeats);
+        if (withoutNmi == heartbeats)
+            return QStringLiteral("STUCK - no NMI was delivered in any of %1 windows").arg(heartbeats);
+        if (framesSeen > 20 && frameHashes.size() <= 1)
+            return QStringLiteral("FROZEN PICTURE - %1 fields presented, all with the same hash").arg(framesSeen);
+        if (apuSpins > 0)
+            return QStringLiteral("SOUND HANDSHAKE STALLED - the guest waits for $%1 at $%2 and reads $%3; the SPC was last at $%4%5")
+                .arg(lastApuExpected, lastApuPc,
+                     lastApuSeenByte.isEmpty() ? QStringLiteral("?") : lastApuSeenByte, lastSpcPc,
+                     spcInIplRom() ? QStringLiteral(", still in its IPL ROM, so no driver of the guest's is running")
+                                   : QString());
+        return QStringLiteral("HEALTHY - the guest ran its own code, took its interrupts and presented new fields");
+    }
+    QString summary() const {
+        QStringList out;
+        out << QStringLiteral("[triage] verdict: %1").arg(verdict());
+        if (!sawHeartbeat) return out.join(QLatin1Char('\n'));
+        out << QStringLiteral("[triage] guest: %1 windows, NMI delivered in %2, suspended handler in %3, last pc=$%4")
+                   .arg(heartbeats).arg(heartbeats - withoutNmi).arg(suspended).arg(lastPc);
+        if (!lastHandlerPc.isEmpty() && suspended > 0)
+            out << QStringLiteral("[triage] handler: still at pc=$%1 after %2 windows").arg(lastHandlerPc).arg(suspended);
+        out << QStringLiteral("[triage] audio: %1 spin report(s)").arg(apuSpins);
+        if (apuSpins > 0)
+            out << QStringLiteral("[triage] audio: guest waits for $%1 at pc=$%2, reads $%3 (port last held $%4), SPC at $%5")
+                       .arg(lastApuExpected, lastApuPc,
+                            lastApuSeenByte.isEmpty() ? QStringLiteral("?") : lastApuSeenByte,
+                            lastApuLast, lastSpcPc);
+        out << QStringLiteral("[triage] picture: %1 fields, %2 distinct frame hash(es)").arg(framesSeen).arg(frameHashes.size());
+        if (!lastMarker.isEmpty())
+            out << QStringLiteral("[triage] runner: %1").arg(lastMarker.trimmed());
+        return out.join(QLatin1Char('\n'));
+    }
+};
 
 QString buildFlavorDirectoryKey(const QString& buildFlavor) {
     // Keep deeply nested MSBuild intermediates below Windows' legacy MAX_PATH limit.
@@ -1809,6 +1946,14 @@ public:
         connect(&process_, &QProcess::readyReadStandardError, this, [this] {
             const QByteArray output = process_.readAllStandardError();
             writeDiagnosticOutput(output, "native game stderr", true);
+            // One chunk can end in the middle of a line, so whole lines only.
+            triageCarry_ += output;
+            int newline = triageCarry_.indexOf('\n');
+            while (newline >= 0) {
+                triage_.feed(QString::fromUtf8(triageCarry_.left(newline)));
+                triageCarry_.remove(0, newline + 1);
+                newline = triageCarry_.indexOf('\n');
+            }
         });
         connect(&process_, &QProcess::started, this, [this] {
             const QString command = process_.program() + QLatin1Char(' ') + process_.arguments().join(QLatin1Char(' '));
@@ -1861,6 +2006,12 @@ public:
                         ? QStringLiteral("normal exit, code %1").arg(exitCode)
                         : QStringLiteral("crashed, exit code %1").arg(exitCode);
                     writeDiagnosticMessage(QStringLiteral("Native game finished: %1").arg(result));
+                    if (!triageCarry_.isEmpty()) {
+                        triage_.feed(QString::fromUtf8(triageCarry_));
+                        triageCarry_.clear();
+                    }
+                    for (const QString& line : triage_.summary().split(QLatin1Char('\n')))
+                        writeDiagnosticMessage(line, "triage");
                     startupConnectTimer_.stop();
                     runnerConnected_ = false;
                     tetrisCountdownTimer_.stop();
@@ -3329,6 +3480,8 @@ private:
         writeDiagnosticMessage(QString("launching %1 (level %2): %3 %4")
             .arg(qs(game.title)).arg(stage.gameLevel)
             .arg(binary.absoluteFilePath(), process_.arguments().join(QLatin1Char(' '))));
+        triage_ = NativeRunTriage();
+        triageCarry_.clear();
         process_.start();
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
@@ -3611,6 +3764,8 @@ private:
     QTimer runDisplayTimer_;
     QTimer twitchAlertTimer_;
     QProcess process_;
+    NativeRunTriage triage_;
+    QByteArray triageCarry_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;
@@ -4946,6 +5101,9 @@ private:
             auto* reportIssue = buildMenu->addAction("REPORT GAME ISSUE…");
             reportIssue->setToolTip("Manually check problem areas, describe what you observed, and generate a shareable text report. Does not run or test the game.");
             connect(reportIssue, &QAction::triggered, this, [this, id = game.id] { reportGameIssue(id); });
+            auto* selfTest = buildMenu->addAction("SELF-TEST 30 S…");
+            selfTest->setToolTip("Run the compiled game for thirty seconds with the runner's diagnostics on, show what it did, and write the same verdict to the support log. Needs a current build.");
+            connect(selfTest, &QAction::triggered, this, [this, id = game.id] { selfTestGame(id); });
             buildMenu->addSeparator();
             auto* decompile = buildMenu->addAction("DECOMPILE ONLY");
             decompile->setToolTip(game.console == "SNES"
@@ -5729,6 +5887,87 @@ private:
         process->start(python, arguments);
         if (closeWhenDone) dialog->show();
         else dialog->exec();
+    }
+
+    /* Run a built game for thirty seconds with the runner's diagnostics on and
+     * report what it did, without asking the player to play it. Everything this
+     * prints comes from the framework's own traces, and the verdict is the same
+     * NativeRunTriage the roulette writes at the end of a stage, so a self-test
+     * and a real run answer the same question the same way.
+     *
+     * A game that needs input to get anywhere will sit on its title screen for
+     * those thirty seconds; that still separates "boots and runs" from "stuck",
+     * "off the rails" and "sound handshake dead", which is what it is for. */
+    void selfTestGame(const std::string& id) {
+        auto* game = findGame(id);
+        if (!game) {
+            QMessageBox::information(this, "Self-test", "This game is no longer in the library.");
+            return;
+        }
+        const QString executable = qs(game->executablePath);
+        if (executable.isEmpty() || !QFileInfo::exists(executable) || !nativeBuildIsCurrent(*game)) {
+            QMessageBox::warning(this, "Self-test",
+                "Build this game first: SELF-TEST runs the compiled runner, so it needs a current build.");
+            return;
+        }
+        auto* dialog = new QDialog(this);
+        dialog->setWindowTitle("Retro Roulette · Self-test");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(18, 16, 18, 16);
+        auto* caption = new QLabel(QString("Running %1 for thirty seconds. Leave it alone; the game window may appear.")
+                                       .arg(qs(game->title)), dialog);
+        caption->setWordWrap(true);
+        auto* view = new QPlainTextEdit(dialog);
+        view->setReadOnly(true);
+        view->setMinimumSize(660, 300);
+        auto* close = new QPushButton("CLOSE", dialog);
+        layout->addWidget(caption);
+        layout->addWidget(view);
+        layout->addWidget(close, 0, Qt::AlignRight);
+        connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
+        dialog->show();
+
+        auto triage = std::make_shared<NativeRunTriage>();
+        auto* process = new QProcess(dialog);
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
+        process->setProcessEnvironment(environment);
+        process->setWorkingDirectory(QFileInfo(executable).absolutePath());
+        auto collect = [triage, view](const QByteArray& chunk) {
+            for (const QByteArray& raw : chunk.split('\n')) {
+                const QString line = QString::fromUtf8(raw).trimmed();
+                if (line.isEmpty()) continue;
+                triage->feed(line);
+                if (line.contains(QStringLiteral("[heartbeat]")) ||
+                    line.contains(QStringLiteral("[apu_spin]")) ||
+                    line.contains(QStringLiteral("frame service:")))
+                    view->appendPlainText(line.left(220));
+            }
+        };
+        connect(process, &QProcess::readyReadStandardError, dialog,
+                [process, collect] { collect(process->readAllStandardError()); });
+        connect(process, &QProcess::readyReadStandardOutput, dialog,
+                [process, collect] { collect(process->readAllStandardOutput()); });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
+                [this, process, triage, view, caption](int exitCode, QProcess::ExitStatus status) {
+                    const QString summary = triage->summary();
+                    view->appendPlainText(QStringLiteral("\n%1").arg(summary));
+                    for (const QString& line : summary.split(QLatin1Char('\n')))
+                        writeDiagnosticMessage(line, "selftest");
+                    writeDiagnosticMessage(QStringLiteral("Self-test finished: %1")
+                                               .arg(status == QProcess::NormalExit
+                                                        ? QStringLiteral("normal exit, code %1").arg(exitCode)
+                                                        : QStringLiteral("crashed, exit code %1").arg(exitCode)),
+                                           "selftest");
+                    caption->setText("Finished. The verdict is above and in the support log.");
+                });
+        QTimer::singleShot(30000, process, [process] {
+            if (process->state() != QProcess::NotRunning) process->kill();
+        });
+        writeDiagnosticMessage(QStringLiteral("Self-test started for %1 (%2)").arg(qs(game->title), executable),
+                               "selftest");
+        process->start(executable, {qs(game->romPath)});
     }
 
     void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {

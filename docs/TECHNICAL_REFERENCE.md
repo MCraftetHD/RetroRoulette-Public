@@ -67,6 +67,34 @@ The inventory below covers every supported ROM entry in the current catalog. RAM
 
 ## Manual game issue reports
 
+### Self-test and run verdicts
+
+The **⋯** menu beside BUILD NATIVE carries **SELF-TEST 30 S…**. It runs the
+game's own compiled runner for thirty seconds with the runner's diagnostics on,
+shows what the guest did while it ran, and writes the same verdict to that
+session's support log. It needs a current build, because it runs the binary
+rather than generating one, and it is hands-off: a game that waits for input
+sits on its title screen for those thirty seconds, which still separates "boots
+and runs" from the failure modes below.
+
+The verdict is computed from the framework's own traces — the
+`[heartbeat]` window the runner prints every 60 fields, `[apu_spin]` when the
+guest polls the sound CPU without an answer, and `[frame-pixels]` whenever a
+field is presented:
+
+| Verdict | Meaning |
+|---|---|
+| `OFF THE RAILS` | The guest executed from `$7E`/`$7F` — recompiled code left its own text and ran data. |
+| `STUCK` | An interrupt handler never returned, or no NMI was delivered in any window. |
+| `FROZEN PICTURE` | The guest runs but presents the same field hash every time. |
+| `SOUND HANDSHAKE STALLED` | The guest is polling `$2140` for a byte the sound CPU never wrote; the line names the byte it expects, the byte it reads and where the SPC is, so `$FFC0`–`$FFFF` (IPL ROM) means no driver of the guest's ever started. |
+| `NO HEARTBEAT` | The runner produced no field window at all: it did not boot, or the run was too short. |
+| `HEALTHY` | Own code, interrupts delivered, new fields presented. |
+
+Every native stage writes the same `[triage]` block to the log when the game
+exits, so a support log answers the question without anyone reading 7,000
+register lines.
+
 To prepare a report after manually trying a game, open that game's **⋯** menu beside BUILD NATIVE and choose **REPORT GAME ISSUE…**. The separate window has checklists for 18 manual test areas and 25 possible symptoms (boot/menu, graphics, audio, controls, gameplay, level selection, saves/pause, performance, crashes, build/launcher integration, and more), plus mode/level, reproducibility, and free-text reproduction details. Retro Roulette does not launch or automatically test the game from this form.
 
 **GENERATE + COPY REPORT** saves a plain-text report under the per-user `diagnostic-reports` folder and copies it to the clipboard so you can paste it into a message. **SAVE AS…** writes a copy wherever you choose. The report includes your selected checklist, notes, app and operating-system versions, the supported ROM fingerprint, and native-build availability/fingerprint. It never includes the ROM image, executable, save data, or screenshots. Review your notes before sharing; they may contain information you entered yourself.
