@@ -101,36 +101,33 @@ int main() {
 
     rr::DrMarioClearDetector drMarioClear;
     drMarioClear.reset();
-    drMarioClear.observe(3, 0); // An empty bottle while the stage loads.
+    drMarioClear.observe(0, 0x08); // A level being built reads zero while it places them.
+    drMarioClear.observe(1, 0x08);
     check(!drMarioClear.bottleEmpty() && !drMarioClear.cleared());
-    drMarioClear.observe(3, 0);
+    drMarioClear.observe(0, 0x08);
     check(!drMarioClear.bottleEmpty());
-    drMarioClear.observe(3, 8); // Arm on the real virus count.
-    check(!drMarioClear.bottleEmpty());
-    drMarioClear.observe(3, 5);
+    drMarioClear.observe(4, 0x04); // Play begins with 4 viruses on level 0.
     check(!drMarioClear.bottleEmpty() && !drMarioClear.cleared());
-    drMarioClear.observe(3, 0); // 0 viruses on the staged level: the countdown.
+    drMarioClear.observe(3, 0x04); // A virus kill, not a clear.
+    check(!drMarioClear.bottleEmpty());
+    drMarioClear.observe(0, 0x04); // $0324 reaches zero in play mode.
     check(drMarioClear.bottleEmpty() && !drMarioClear.cleared());
-    drMarioClear.observe(4, 6); // The next level's refill plus $0316 moving on.
+    drMarioClear.observe(0, 0x04); // The second read confirms it.
     check(drMarioClear.bottleEmpty() && drMarioClear.cleared());
     drMarioClear.reset();
-    drMarioClear.observe(3, 12);
-    drMarioClear.observe(3, -1); // A failed read is ignored, not a zero.
+    drMarioClear.observe(4, 0x04);
+    drMarioClear.observe(-1, 0x04); // A failed read is ignored, not a zero.
     check(!drMarioClear.bottleEmpty());
-    drMarioClear.observe(3, 0);
+    drMarioClear.observe(0, 0x04); // One zero is not enough on its own.
+    drMarioClear.observe(1, 0x04); // The bottle refilling cancels it.
+    drMarioClear.observe(0, 0x04);
     check(drMarioClear.bottleEmpty() && !drMarioClear.cleared());
-    drMarioClear.reset();
-    drMarioClear.observe(3, 2);
-    drMarioClear.observe(3, 0); // A game over empties the bottle at the same level.
-    check(drMarioClear.bottleEmpty() && !drMarioClear.cleared());
-    drMarioClear.observe(3, 0);
-    check(!drMarioClear.cleared());
-    drMarioClear.observe(2, 0); // A level going backwards is not a clear either.
+    drMarioClear.observe(0, 0x08); // A restart's setup zero is not a clear either.
     check(!drMarioClear.cleared());
     drMarioClear.reset();
-    drMarioClear.observe(20, 84); // Level 20's 84 viruses, then level 21 ($0316 caps at $18).
-    drMarioClear.observe(21, 0);
-    check(drMarioClear.cleared());
+    drMarioClear.observe(84, 0x04); // Level 20's 84 viruses never read zero on a game over.
+    for (int read = 0; read < 20; ++read) drMarioClear.observe(84, 0x04);
+    check(!drMarioClear.bottleEmpty() && !drMarioClear.cleared());
 
     std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
     patchFixture[0x501] = 0x4C;
