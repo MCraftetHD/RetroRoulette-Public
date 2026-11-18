@@ -285,6 +285,59 @@ int main(void) {
   field();
   expect("the last stage hands the run back to the launcher", s_rr_dkc.completed);
 
+  /* 13. A clear whose next stage the game never hands over. DKC's world map runs
+   *     the second entry of its own table ($81F0 = {$82D2, $9723}), so the map's
+   *     frame routine is this same $9723 and the level set never lets go: the
+   *     outside branch cannot see the map arrive. The next stage still has to
+   *     start, which is what "completing the stage did not auto advance" was. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16", 1);
+  set_handler(0);
+  set_nmi(0x80A9);
+  for (int i = 0; i < 60; ++i) field();
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+  g_snes->ram[0x057D] = 0x0010;
+  field();
+  expect("a clear owes the next stage", s_rr_dkc.advance_pending);
+  g_snes->ram[0x057D] = 0x0000;
+  for (int i = 0; i < 60; ++i) field();
+  expect("the map is not taken for the next stage", s_rr_dkc.jumps == 1);
+  for (int i = 0; i < 600; ++i) field();
+  expect("the next stage is started anyway", s_rr_dkc.jumps == 2);
+  expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
+  expect("...through the level start", word(0x0508) == 0x8070);
+  expect("...and the debt is paid", !s_rr_dkc.advance_pending);
+
+  /* 14. When the level set does let go first, the map's own load is taken on the
+   *     first field outside -- not after the boot grace, which is longer than
+   *     that load lasts. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16", 1);
+  set_handler(0);
+  set_nmi(0x80A9);
+  for (int i = 0; i < 60; ++i) field();
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+  g_snes->ram[0x057D] = 0x0010;
+  field();
+  g_snes->ram[0x057D] = 0x0000;
+  set_handler(TITLE_ISH);                    /* anything outside the set */
+  field();
+  expect("a clear takes the first field outside", s_rr_dkc.jumps == 2);
+  expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
+  expect("...and no hold is logged", !s_rr_dkc.hold_logged);
+
   /* 12. A game that never arms its frame routine: no level start at all. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
