@@ -1810,6 +1810,36 @@ that can move it to `L2`, another button, or `None`. Only the hosted SNES
 titles need this — NES titles expose a `--input` channel and their own host, so
 the launcher does not write a turbo binding for them.
 
+## Super Mario World 2: Yoshi's Island (requested)
+
+The title has been asked for with the same treatment as the two hosted games:
+level randomization plus automatic advance on a clear. Nothing is built yet and
+the image is not in the repository, so the following is the state of the work
+rather than a result.
+
+* The cartridge is Super FX (the GSU runs the level logic, not the 65816 alone).
+  The pinned framework emulates the GSU and its wizard recognises the Super FX
+  cartridge types, but its README qualifies only Star Fox on that coprocessor
+  and lists this title only as a separate project, so a boot of this image has
+  to be tried and watched before a host module is written on top of it.
+* The catalog admits an image by exact file size and SHA-1 and nothing else, so
+  the first step is one line from `scripts/snes_rom_report.py` run against the
+  file the user actually has (it prints the size, the hash, the mapping, the
+  coprocessor and a `SupportedRom` row, and reproduces the three catalogued SNES
+  entries correctly).
+* Level randomization cannot be guessed at. The other hosted titles were
+  brought up by reading the game's own variables at run time (the framework
+  runner's `read_ram` path), and the same has to happen here: which value names
+  the level being entered from the world map, and which value records a clear.
+  Neither is documented anywhere this project has validated.
+* Auto advance stays off until such a signal is confirmed across starts, deaths
+  and transitions; the stage then falls back to manual clear as every SNES title
+  does today.
+
+Order of work: catalog row and a stock build that reaches the title screen;
+then the level variable, with the roulette choosing the level; then the clear
+signal and the delayed advance.
+
 ## Qualification still required
 
 For each exact ROM revision, verify a clean generation and build, cold boot,
