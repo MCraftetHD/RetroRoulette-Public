@@ -232,47 +232,47 @@ private:
     bool completed_ = false;
 };
 
-// Dr. Mario keeps player 1's bottle in 128 bytes at $0400-$047F, one byte per
-// cell, and a cell is a virus when it reads $D0, $D1 or $D2 -- yellow, red,
-// blue. An empty cell is $FF and a capsule half is neither, so "how many
-// viruses are left" is the count of $D0-$D2 bytes in that block. The ROM agrees
-// on both halves: its own bottle template at $CF00 holds nothing but those four
-// values, and its level generation puts 4 viruses on level 0, four more on each
-// level after it and 84 on level 20.
+// Dr. Mario keeps the number of viruses left in $0324, in BCD, and the game
+// itself decrements it every time a virus is destroyed ($943A-$944D; $A4 is the
+// copy the routine works on and $0324 is the one the bottle reads back). The
+// level is over the moment it reaches zero: the game erases the bottle and
+// moves $0316 on. That was checked against this image in an emulator, not
+// assumed -- level 0 starts at $04, level 5 at $24, level 12 at $52, level 20
+// at $84, and a real virus kill takes $04 down to $03.
 //
-// Two different moments are tracked here. `bottleEmpty()` is the count reaching
-// zero on a stage that was armed by a real virus count -- the launcher holds its
-// three seconds from there, which is the rule it was asked for. `cleared()` is
-// that plus the game's own confirmation: $0316, the level byte, only moves on
-// ($B2CF, `INC $0316`, one-player games, capped at $18) once the last virus is
-// gone. A bottle emptied by a game over never levels up, so it cannot advance
-// the run, and a virus dying mid-stage cannot either, because the level byte has
-// not changed. The refill that follows a clear is expected and is not a reason
-// to take either answer back.
+// The count alone is not enough, because a level being built also shows zero:
+// in setup mode ($46 = $08) the viruses are placed one at a time and $0324
+// counts 0, 1, 2, 3, 4 across consecutive frames. So the detector only counts
+// zeros that are not in setup mode, needs two of them in a row (a setup zero
+// lasts a single frame, a real clear leaves the bottle with no viruses for
+// about a second), and only arms after it has seen the stage actually being
+// played -- viruses on the board in play mode ($46 = $04). A game over cannot
+// fire it either: the viruses are still on the board when the bottle fills.
 class DrMarioClearDetector {
 public:
     void reset() noexcept {
         armed_ = false;
         completed_ = false;
         bottleEmpty_ = false;
-        baseLevel_ = -1;
+        zeroSamples_ = 0;
     }
 
-    // `level` is $0316, `viruses` the number of virus cells in $0400-$047F.
-    // A negative count is a failed reading and is ignored.
-    void observe(int level, int viruses) noexcept {
-        if (completed_ || viruses < 0) return;
-        if (viruses > 0) {
-            if (!armed_) {
-                armed_ = true;
-                baseLevel_ = level;
-            }
-        } else if (armed_) {
-            bottleEmpty_ = true;
+    // `virusesLeft` is $0324 decoded from BCD (negative = a failed read),
+    // `mode` is $46.
+    void observe(int virusesLeft, int mode) noexcept {
+        if (completed_ || virusesLeft < 0) return;
+        if (virusesLeft > 0 && mode == 0x04) {
+            armed_ = true;
+            zeroSamples_ = 0;
+            return;
         }
-        // The refill of the next level still counts as confirmation: the level
-        // byte moved on, which is the game's own clear.
-        if (armed_ && bottleEmpty_ && level > baseLevel_) completed_ = true;
+        if (!armed_) return;
+        if (virusesLeft == 0 && mode != 0x08) {
+            bottleEmpty_ = true;
+            if (++zeroSamples_ >= 2) completed_ = true;
+        } else {
+            zeroSamples_ = 0;
+        }
     }
 
     bool bottleEmpty() const noexcept { return bottleEmpty_; }
@@ -282,7 +282,7 @@ private:
     bool armed_ = false;
     bool completed_ = false;
     bool bottleEmpty_ = false;
-    int baseLevel_ = -1;
+    int zeroSamples_ = 0;
 };
 
 } // namespace rr
