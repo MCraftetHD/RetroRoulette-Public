@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-88"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-89"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3014,15 +3014,16 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * its default -- the first level in the game. The aim is written on every field
  * from the jump until the level is actually running.
  *
- * **The intro is skipped, not waited through.** From power-on to the first field
- * a level start survives, Donkey Kong Country spends about thirty seconds on
- * its logos, its title screen and the demo that loads 1-1 -- and every one of
- * those fields is this module waiting for `$1C == $80A9`. Nothing about that
- * wait needs real time and nothing about it is written by the host: the module
- * asks for the framework's own fast-forward (`rr_skip_intro_turbo()`, which
- * `host_main.c` reads once a frame for its pacing and render decisions) until
- * the drawn stage is running, then gives it back. The boot still executes its
- * own code in its own order, at whatever speed the host can manage.
+ * **The intro is pressed through.** From power-on to the first field a level
+ * start survives, Donkey Kong Country spends about thirty seconds on its logos,
+ * its title screen and the file select -- and the longest part of it is the game
+ * waiting for a human who is not there: the title screen sits on its own, and
+ * the file select never picks a file. Nothing about that wait needs a human and
+ * nothing about it needs a write to the game's memory: the module answers
+ * `rr_boot_press()` with the pad bits the intro asks for -- Start, then A, in
+ * taps -- and `host_main.c` ORs them into the word it already hands the guest,
+ * so the game sees exactly what a player's hand would send. The presses stop on
+ * the field the game's own frame routine comes up.
  *
  * **One stage per process.** A process owns the single stage the launcher drew
  * for it: the entrance is held until the level runs, the clear is reported, and
@@ -3175,9 +3176,15 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
                                        * the next one is started: the game's own
                                        * way back to the map does not finish in
                                        * this host (see the notes above)      */
-#define RR_DKC_SKIP_MAX      7200u    /* guest fields the intro may be run
-                                       * unpaced before the skip gives up (two
-                                       * minutes of game time)               */
+#define RR_DKC_HURRY_MAX     3600u    /* guest fields the intro may be pressed
+                                       * through before the presses stop (a
+                                       * minute of game time)                */
+#define RR_DKC_PRESS_HOLD    3u       /* fields a tap is held                 */
+#define RR_DKC_PRESS_PERIOD  30u      /* fields between taps (half a second)  */
+#define RR_DKC_PRESS_MAX     40u      /* taps before the module gives up      */
+#define RR_DKC_PRESS_LOG     600u     /* fields before a silent intro is noted */
+#define RR_DKC_PAD_START     0x0008u  /* snes_overlay_draw.h: SNES_PAD_START  */
+#define RR_DKC_PAD_A         0x0100u  /* ...and SNES_PAD_A                    */
 #define RR_DKC_MAP_SETTLE    90u      /* map frames before a stage is started
                                        * from it: its own init runs under the
                                        * frame routine for a moment and the last
@@ -3215,9 +3222,9 @@ typedef struct RrDkc {
   bool load_seen;         /* a level load has run since the last start     */
   bool map_seen;          /* the map's load has run: the stage is over     */
   bool map_logged;        /* ...and it has been described                  */
-  bool skip_boot;         /* the boot is being run unpaced (fast-forward)  */
-  bool skip_done;         /* ...and it has been taken off, once            */
-  unsigned skip_fields;   /* guest fields spent skipping the boot          */
+  bool hurrying;          /* the intro is being pressed through            */
+  unsigned hurry_fields;  /* guest fields spent pressing it through        */
+  bool press_logged;      /* the first press has been described            */
   int  why;               /* 0 the stage start, 1 a clear, 2 the map       */
   unsigned level_fields;  /* fields the level has been given               */
   unsigned state_fields;  /* fields since the last state line              */
@@ -3227,25 +3234,32 @@ static RrDkc s_rr_dkc;
 
 static void rr_dkc_step(void);
 
-/* The intro is skipped by running its frames unpaced, not by writing to the
- * game: the framework's own fast-forward (`g_turbo` in host_main.c) is asked
- * for from here, one frame at a time, until the drawn stage is running. The
- * guest state is never touched, so the boot still runs its own code in its own
- * order -- it just does not take half a minute to do it. */
-static void rr_dkc_skip_off(const char *why) {
-  if (!s_rr_dkc.skip_boot) return;
-  s_rr_dkc.skip_boot = false;
-  s_rr_dkc.skip_done = true;
-  fprintf(stderr, "[rr_dkc] boot: %s -- normal speed after %u field(s)\n",
-          why, s_rr_dkc.skip_fields);
+/* The intro is pressed through, not written into. `host_main.c` ORs what this
+ * answers into the pad word it hands the guest every frame, so the presses are
+ * the game's own input: Start on the title screen, then A on the file select,
+ * in taps, until the game's own frame routine comes up. */
+static void rr_dkc_hurry_off(const char *why) {
+  if (!s_rr_dkc.hurrying) return;
+  s_rr_dkc.hurrying = false;
+  fprintf(stderr,
+          "[rr_dkc] press: %s -- %u field(s), %u tap(s)\n",
+          why, s_rr_dkc.hurry_fields,
+          s_rr_dkc.hurry_fields / RR_DKC_PRESS_PERIOD);
   fflush(stderr);
 }
 
-/* host_main.c asks this once per frame (its pacing and render decisions). */
-int rr_skip_intro_turbo(void);
+/* host_main.c asks this once a frame, with the pad word it builds. */
+uint32 rr_boot_press(void);
 
-int rr_skip_intro_turbo(void) {
-  return s_rr_dkc.skip_boot ? 1 : 0;
+uint32 rr_boot_press(void) {
+  unsigned tap;
+  if (!s_rr_dkc.hurrying) return 0;
+  if (s_rr_dkc.hurry_fields % RR_DKC_PRESS_PERIOD >= RR_DKC_PRESS_HOLD) return 0;
+  tap = s_rr_dkc.hurry_fields / RR_DKC_PRESS_PERIOD;
+  if (tap >= RR_DKC_PRESS_MAX) return 0;
+  /* Start takes the title screen, A takes the file select: alternating taps are
+   * what a player does, and one of them always lands on what is waiting. */
+  return (tap & 1u) ? RR_DKC_PAD_A : RR_DKC_PAD_START;
 }
 
 static unsigned rr_dkc_word(uint16_t address) {
@@ -3316,12 +3330,13 @@ static void rr_dkc_load(void) {
   }
   s_rr_dkc.enabled = s_rr_dkc.target >= 0;
   if (!s_rr_dkc.enabled) return;
-  /* The intro -- the logos, the title screen, the demo that loads 1-1 -- is
-   * about thirty seconds of game time and none of it is the run. It is played
-   * out unpaced and let go of the moment the drawn stage is running. */
-  s_rr_dkc.skip_boot = true;
+  /* The intro -- the logos, the title screen, the file select -- is about
+   * thirty seconds of game time and none of it is the run. What it waits for is
+   * a hand on the pad; it gets one. */
+  s_rr_dkc.hurrying = true;
   fprintf(stderr,
-          "[rr_dkc] boot: skipping the intro (unpaced) until entrance $%02X runs\n",
+          "[rr_dkc] press: pressing through the intro (Start, then A) until "
+          "entrance $%02X runs\n",
           (unsigned)s_rr_dkc.target);
   fflush(stderr);
   env = getenv("RR_DKC_AUTO_ADVANCE");
@@ -3467,9 +3482,25 @@ static void rr_dkc_step(void) {
 
   rr_dkc_load();
   if (!s_rr_dkc.enabled) return;
-  if (s_rr_dkc.skip_boot && ++s_rr_dkc.skip_fields >= RR_DKC_SKIP_MAX)
-    rr_dkc_skip_off("the game never got there");
+  if (s_rr_dkc.hurrying) {
+    ++s_rr_dkc.hurry_fields;
+    if (!s_rr_dkc.press_logged && s_rr_dkc.hurry_fields >= RR_DKC_PRESS_LOG) {
+      s_rr_dkc.press_logged = true;
+      fprintf(stderr,
+              "[rr_dkc] press: %u tap(s) in and the game is still on its intro "
+              "(handler=$%04X $1C=$%04X)\n",
+              s_rr_dkc.hurry_fields / RR_DKC_PRESS_PERIOD,
+              (unsigned)rr_dkc_word(RR_DKC_HANDLER),
+              (unsigned)rr_dkc_word(RR_DKC_NMI));
+      fflush(stderr);
+    }
+    if (s_rr_dkc.hurry_fields >= RR_DKC_HURRY_MAX)
+      rr_dkc_hurry_off("the game never came up");
+  }
   handler = rr_dkc_word(RR_DKC_HANDLER);
+  /* The moment the game's own frame routine is up, the intro is over and the
+   * pad belongs to the player again. */
+  if (s_rr_dkc.hurrying && rr_dkc_ready(handler)) rr_dkc_hurry_off("the intro is over");
   flags = rr_dkc_word(RR_DKC_FLAGS);
   /* Bit 4 clear while the level is ours arms the clear; bit 4 set spends it,
    * wherever the game is at that moment. */
@@ -3601,7 +3632,6 @@ static void rr_dkc_step(void) {
       }
       if (!s_rr_dkc.level_logged) {
         s_rr_dkc.level_logged = true;
-        rr_dkc_skip_off("the drawn stage is running");
         fprintf(stderr,
                 "[rr_dkc] level: entrance $%02X (asked $%02X) handler=$%04X "
                 "$1E15=$%04X $0527=$%02X $0565=$%02X slot0=$%02X $057D=$%04X "
@@ -3714,7 +3744,7 @@ static void rr_dkc_step(void) {
     }
     if (s_rr_dkc.waited >= RR_DKC_WAIT_MAX) {
       s_rr_dkc.gave_up = true;
-      rr_dkc_skip_off("the game never armed its frame routine");
+      rr_dkc_hurry_off("the game never armed its frame routine");
       fprintf(stderr,
               "[rr_dkc] wait: giving up after %u fields -- the game never armed its "
               "frame routine (handler=$%04X $1C=$%04X)\n",
@@ -3771,22 +3801,20 @@ static void rr_dkc_step(void) {
     )
 
 
-def patch_framework_boot_skip(framework: pathlib.Path) -> None:
-    """Let the hosted module fast-forward the boot it is waiting through.
+def patch_framework_boot_press(framework: pathlib.Path) -> None:
+    """Let the hosted module press the buttons the intro is waiting for.
 
-    Donkey Kong Country takes about thirty seconds of game time to get from
-    power-on to a frame the level start survives -- the logos, the title screen
-    and the demo that loads 1-1 -- and every one of those fields is the module
-    waiting for `$1C == $80A9`. Nothing about that wait needs real time, and
-    nothing about it is written by the host.
+    Donkey Kong Country spends about thirty seconds between power-on and a frame
+    the level start survives, and a good part of that is the game sitting on its
+    title screen and its file select waiting for a human. Nothing about that
+    wait needs a human, and nothing about it needs the host to write the game's
+    memory: the pad word the guest reads is built here, every frame, and the
+    module adds the presses the intro asks for.
 
-    `host_main.c` already has the mechanism: its own turbo key (`g_turbo`) drops
-    the frame pacing (`paced_realtime`), which in turn stops the audio producer
-    from being metered, and renders one field in sixteen. This exposes the
-    module's answer to the three decisions that make up that path, one frame at
-    a time, so the intro runs unpaced while the module says it is still booting
-    and returns to 60 Hz on the field the drawn stage runs. The guest state is
-    never touched: the boot still executes its own code, in its own order.
+    `host_main.c` builds that word as `human | (gamepad ...)` and hands it to
+    `RtlRunFrame`; this ORs the module's answer in. The bits are the framework's
+    own (`SNES_PAD_START`, `SNES_PAD_A` in snes_overlay_draw.h), so a press is a
+    press -- exactly what a player's hand would send.
     """
     def replace_once(relative: str, old: str, new: str) -> None:
         path = framework / relative
@@ -3798,41 +3826,22 @@ def patch_framework_boot_skip(framework: pathlib.Path) -> None:
             )
         path.write_text(source.replace(old, new), encoding="utf-8")
 
-    # The module's answer lives with the rest of the hosted state.
     replace_once(
         "runner/src/desktop/host_main.c",
         """static uint8 g_paused, g_turbo, g_cursor = true;""",
-        """/* Retro Roulette: the hosted module's boot fast-forward. Defined in
- * beam_frame_driver.c, where the hosted state lives; it answers 1 only while a
- * hosted stage is still being waited for. */
-int rr_skip_intro_turbo(void);
+        """/* Retro Roulette: the pad bits the hosted module presses for itself while
+ * the intro is still waiting for a human. Defined in beam_frame_driver.c, where
+ * the hosted state lives; it answers 0 for every other game and every other
+ * moment. */
+uint32 rr_boot_press(void);
 static uint8 g_paused, g_turbo, g_cursor = true;""",
     )
 
-    # Pacing: an unpaced frame costs one simulation, which is what makes the
-    # intro take a second instead of half a minute.
     replace_once(
         "runner/src/desktop/host_main.c",
-        """    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay;""",
-        """    bool paced_realtime = !(g_turbo || rr_skip_intro_turbo()) &&
-                          !g_config.disable_frame_delay;""",
-    )
-
-    # Run-ahead is speculation for a picture nobody is reading while the intro
-    # races past -- the framework's own reason for switching it off in turbo.
-    replace_once(
-        "runner/src/desktop/host_main.c",
-        """      if (g_turbo || !snes_runahead_run_frame(word))""",
-        """      if (g_turbo || rr_skip_intro_turbo() ||
-          !snes_runahead_run_frame(word))""",
-    )
-
-    # ...and the render that would otherwise dominate every one of those frames.
-    replace_once(
-        "runner/src/desktop/host_main.c",
-        """    g_snes->disableRender = g_turbo && (frameCtr & 0xf) != 0;""",
-        """    g_snes->disableRender = (g_turbo || rr_skip_intro_turbo()) &&
-                            (frameCtr & 0xf) != 0;""",
+        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12);""",
+        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12) |
+                    rr_boot_press();""",
     )
 
 
@@ -5960,7 +5969,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_guest_heartbeat(temporary)
     patch_framework_smw_host(temporary)
     patch_framework_dkc_host(temporary)
-    patch_framework_boot_skip(temporary)
+    patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
