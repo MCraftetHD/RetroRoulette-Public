@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-86` (launcher 0.14.81) hosts Donkey Kong Country the way
+`rr-interrupt-slice-87` (launcher 0.14.82) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Thirteen runs, each one a step
+entrance, and each clear comes back as one line. Fourteen runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -954,7 +954,8 @@ Three more things changed around it:
 
 **0.14.80: a cleared stage is left in a fifth of a second.** *"it still does not
 auto advance after completing a level"*, with a log of the level being cleared
-at the very end of it. The log says something the module had been assuming away:
+at the very end of it. (Superseded by 0.14.82: a clear now ends the game and
+the *launcher* moves the run on; the trace below is what 0.14.80 did.) The log says something the module had been assuming away:
 **DKC's own way back to the world map does not finish here.** After the exit
 door (`14:20:15.9`, entrance `$07`, `$057D` bit 4) the game runs the exit
 sequence as entrance `$31` under `$9723` -- and then drops into its sound-engine
@@ -1018,6 +1019,28 @@ fields later -- and the player quit eleven seconds after the start.
 Every start now re-arms the flag, the way the game does, and the next clear is
 read like the first one. The whole point of the sequence is that the stages are
 consecutive: each clear has to be able to arm the one behind it.
+
+**0.14.82: a clear goes back to the launcher.** *"i think at the end i got sent
+into another level. Dont do that."* -- asked what the moment after a clear should
+look like, the answer was the launcher's: the game window ends, the run moves on
+to the next drawn stage, and the launcher shows and starts it.
+
+So a process owns exactly one stage again. The module still holds the entrance
+until `$9723` runs, still reports the clear as `[rr_dkc] level_complete`, and
+then its job is done -- `done: the stage is cleared -- the launcher moves the run
+on` -- and it writes nothing else. The launcher's clear path is the ordinary one
+every other game uses: sound, `stopGame()`, `++stage_`, `updateDisplay()`,
+`launchCurrent()`. The next stage is therefore drawn *after* the clear, by the
+same ramp as every other stage of the run, and it is a stage the launcher drew
+and started -- never a level the running game walked into on its own.
+
+The in-process chain of 0.14.79-0.14.81 is gone from the launcher: no
+`RR_DKC_SEQUENCE`, no `dkcSequenceLevelsLeft_`, no clear that only bumps a
+counter while the game jumps to its next level 0.2 s later. The module keeps
+`RR_DKC_SEQUENCE` as its own multi-stage mode, because it is what the harness
+drives to prove a clear arms exactly one stage (`tests/dkc_host_state_test.py`),
+and case 19 pins the launcher's mode instead: one entrance, the clear reported,
+and afterwards no start, `$0508` still the level's own routine, `$003E` untouched.
 
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
