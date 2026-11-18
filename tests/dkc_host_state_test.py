@@ -166,6 +166,43 @@ int main(void) {
   for (int i = 0; i < 600; ++i) field();
   expect("the level is traced", s_rr_dkc.level_fields > 600);
 
+  /* 6b. A bonus barrel. The subarea is a level of its own: the game runs the
+   *     same loader with the subarea's entrance, and its own `$0527` ask. The
+   *     stage's entrance must not be put back over it -- writing it there is
+   *     what made a subarea "put me at the beginning of a stage" -- and the way
+   *     back out of the barrel runs the loader again with the level's own
+   *     from-bonus entrance, which must survive for the same reason. */
+  set_handler(LEVEL_LOADER);
+  g_snes->ram[0x003E] = 0x8A;
+  g_snes->ram[0x0040] = 0x8A;
+  g_snes->ram[0x0527] = 0x01;
+  field();
+  expect("a subarea load keeps the game's entrance", g_snes->ram[0x003E] == 0x8A);
+  expect("...and the exit id it copies", g_snes->ram[0x0040] == 0x8A);
+  expect("...and the game's own ask", g_snes->ram[0x0527] == 0x01);
+  expect("...and is described", s_rr_dkc.own_load_logged);
+  expect("...without a jump", s_rr_dkc.jumps == 1);
+  field();
+  expect("...once", s_rr_dkc.own_load_logged);
+
+  set_handler(LEVEL_RUN);                     /* the way out, back in a level */
+  g_snes->ram[0x003E] = 0x8A;
+  g_snes->ram[0x0527] = 0x00;
+  field();
+  expect("the level keeps the entrance it came back with", g_snes->ram[0x003E] == 0x8A);
+  expect("...and the subarea is closed out", !s_rr_dkc.own_load_logged);
+  expect("...still the same stage", s_rr_dkc.level_logged);
+
+  /* 6c. A handler that is neither the level tables nor the map is a moment
+   *     outside, not a stage that ended: no restart until one is owed. */
+  set_handler(TITLE_ISH);
+  for (int i = 0; i < 200; ++i) field();
+  expect("a moment outside the level does not restart", s_rr_dkc.jumps == 1);
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x16;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+
   /* 7. The exit door: $BCB912 is `LDA #$0010 / TSB $057D`. */
   g_snes->ram[0x057D] = 0x0010;
   field();

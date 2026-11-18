@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-78"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-79"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3021,6 +3021,17 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * them and keeps its own stage bookkeeping -- and the next entrance is started
  * from the map as soon as the level ends.
  *
+ * **The aim belongs to the stage start, not to the level.** A bonus area is a
+ * level like any other in this game: the barrel runs the same loader (`$8279`)
+ * with the subarea's own entrance, and the way out of it runs the loader again
+ * with the level's *from-bonus* entrance -- the one that puts the Kong back at
+ * the barrel's exit instead of at the start. Writing this stage's entrance over
+ * `$3E`/`$40` in either of those loads is what made a subarea "put me at the
+ * beginning of a stage". The aim is therefore written only from the moment a
+ * stage start is written until the level's own frame routine takes over; after
+ * that the game owns `$3E` for the rest of the stage, and a load it runs by
+ * itself is described once and left alone.
+ *
  * "The level is running" is `$9723` (v1.0 `$9713`, `CODE_809713`): the second
  * entry of both level tables -- `$81E4` is `{$8279, $9723}` and `$81F0` is the
  * map's `{$82D2, $9723}` -- and it dispatches `$3E` through `DATA_80C5BD`, two
@@ -3055,6 +3066,8 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_JUMPS_MAX     6u       /* level-start writes before giving up   */
 #define RR_DKC_STATE_FIELDS  600u     /* one state line every ten seconds      */
 #define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
+#define RR_DKC_RESTART_GRACE 1800u    /* fields outside a level before a start
+                                       * that nothing asked for is taken      */
 #define RR_DKC_LIVES_DEFAULT 5
 
 typedef struct RrDkc {
@@ -3078,6 +3091,9 @@ typedef struct RrDkc {
   bool ended_logged;      /* ...and the frame it stopped has been          */
   bool beat_armed;        /* $057D bit 4 was clear while the level ran     */
   bool completed;         /* a clear has been reported                     */
+  bool aiming;            /* the aim is ours until the level takes it      */
+  bool started;           /* a level has run in this process               */
+  bool own_load_logged;   /* the game's own load has been described        */
   unsigned level_fields;  /* fields the level has been given               */
   unsigned state_fields;  /* fields since the last state line              */
 } RrDkc;
@@ -3182,7 +3198,7 @@ static void rr_dkc_step(void) {
   /* The start has been written and not run yet. */
   if (handler == RR_DKC_LEVEL_START) {
     if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
-    rr_dkc_aim();
+    if (s_rr_dkc.aiming) rr_dkc_aim();
     if (++s_rr_dkc.pending >= RR_DKC_PENDING_MAX) {
       s_rr_dkc.gave_up = true;
       fprintf(stderr,
@@ -3201,10 +3217,35 @@ static void rr_dkc_step(void) {
     s_rr_dkc.waited = 0;
     s_rr_dkc.in_game = true;
     if (!rr_dkc_level_running(handler)) {
-      /* Init or the loader itself: the loader reads $3E and $40 in this very
-       * field, so the aim is rewritten right up to it. */
-      rr_dkc_aim();
+      /* Init or the loader itself. While this process is starting a stage the
+       * loader reads $3E and $40 in this very field, so the aim is rewritten
+       * right up to it. Once the level has run, a load is the game's own -- a
+       * bonus barrel's subarea, or the way back out of one -- and it is started
+       * with the game's own entrance, which is the whole point of it. */
+      if (s_rr_dkc.aiming) {
+        rr_dkc_aim();
+      } else if (!s_rr_dkc.own_load_logged) {
+        s_rr_dkc.own_load_logged = true;
+        fprintf(stderr,
+                "[rr_dkc] subarea: the game is loading its own level (handler=$%04X "
+                "$3E=$%02X $40=$%02X, asked $%02X) -- left alone\n",
+                handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+                (unsigned)g_snes->ram[RR_DKC_EXIT_ID],
+                (unsigned)s_rr_dkc.target);
+        fflush(stderr);
+      }
       return;
+    }
+    /* The level is running: from here the aim is spent, and `$3E` is the game's
+     * for the rest of the stage. */
+    s_rr_dkc.aiming = false;
+    s_rr_dkc.started = true;
+    if (s_rr_dkc.own_load_logged) {
+      s_rr_dkc.own_load_logged = false;
+      fprintf(stderr,
+              "[rr_dkc] subarea: back in the level (handler=$%04X $3E=$%02X)\n",
+              handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE]);
+      fflush(stderr);
     }
     ++s_rr_dkc.level_fields;
     if (!s_rr_dkc.level_logged) {
@@ -3273,7 +3314,8 @@ static void rr_dkc_step(void) {
   }
   s_rr_dkc.in_game = false;
   /* A clear ends the stage: the launcher is moving on, and jumping back into the
-   * level here would fight it. Anything else is a reason to start again. */
+   * level here would fight it. Anything else is a reason to start again once a
+   * start is owed -- see the gate below. */
   if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
   if (s_rr_dkc.out_fields < RR_DKC_BOOT_GRACE) return;
   /* Not until the game is running its own frames: the level start driven from
@@ -3298,6 +3340,13 @@ static void rr_dkc_step(void) {
     return;
   }
   s_rr_dkc.waited = 0;
+  /* Only a stage start that is actually owed is taken: the first of the process,
+   * the next one after a clear (which comes back through the map), or one whose
+   * level has vanished without either -- a game over. A level that steps out of
+   * the level tables for a moment on its own, which is what the way out of a
+   * bonus subarea does, is not a reason to put the Kong back at the start. */
+  if (s_rr_dkc.started && handler != RR_DKC_MAP &&
+      s_rr_dkc.out_fields < RR_DKC_RESTART_GRACE) return;
   rr_dkc_aim();
   if (!s_rr_dkc.aim_logged) {
     s_rr_dkc.aim_logged = true;
@@ -3323,6 +3372,8 @@ static void rr_dkc_step(void) {
   s_rr_dkc.ended_logged = false;
   s_rr_dkc.level_logged = false;
   s_rr_dkc.beat_armed = false;
+  s_rr_dkc.aiming = true;
+  s_rr_dkc.own_load_logged = false;
   s_rr_dkc.level_fields = 0;
   s_rr_dkc.state_fields = 0;
   g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
