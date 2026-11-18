@@ -232,4 +232,57 @@ private:
     bool completed_ = false;
 };
 
+// Dr. Mario keeps player 1's bottle in 128 bytes at $0400-$047F, one byte per
+// cell, and a cell is a virus when it reads $D0, $D1 or $D2 -- yellow, red,
+// blue. An empty cell is $FF and a capsule half is neither, so "how many
+// viruses are left" is the count of $D0-$D2 bytes in that block. The ROM agrees
+// on both halves: its own bottle template at $CF00 holds nothing but those four
+// values, and its level generation puts 4 viruses on level 0, four more on each
+// level after it and 84 on level 20.
+//
+// Two different moments are tracked here. `bottleEmpty()` is the count reaching
+// zero on a stage that was armed by a real virus count -- the launcher holds its
+// three seconds from there, which is the rule it was asked for. `cleared()` is
+// that plus the game's own confirmation: $0316, the level byte, only moves on
+// ($B2CF, `INC $0316`, one-player games, capped at $18) once the last virus is
+// gone. A bottle emptied by a game over never levels up, so it cannot advance
+// the run, and a virus dying mid-stage cannot either, because the level byte has
+// not changed. The refill that follows a clear is expected and is not a reason
+// to take either answer back.
+class DrMarioClearDetector {
+public:
+    void reset() noexcept {
+        armed_ = false;
+        completed_ = false;
+        bottleEmpty_ = false;
+        baseLevel_ = -1;
+    }
+
+    // `level` is $0316, `viruses` the number of virus cells in $0400-$047F.
+    // A negative count is a failed reading and is ignored.
+    void observe(int level, int viruses) noexcept {
+        if (completed_ || viruses < 0) return;
+        if (viruses > 0) {
+            if (!armed_) {
+                armed_ = true;
+                baseLevel_ = level;
+            }
+        } else if (armed_) {
+            bottleEmpty_ = true;
+        }
+        // The refill of the next level still counts as confirmation: the level
+        // byte moved on, which is the game's own clear.
+        if (armed_ && bottleEmpty_ && level > baseLevel_) completed_ = true;
+    }
+
+    bool bottleEmpty() const noexcept { return bottleEmpty_; }
+    bool cleared() const noexcept { return completed_; }
+
+private:
+    bool armed_ = false;
+    bool completed_ = false;
+    bool bottleEmpty_ = false;
+    int baseLevel_ = -1;
+};
+
 } // namespace rr

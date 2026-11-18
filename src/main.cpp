@@ -1488,7 +1488,8 @@ public:
                     const QString title = qs(games_.at(stage.gameIndex).title);
                     const bool hasRamDetector =
                         (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
-                         title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra")) ||
+                         title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra" ||
+                         title == "Dr. Mario")) ||
                         title == "Castlevania";
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
@@ -1507,6 +1508,7 @@ public:
             pollResearchRamCompletion();
             pollPacManCompletion();
             pollSuperMarioBrosCompletion();
+            pollDrMarioCompletion();
             pollYoshiMode();
             pollWarioMode();
             pollTetrisChallenge();
@@ -1659,8 +1661,34 @@ public:
                 levelPollTimer_.start();
                 pollWarioMode();
             } else if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
+                drMarioClearDetector_.reset();
+                drMarioCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                drMarioLevel_ = -1;
+                drMarioCountdownRunning_ = false;
+                drMarioCountdownElapsed_ = false;
+                drMarioClearConfirmed_ = false;
+                drMarioSawViruses_ = false;
                 statusLabel_->setText(QString("Dr. Mario · level %1 ready; gamepad and keyboard controls are active")
                     .arg(stage.gameLevel));
+                if (drMarioCompletionMonitoring_) {
+                    // Count the viruses in the bottle a few times a second; the
+                    // three-second hold after the last one is what advances.
+                    statusLabel_->setText(QString("Dr. Mario · level %1 · counting the viruses on the board; 0 left + 3 s advances")
+                        .arg(stage.gameLevel));
+                    writeDiagnosticMessage(QString("Dr. Mario level %1: watching $0400-$047F for viruses and $0316 for the level-up")
+                        .arg(stage.gameLevel));
+                    levelPollTimer_.setInterval(100);
+                    levelPollTimer_.start();
+                    pollDrMarioCompletion();
+                    // If the board never reads as viruses the counter cannot
+                    // work, and the log should say so instead of the stage just
+                    // never advancing.
+                    QTimer::singleShot(15000, this, [this] {
+                        if (drMarioCompletionMonitoring_ && !drMarioSawViruses_)
+                            writeDiagnosticMessage("Dr. Mario: no virus cells ($D0-$D2) read from $0400-$047F; "
+                                "auto advance cannot fire for this stage", "launcher", true);
+                    });
+                }
             } else if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
                 smbClearDetector_.reset(stage.gameLevel / 4, stage.gameLevel % 4);
                 smbCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
@@ -1914,6 +1942,67 @@ private:
         // the operation mode. Read from $075C so we track stage, not area ID.
         smbReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x075C}, {"len", 0x15}});
     }
+    void pollDrMarioCompletion() {
+        if (!drMarioCompletionMonitoring_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        // $0316 is the current level and $0400-$047F is player 1's bottle, one
+        // byte per cell ($D0-$D2 are the three virus colours, $FF is empty).
+        // The runner caps one read at 256 bytes, so the two are read together.
+        if (!drMarioLevelPending_) {
+            drMarioLevelRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0316}, {"len", 1}});
+            drMarioLevelPending_ = true;
+        }
+        if (!drMarioBottlePending_) {
+            drMarioBottleRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0400}, {"len", 0x80}});
+            drMarioBottlePending_ = true;
+        }
+    }
+    void drMarioStartCountdown() {
+        writeDiagnosticMessage(QString("Dr. Mario level %1: 0 viruses left in the bottle, waiting 3 s")
+            .arg(stage_.gameLevel));
+        statusLabel_->setText("Dr. Mario · 0 viruses left · advancing in 3 seconds");
+        clearButton_->setEnabled(false);
+        pauseButton_->setEnabled(false);
+        playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+        const auto completedStage = stage_;
+        QTimer::singleShot(3000, this, [this, completedStage] {
+            if (stage_ != completedStage || !drMarioCompletionMonitoring_) return;
+            drMarioCountdownElapsed_ = true;
+            if (drMarioClearConfirmed_) {
+                advanceDrMarioStage();
+            } else {
+                // The bottle is empty but the game has not levelled up yet, so
+                // the clear is not proven: keep the empty bottle on screen, hand
+                // the manual clear back, and finish the moment $0316 moves on.
+                clearButton_->setEnabled(true);
+                pauseButton_->setEnabled(true);
+                statusLabel_->setText("Dr. Mario · bottle empty · waiting for the game's level-up");
+            }
+        });
+    }
+    void advanceDrMarioStage() {
+        if (!drMarioCompletionMonitoring_) return;
+        drMarioCompletionMonitoring_ = false;
+        drMarioLevelPending_ = false;
+        drMarioBottlePending_ = false;
+        gameSignalTriggered_ = true;
+        sceneAdvanceTriggered_ = true;
+        sceneAutoAdvanceTimer_.stop();
+        levelPollTimer_.stop();
+        writeDiagnosticMessage(QString("Dr. Mario level %1 cleared: 0 viruses left, level byte $0316 now $%2")
+            .arg(stage_.gameLevel).arg(drMarioLevel_, 2, 16, QChar('0')).toUpper());
+        statusLabel_->setText("Dr. Mario · every virus cleared · back to the roulette");
+        completeClearStage();
+    }
+    void disableDrMarioMonitoring(const QString& reason) {
+        drMarioCompletionMonitoring_ = false;
+        drMarioLevelPending_ = false;
+        drMarioBottlePending_ = false;
+        levelPollTimer_.stop();
+        clearButton_->setEnabled(true);
+        pauseButton_->setEnabled(true);
+        statusLabel_->setText(reason);
+    }
     void pollWarioMode() {
         if (warioReadPending_ || (!warioHoldActive_ && !warioCompletionArmed_) ||
             startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
@@ -2032,7 +2121,8 @@ private:
         if (!experimentalAutoAdvance_ || mode_ == RunMode::SoftcoreMedals) return false;
         if (stage.gameLevel >= 0 &&
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
-             game.title == "Super Mario Bros." || game.title == "Contra")) return true;
+             game.title == "Super Mario Bros." || game.title == "Contra" ||
+             game.title == "Dr. Mario")) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -2331,6 +2421,64 @@ private:
                     QTimer::singleShot(500, this, [this, completedStage] {
                         if (stage_ == completedStage) completeClearStage();
                     });
+                }
+                continue;
+            }
+            if (drMarioLevelPending_ && responseId == drMarioLevelRequestId_) {
+                drMarioLevelPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    if (drMarioCompletionMonitoring_)
+                        disableDrMarioMonitoring("Dr. Mario · virus counter unavailable; clear manually");
+                    continue;
+                }
+                bool levelOk = false;
+                const int level = response.value("hex").toString().left(2).toInt(&levelOk, 16);
+                if (levelOk) drMarioLevel_ = level;
+                continue;
+            }
+            if (drMarioBottlePending_ && responseId == drMarioBottleRequestId_) {
+                drMarioBottlePending_ = false;
+                if (!response.value("ok").toBool()) {
+                    if (drMarioCompletionMonitoring_)
+                        disableDrMarioMonitoring("Dr. Mario · virus counter unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x80 * 2) {
+                    if (drMarioCompletionMonitoring_)
+                        disableDrMarioMonitoring("Dr. Mario · virus counter response was incomplete; clear manually");
+                    continue;
+                }
+                int viruses = 0;
+                for (int cell = 0; cell < 0x80 && viruses >= 0; ++cell) {
+                    bool cellOk = false;
+                    const int value = memory.mid(cell * 2, 2).toInt(&cellOk, 16);
+                    if (!cellOk)
+                        viruses = -1;
+                    else if (value >= 0xD0 && value <= 0xD2)
+                        ++viruses;
+                }
+                // Without a level byte a zero count proves nothing.
+                if (viruses < 0 || drMarioLevel_ < 0 || !drMarioCompletionMonitoring_) continue;
+                if (saveCheckpointRequestId_ != 0) continue;
+                if (viruses > 0 && !drMarioSawViruses_) {
+                    drMarioSawViruses_ = true;
+                    writeDiagnosticMessage(QString("Dr. Mario: %1 viruses on the board, level byte $0316 = $%2")
+                        .arg(viruses).arg(drMarioLevel_, 2, 16, QChar('0')).toUpper());
+                }
+                drMarioClearDetector_.observe(drMarioLevel_, viruses);
+                if (!drMarioCountdownRunning_ && drMarioClearDetector_.bottleEmpty()) {
+                    // The count reached zero on this stage: hold the three
+                    // seconds the run was asked to give the player before the
+                    // launcher takes the screen back.
+                    drMarioCountdownRunning_ = true;
+                    drMarioStartCountdown();
+                }
+                if (drMarioClearDetector_.cleared()) {
+                    drMarioClearConfirmed_ = true;
+                    // The game's own level-up is the proof; once it arrives
+                    // the three seconds are all that is left.
+                    if (drMarioCountdownElapsed_) advanceDrMarioStage();
                 }
                 continue;
             }
@@ -2735,6 +2883,15 @@ private:
         smbReadPending_ = false;
         smbCompletionMonitoring_ = false;
         smbClearDetector_.reset(-1, -1);
+        drMarioLevelPending_ = false;
+        drMarioBottlePending_ = false;
+        drMarioCompletionMonitoring_ = false;
+        drMarioLevel_ = -1;
+        drMarioCountdownRunning_ = false;
+        drMarioCountdownElapsed_ = false;
+        drMarioClearConfirmed_ = false;
+        drMarioSawViruses_ = false;
+        drMarioClearDetector_.reset();
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -3136,6 +3293,15 @@ private:
         smbReadPending_ = false;
         smbCompletionMonitoring_ = false;
         smbClearDetector_.reset(-1, -1);
+        drMarioLevelPending_ = false;
+        drMarioBottlePending_ = false;
+        drMarioCompletionMonitoring_ = false;
+        drMarioLevel_ = -1;
+        drMarioCountdownRunning_ = false;
+        drMarioCountdownElapsed_ = false;
+        drMarioClearConfirmed_ = false;
+        drMarioSawViruses_ = false;
+        drMarioClearDetector_.reset();
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -3326,6 +3492,17 @@ private:
     bool smbReadPending_ = false;
     bool smbCompletionMonitoring_ = false;
     rr::SuperMarioBrosClearDetector smbClearDetector_;
+    rr::DrMarioClearDetector drMarioClearDetector_;
+    bool drMarioCompletionMonitoring_ = false;
+    bool drMarioLevelPending_ = false;
+    bool drMarioBottlePending_ = false;
+    int drMarioLevelRequestId_ = 0;
+    int drMarioBottleRequestId_ = 0;
+    int drMarioLevel_ = -1;
+    bool drMarioCountdownRunning_ = false;
+    bool drMarioCountdownElapsed_ = false;
+    bool drMarioClearConfirmed_ = false;
+    bool drMarioSawViruses_ = false;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
