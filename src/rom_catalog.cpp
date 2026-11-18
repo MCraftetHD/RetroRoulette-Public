@@ -62,6 +62,9 @@ const std::vector<SupportedRom>& supportedRoms() {
         {"Super Mario World 2: Yoshi’s Island", "USA (Rev 1)", 2097152,
          "34612a93741f156d6e497462ab7f253cb8a959a0", 3,
          "Nintendo", "Yoshi", 1995, {"Action", "Platformer"}, "SNES"},
+        {"Teenage Mutant Ninja Turtles IV: Turtles in Time", "USA", 1048576,
+         "4f8fc0f45023e0339e501054b253c33f479a001a", 3,
+         "Konami", "Teenage Mutant Ninja Turtles", 1992, {"Action", "Beat 'em up"}, "SNES"},
     };
     return catalog;
 }

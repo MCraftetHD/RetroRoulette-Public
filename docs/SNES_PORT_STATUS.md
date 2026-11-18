@@ -14,6 +14,8 @@ successful compile is not proof of a playable title.
 | Donkey Kong Country (USA) (Rev 2).sfc | HiROM, USA, 4 MiB, valid checksum | `cd606e77ab2034438e06891cd2d067dad69b4d1a` | `628147468c3539283197f58f03b94df49758a332831857481ea9cc31645f0527` |
 | Super Mario World (USA).sfc | LoROM, USA, 512 KiB, valid checksum | `6b47bb75d16514b6a476aa0c73a683a2a4c18765` | `0838e531fe22c077528febe14cb3ff7c492f1f5fa8de354192bdff7137c27f5b` |
 | Super Metroid (USA, Europe) (En,Ja) (Virtual Console, Classic Mini, Switch Online).sfc | LoROM, header region JPN, 3 MiB, valid checksum | `754bfab196c40799a74a79d2bf51dbb850163334` | `5b211848140d0981cb373a8419aa84889b5ddab2fd340ef946b2c594924df417` |
+| Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc | LoROM, USA, 2 MiB, Super FX (cart type `$15`, GSU-2, 32 KiB Game Pak RAM), valid checksum | `34612a93741f156d6e497462ab7f253cb8a959a0` | `bd763c1a56365c244be92e6cffefd318780a2a19eda7d5baf1c6d5bd6c1b3e06` |
+| Teenage Mutant Ninja Turtles IV - Turtles in Time (USA).sfc | LoROM, USA, 1 MiB, no coprocessor, valid checksum | `4f8fc0f45023e0339e501054b253c33f479a001a` | `5b82cdd6f2da56f43680d6a5021faebe2e06036d30602c1a7917aa414cf8b5f4` |
 
 The SMW hash matches the USA image required by the existing
 SuperMarioWorldRecomp project's identity. The DKC project currently pins
@@ -1810,49 +1812,61 @@ that can move it to `L2`, another button, or `None`. Only the hosted SNES
 titles need this — NES titles expose a `--input` channel and their own host, so
 the launcher does not write a turbo binding for them.
 
-## Super Mario World 2: Yoshi's Island (imported, not hosted)
+## Super Mario World 2: Yoshi's Island (importable, not playable yet)
 
-The image is in the repository and in the catalog: 2,097,152 bytes, SHA-1
+The image is catalogued: 2,097,152 bytes, SHA-1
 `34612a93741f156d6e497462ab7f253cb8a959a0`, internal title `YOSHI'S ISLAND`,
-LoROM, cartridge type `$15`, region USA, checksum valid. The framework's own
-probe agrees (lorom / USA / SuperFX / 2048 KiB / checksum_valid=True) and its
-project wizard scaffolds the title without complaint, so the coprocessor is
-recognised from the header rather than guessed at.
+LoROM, cartridge type `$15`. Both the framework's probe and
+`scripts/snes_rom_report.py` agree (lorom / USA / SuperFX / valid checksum), the
+wizard scaffolds the title, and generation and the build complete. Its extended
+header is the one the framework documents for this game: maker `01`, game code
+`YI`, `exRamSize` `$05`, so the SuperFX path hands it 32 KiB of Game Pak RAM
+rather than the 64 KiB fallback. The header is therefore not the problem.
 
-Two things stand between that and a hosted stage, and neither is a matter of
-guessing:
+What the first run showed (user, launcher 0.14.88, 97.5 s, 5781 frames): the
+build was clean and the game ran at 59.3 fps with
+`frame service: implementation=LLE`; no off-rails reads, no step-cap bail, no
+crash, exit code 0. In that run the player saw the terrain come out as garbage,
+a level whose state corrupted and then completed, and the sound drop out and
+come back. The log carries 404 `apu_spin` lines -- the guest parked on `$2140`
+while the SPC is inside its driver -- which is the shape of the audio dropout.
 
-**Generation needs Rust here.** The framework retired its Python analyzer;
-`snesrecomp_cli.py` says so outright and resolves the emitter to
-`recompiler-rs/target/release/snesrecomp-analyze`. This repository has no Rust
-toolchain and the sandbox cannot download one (only Windows binaries are
-published, and rust-lang.org is unreachable), so `regen.sh` cannot produce the
-generated C. The scaffold, the probe and the catalog row are done; the
-generation and the build happen on the user's machine, which already builds
-Super Mario World and Donkey Kong Country.
+Nothing in this repository is writing to that game. `rr_smw_step` and
+`rr_dkc_step` each return unless their own `RR_*_TARGET_LEVEL` names a level,
+and the launch log says `(level -1)` for a title the launcher does not host, so
+both modules were inert; `rr_boot_press` answers 0 for every title but the
+hosted ones. Two patches do apply to every SNES build and change behaviour
+rather than only printing: the WAI unwind and the interrupt slice. Both were
+written for Super Mario World and Donkey Kong Country and neither has been
+tested against a Super FX cartridge.
 
-**The level and the clear have to be read out of the running game.** The
-disassembly (brunovalads/yoshisisland-disassembly) names the candidates:
-`$7E:021A` `r_cur_stage` is the 16-bit level index the loader takes, computed
-in the world map's `level_select` at `$17E03E` as
-`initial_world_stage[world/2] + icon_id - 1`; `$7E:0979` is set when a stage
-tile has been selected; `$7E:0218` is the world, `$7E:1112` the tile under the
-cursor, `$7E:038C` the level load type, `$7E:038E` the exit being taken,
-`$7E:0118` the game mode; and the results routine at `$01BEC2` reads
-`r_cur_stage` and writes `$7E:0222+stage` (levels beaten) and `$7E:02B8+stage`
-(high score). What the listing does not settle is whether overwriting `$021A`
-after selection is honoured by the loader, and which of those bytes moves on a
-clear but not on a death — the two facts the host module must be built on.
+The framework is explicit that the coprocessor is not proven beyond one game:
+its README qualifies only Star Fox and records this title as a separate
+external project. A corrupt GSU-drawn field is what an incomplete GSU model
+looks like, and this title leans on the GSU for its object and tilemap work.
 
-`scripts/yi_probe.py` answers both without a code change: the framework ships a
-debug server (`SNESRECOMP_DEBUG_PORT`, commands `read_ram` / `write_ram`), and
-the script samples that state a few times a second and prints the changes.
-`--set-level 0xNN` writes the level index into `$021A` as soon as the map has a
-stage selected, which is the cheapest test of the injection. One run of
-map -> level -> goal produces the whole answer.
+The next step is therefore an A/B, not a guess:
+`scripts/snes_stock_build.py --rom "<the image>"` builds the same game through
+the same framework with none of this project's patches. If the corruption is
+identical, it belongs to the GSU model upstream and Yoshi's Island stays
+importable-but-unqualified until that model is qualified; if it is clean, the
+two behavioural patches above are implicated and get fixed here.
 
-Until that log exists, the title behaves like every other SNES game in the
-library: it can be imported, built and played, and a stage is cleared manually.
+Level randomization and auto advance are still not written. The hook is known
+-- `$7E:021A` is the level index the loader takes, computed by the world map's
+`level_select` at `$17E03E` -- but whether the loader honours a rewritten value,
+and which byte moves on a clear rather than on a death, have to be read out of a
+run that is not corrupting itself first. `scripts/yi_probe.py` does that over
+the framework's debug server once the picture is worth looking at.
+
+## Teenage Mutant Ninja Turtles IV: Turtles in Time (catalogued)
+
+1,048,576 bytes, SHA-1 `4f8fc0f45023e0339e501054b253c33f479a001a`, internal
+title `T.M.N.T. 4`, LoROM, cartridge type `$00`, no coprocessor, valid
+checksum. It generates and builds through the same generic path as Super
+Metroid and needs no coprocessor work; it has not been played through here, so
+it starts where every unhosted SNES title starts: manual clear, no level
+selection.
 
 ## Qualification still required
 
