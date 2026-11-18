@@ -1625,16 +1625,19 @@ public:
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
-                const QString clearedTitle = st.gameIndex < games_.size()
-                    ? games_.at(st.gameIndex).title : QString();
-                const QString expectedTitle = dkcCleared
-                    ? QStringLiteral("Donkey Kong Country")
-                    : QStringLiteral("Super Mario World");
+                // Game::title is a std::string, so this stays one and the label
+                // converts once. Mixing the two in one ?: is what the 0.14.66
+                // build failed on.
+                const std::string clearedTitle = st.gameIndex < games_.size()
+                    ? games_.at(st.gameIndex).title : std::string();
+                const std::string expectedTitle = dkcCleared
+                    ? "Donkey Kong Country" : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
                     sceneAutoAdvanceTimer_.stop();
-                    statusLabel_->setText(clearedTitle + " · level cleared · advancing");
+                    statusLabel_->setText(QString::fromStdString(clearedTitle) +
+                                          " · level cleared · advancing");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -1677,7 +1680,8 @@ public:
                     const bool hosted = snesGame.title == "Super Mario World" ||
                         snesGame.title == "Donkey Kong Country";
                     statusLabel_->setText(hosted
-                        ? QString("%1 · hosted level; the launcher advances when the game reports the clear").arg(snesGame.title)
+                        ? QString("%1 · hosted level; the launcher advances when the game reports the clear")
+                              .arg(QString::fromStdString(snesGame.title))
                         : QStringLiteral("SNES game running · use its own controls and pause menu; acknowledge level clears manually"));
                 }
                 else
