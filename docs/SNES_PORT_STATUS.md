@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-87` (launcher 0.14.82) hosts Donkey Kong Country the way
+`rr-interrupt-slice-88` (launcher 0.14.83) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Fourteen runs, each one a step
+entrance, and each clear comes back as one line. Fifteen runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -1041,6 +1041,49 @@ counter while the game jumps to its next level 0.2 s later. The module keeps
 drives to prove a clear arms exactly one stage (`tests/dkc_host_state_test.py`),
 and case 19 pins the launcher's mode instead: one entrance, the clear reported,
 and afterwards no start, `$0508` still the level's own routine, `$003E` untouched.
+
+**0.14.83: the intro is skipped, not waited through.** *"Only the intro is
+soooo long. Can you make it so i can skip everything in the intro and get into
+the overworld immediatly?"* It is, and the log says why it was: from power-on to
+the first field a level start survives, Donkey Kong Country spends about thirty
+seconds on its logos, its title screen and the demo that loads 1-1 -- and every
+one of those fields is the module waiting for `$1C == $80A9`:
+
+```
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$0000 ...) after 1 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$BC9E ...) after 300 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$F387 ...) after 900 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 ...) after 1500 fields
+[rr_dkc] load: the game is loading entrance $16 for itself (handler=$822C $40=$00) -- asking for $0C instead
+```
+
+1500 fields is twenty-five seconds of game time before the run even starts, and
+the level then takes another six. None of that wait needs real time, and **none
+of it is written** -- the boot is not skipped by poking the game, it is skipped
+by not waiting for it:
+
+* the module answers `rr_skip_intro_turbo()` -- 1 from the first field until the
+  drawn stage is running, 0 from then on, never again;
+* `host_main.c` reads it once a frame where it already reads its own turbo key:
+  `paced_realtime` goes false, which also stops the audio producer from being
+  metered, and `disableRender` keeps fifteen fields in sixteen from being drawn.
+  The framework's turbo path, one flag at a time, without a key to hold;
+* the guest still executes its own code in its own order. The logos still play,
+  the title screen still comes up, the demo still loads 1-1 and is still asked
+  for `$0C` instead. It just happens in a second or two.
+
+The frame the drawn stage runs is the frame the host goes back to 60 Hz, because
+that is the frame the run starts:
+
+```
+[rr_dkc] boot: skipping the intro (unpaced) until entrance $27 runs
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 ...
+[rr_dkc] boot: the drawn stage is running -- normal speed after 1560 field(s)
+```
+
+Two guards: a boot that never arms its frame routine gives the speed back with
+its `wait:` give-up, and a skip that outlives two minutes of game time gives it
+back too, so a game that never gets there cannot leave the host running hot.
 
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
