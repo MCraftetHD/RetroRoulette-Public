@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-85"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-87"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3014,12 +3014,14 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * its default -- the first level in the game. The aim is written on every field
  * from the jump until the level is actually running.
  *
- * A gauntlet that plays several Donkey Kong Country stages in a row plays all
- * of them in this one process (`RR_DKC_SEQUENCE`): the boot sequence is about
- * twenty-five seconds, and starting a new process per level is what "it
- * restarted the game" was. Each clear is still reported -- the launcher counts
- * them and keeps its own stage bookkeeping -- and the next entrance is started
- * from the map as soon as the level ends.
+ * **One stage per process.** A process owns the single stage the launcher drew
+ * for it: the entrance is held until the level runs, the clear is reported, and
+ * the game's job is over -- the launcher ends it and moves the run on. A stage
+ * used to be handed to the running game instead, started over the exit sequence
+ * of the stage just cleared, which is what "i think at the end i got sent into
+ * another level. Dont do that" was. `RR_DKC_SEQUENCE` still exists as the
+ * module's own multi-stage mode (the harness drives it, and it is how a clear
+ * is proven to arm exactly one stage); the launcher sends one entrance.
  *
  * **The clear is not a field the level owns.** `$057D` bit 4 is set by the exit
  * door (`$BCB912`) and the game's own exit sequence takes `$0508` off the level
@@ -3050,6 +3052,22 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * need to complete 1-1") and the second start came out as a square that is not
  * a level. The aim now stands on the load itself, so the boot's own load is
  * asked for the stage the run picked and 1-1 never comes up.
+ *
+ * **A clear ends the game's job.** One stage per process: the launcher draws the
+ * stage, this module holds that entrance until the level runs, and the clear is
+ * reported to the launcher, which ends the game and starts the next drawn stage
+ * itself. The next stage is never started from inside the running game -- the
+ * exit sequence of the stage just played is not a door into another level
+ * ("i think at the end i got sent into another level. Dont do that"). The
+ * `RR_DKC_SEQUENCE` run below is the module's own multi-stage mode, which the
+ * harness drives; the launcher no longer uses it.
+ *
+ * **Every stage re-arms the clear.** The exit door's bit (`$057D` bit 4) is
+ * cleared by the game on the way into a level (`$80CF21` is `TRB #$0010`), and
+ * a stage started over the exit sequence does not pass through it -- so the bit
+ * stays set, `beat_armed` (which needs it clear) never comes back, and the next
+ * clear is never read. The stage the run was moved into became a dead end; the
+ * flag is now re-armed with the start, which is what the game itself does.
  *
  * **A cleared stage is left in a fifth of a second.** DKC's way back to the
  * world map does not complete in this host: after the exit door the game runs
@@ -3312,7 +3330,14 @@ static void rr_dkc_beat(unsigned flags) {
             "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
             (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
   } else {
+    /* This process owns one stage -- the launcher draws the stage and starts a
+     * process for it -- so the clear is the end of the game's job. Nothing else
+     * is written: the next stage is never started over this level's exit
+     * sequence ("i think at the end i got sent into another level. Dont do
+     * that"), the launcher ends the game and moves the run on. */
     s_rr_dkc.completed = true;
+    fprintf(stderr,
+            "[rr_dkc] done: the stage is cleared -- the launcher moves the run on\n");
   }
   fflush(stderr);
 }
@@ -3335,6 +3360,15 @@ static void rr_dkc_start(unsigned handler, const char *why) {
   s_rr_dkc.level_fields = 0;
   s_rr_dkc.state_fields = 0;
   s_rr_dkc.pending = 0;
+  /* The game re-arms its own clear flag on the way into a level -- `$80CF21` is
+   * `TRB #$0010` on `$057D` -- and a stage taken over the exit sequence never
+   * walks through that door: the bit the exit door set is still standing when
+   * the next level starts. `beat_armed` needs it clear, so it is never armed
+   * again and the next clear is never read: the level the run was sent into is
+   * a dead end. (The 142542 log has exactly that: `$01` started with
+   * `$057D=$0010` and still had it six hundred fields later.) Re-arm it here,
+   * the way the game would. */
+  g_snes->ram[RR_DKC_FLAGS] &= (uint8_t)~RR_DKC_BEAT;
   g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
   g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
   fprintf(stderr,

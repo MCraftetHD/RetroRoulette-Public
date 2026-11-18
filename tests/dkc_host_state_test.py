@@ -38,6 +38,12 @@ a fake WRAM, and drives the transitions a real run produces:
   its frame routine over ``$0508``), so it is asked for again -- the flag that
   keeps a start alive used to be spent on the first field that saw something
   else running, which left the run on the map: "auto advance still dowant work";
+* one stage per process (the launcher's mode): the clear is reported and nothing
+  follows it, so the next stage is never started over the exit sequence of the
+  stage just cleared;
+* every start re-arms the clear flag (`$057D` bit 4), which the game does on
+  the way into a level and a stage taken over the exit sequence never passes --
+  without it the level the run was moved into could never be completed;
 * a cleared stage is left twelve fields later: the game's own way back to the
   map does not finish in this host (it drops into its sound-engine handshake on
   ``$2140`` and then an IRQ storm), so the next stage is started while the exit
@@ -503,6 +509,81 @@ int main(void) {
   g_snes->ram[0x003E] = 0x16;
   for (int i = 0; i < 60; ++i) field();
   expect("a start the game throws away is asked again", s_rr_dkc.jumps == 2);
+
+  /* 18. The stage the clear moves the run into is not a dead end. The game
+   *     re-arms its clear flag on the way into a level (`$80CF21` is
+   *     `TRB #$0010` on `$057D`), and a stage started over the exit sequence
+   *     never walks through that door: the bit the exit door set is still
+   *     standing, `beat_armed` needs it clear, and so the next clear was never
+   *     read -- the 142542 log starts `$01` with `$057D=$0010` and still has it
+   *     six hundred fields later. "i got sent into another level": that level
+   *     could not be completed. The start re-arms the flag, as the game does. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16,07", 1);
+  set_handler(0);
+  set_nmi(0x80A9);
+  for (int i = 0; i < 60; ++i) field();
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  for (int i = 0; i < 5; ++i) field();
+  g_snes->ram[0x057D] = 0x0010;               /* the exit door */
+  field();
+  expect("the first clear owes the next stage", s_rr_dkc.advance_pending);
+  for (int i = 0; i < 16; ++i) field();       /* the settle, then the start */
+  expect("the first stage is taken", s_rr_dkc.jumps == 2);  /* boot + take */
+  expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
+  expect("the clear flag is re-armed by the start",
+         (g_snes->ram[0x057D] & 0x10) == 0);
+  set_handler(LEVEL_LOADER);                  /* the new stage comes up */
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x16;
+  for (int i = 0; i < 30; ++i) field();
+  expect("the new stage is not owed anything", !s_rr_dkc.advance_pending);
+  g_snes->ram[0x057D] = 0x0010;               /* its own exit door */
+  field();
+  expect("its clear is read", s_rr_dkc.advance_pending);
+  for (int i = 0; i < 16; ++i) field();
+  expect("...and the run moves on again", s_rr_dkc.jumps == 3);
+  expect("...to the third entrance", g_snes->ram[0x003E] == 0x07);
+  expect("...re-arming the flag each time",
+         (g_snes->ram[0x057D] & 0x10) == 0);
+
+  /* 19. One stage per process, which is the launcher's mode. The module is given
+   *     one entrance (`RR_DKC_TARGET_LEVEL`, no `RR_DKC_SEQUENCE`): the clear is
+   *     reported and that is the end of the game's job -- nothing is started
+   *     over the exit sequence of the stage just cleared, because the launcher
+   *     ends the game and moves the run on to the next drawn stage. "i think at
+   *     the end i got sent into another level. Dont do that." */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  unsetenv("RR_DKC_SEQUENCE");
+  setenv("RR_DKC_TARGET_LEVEL", "1c", 1);
+  set_handler(0);
+  set_nmi(0x80A9);
+  for (int i = 0; i < 60; ++i) field();
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x1C;
+  g_snes->ram[0x057D] = 0x0000;
+  for (int i = 0; i < 5; ++i) field();
+  const unsigned startsBefore = s_rr_dkc.jumps;
+  expect("a single stage is the one the launcher drew",
+         s_rr_dkc.target == 0x1C && startsBefore == 1);
+  g_snes->ram[0x057D] = 0x0010;               /* its exit door */
+  field();
+  expect("its clear is reported", s_rr_dkc.completed);
+  expect("...and nothing is owed", !s_rr_dkc.advance_pending);
+  for (int i = 0; i < 200; ++i) field();
+  expect("...no second stage is started", s_rr_dkc.jumps == startsBefore);
+  expect("...the level start is never taken over", word(0x0508) == LEVEL_RUN);
+  expect("...and the entrance is left as the game has it",
+         g_snes->ram[0x003E] == 0x1C);
 
   /* 12. A game that never arms its frame routine: no level start at all. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
