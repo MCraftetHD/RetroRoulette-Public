@@ -714,6 +714,12 @@ What the log says:
 WRAM -- the aim, the stop, the clear, the return to the map, and a death that
 must stay quiet -- so a change to the module has to keep them.
 
+0.14.67 is the launcher build that 0.14.66 should have been: the clear consumer
+took `Game::title` (a `std::string`) into a `QString` through a `?:`, which no
+compiler accepts. The title now stays a `std::string` and is converted once, and
+the 0.14.66 runtime is unchanged -- the framework revision is still
+`rr-interrupt-slice-73`, so no SNES build is retired by the fix.
+
 `level_complete` needs `RR_DKC_AUTO_ADVANCE=1`, which the launcher sets when the
 experimental auto-advance is on. Without it the module still injects and still
 traces, and the clear stays manual.
