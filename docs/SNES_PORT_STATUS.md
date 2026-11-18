@@ -1303,7 +1303,7 @@ that has level data, grouped by the world it is actually in, and named, so a
 support log says what a stage was given:
 
 ```
-[launcher] SMW random level: 0x15 Donut Plains 1 (gauntlet 7/53)
+[launcher] SMW random level: 0x15 Donut Plains 1 (stage 7/53, difficulty 4/10, ramp target 2.0)
 ```
 
 The pool was checked entry by entry against Lunar Magic's numbering, where the
@@ -1322,6 +1322,53 @@ screen the port used to land on. Three things changed:
 
 That is 61 rooms for a 53-stage run, so the no-repeat rule (`s_usedSmwLevels`)
 never has to reset in a normal run.
+
+### Easier levels first
+
+Both level pools were a flat `bounded()` draw over every level not yet played, so
+the first stage of a run was as likely to be 6-2 as 1-1. The opening stages are
+the ones a run is most likely to end on, which made the hardest part of a run
+its first minute. That is the *"the levels in the beginning are too hard for me"*
+report.
+
+Every entry in `kSmwLevels` and `kDkcLevels` now carries a `difficulty` (1..10):
+the level's position in its game's world order, nudged for the levels that play
+rougher than their number (mine carts, water, darkness, ice, ghost houses) and
+for castles and bosses. A stage is drawn against the difficulty the run is asking
+for at that point — `levelDifficultyRamp()` in `src/main.cpp`, shared by both
+pickers:
+
+| Stage of a 53-stage run | 1 | 6 | 11 | 27 | 53 |
+| --- | --- | --- | --- | --- | --- |
+| Difficulty asked for | 1.0 | 1.9 | 2.7 | 5.5 | 10.0 |
+
+The draw is weighted, not filtered: a candidate above the target costs more than
+one below it, and both tighten as the run goes on: on the first stage a level
+rated 2 weighs about three thousand times one rated 10. Over 4000 simulated 53-stage
+runs against the 40-level DKC pool:
+
+| | first stage | middle stage | last stage | opens on 1-4 or easier | a level rated 8+ in the first five |
+| --- | --- | --- | --- | --- | --- |
+| before this, and still `No ramp` | 7.0 | 7.0 | 7.0 | 13% | 97% |
+| now, `Steady` | 3.2 | 8.0 | 8.4 | 83% | 17% |
+
+So an opening stage is an easy one five times in six, a hard level can still turn
+up early (it is "more often", not "only"), and the end of a run stays the hard
+end — the opposite of what the flat draw did, which put a level rated 8+ inside
+the first five stages of 97% of runs. `RampStyle` shapes it: `Gentle` holds the
+easy end longer (15%), `Fast` reaches the hard end sooner (31%), and `No ramp`
+draws each level with equal weight, exactly as before. The no-repeat rule is
+untouched — a level is still
+drawn once until its pool is empty — and the picks the DKC lookahead makes for the
+stages it queues use each queued stage's own place in the run, so a gauntlet
+climbs too.
+
+The pick says what it was drawn against, so a log answers which stage got what:
+
+```
+[launcher] DKC random level: 0x16 1-1 Jungle Hijinxs (gauntlet 1/53, difficulty 2/10, ramp target 1.0)
+[launcher] SMW random level: 0x105 Yoshi's Island 1 (stage 2/53, difficulty 2/10, ramp target 1.2)
+```
 
 ### SPC timeline
 
