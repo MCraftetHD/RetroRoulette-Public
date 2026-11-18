@@ -654,75 +654,88 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 `id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
 `$0DD5` — because a load that never becomes a level is decided entirely by them.
 
-### Donkey Kong Country: one entrance per stage, and `$057D` bit 4
+### Donkey Kong Country: the frame loop is handed the level
 
-`rr-interrupt-slice-73` (launcher 0.14.66) hosts Donkey Kong Country the way
-Super Mario World is hosted: the launcher picks a level, the runtime puts it in
-front of the level loader, and a clear comes back as one line.
+`rr-interrupt-slice-74` (launcher 0.14.68) hosts Donkey Kong Country the way
+Super Mario World is hosted: the launcher picks a level, the runtime starts it,
+and a clear comes back as one line. Slice 73's version of this walked the game's
+own menus, and the first run shows why that cannot work — 30 seconds of the
+0.14.66 log are the intro and title screen, the player never reaches a level,
+and nothing the module wrote is ever read:
+
+```
+[launcher] DKC random level: 0xd0 3-4 Forest Frenzy (gauntlet 1/53)
+[rr_dkc] aim: no Kong in slot 0 (slot0=$00 $050A=$0000), holding entrance $D0 ...
+[rr_dkc] state: entrance $D0 slot0=$01 $050A=$0000 $1E15=$0000 $057D=$0000 lives=$00 fields=600
+```
+
+`lives=$00` and `$1E15=$0000` are the giveaway: no file was ever loaded, so no
+level was ever running, and the slot-0 test that slice 73 used for "a level is
+running" is `$01` in the intro as well. The menus are not the module's to walk.
+
+**The lever is `$7E:0508`.** The frame routine `$8080AB` (Rev 2 `$80A9`) ends in
+`LDX.w #$0000 / JSR.w ($0508,x)`, and `$8081C9` resolves that pointer from a
+table based at `$050A`. Writing `$0508` directly is the game's own lever, one
+table lookup earlier. The value written is the level start, `CODE_80806F` —
+`$8070` in this Rev 2 image, found by its bytes (`E2 20 A9 01 8D 00 42`) and
+one byte off v1.0's `$806F`:
+
+```
+$8070  SEP #$20 / LDA #$01 / STA $4200 / STZ $420C / LDA #$8F / STA $2100
+$8084  JSL $80C27B                     the once-only init ($0525 guard)
+$8094  LDA #$81E1 / JSR $8081C7        the level's handler table
+$809A  JSR $80A93F / LDA #$0080 / STA $051A / JMP $810E
+```
+
+That is the routine the map's own A press jumps to (`$80E1F8` → `$3E = $40` →
+`JMP $80806F`), so it is the game's level start, not a shortcut around it. The
+level begins about a second after the ROM boots, and the intro, title screen,
+file select and world map are all skipped — which is also the answer to "the
+starting sequence takes too long".
+
+**"In a level" is the handler**, read from the four entries of this ROM's level
+tables: `$822C` (init), `$8279` (loader), `$9723` and `$9ADA`. The map's table
+is `{$82D2, $9723}`, so `$9723` belongs to both and stays in the level set.
+Every field outside that set is a field to aim and start on — including a game
+over, where the module starts the level again rather than leaving the player on
+the title screen. A clear ends the stage: the launcher is advancing, and the
+module stops.
 
 **The pick is an entrance ID.** `$7E:003E` is the byte the loader reads, and
 every level, bonus room, Cranky's Cabin, Funky's Flights and Candy's Save Point
 in the game shares that 8-bit space. The forty the launcher chooses from are the
 `_Main` constants of the DKC disassembly
 ([Yoshifanatic1/Donkey-Kong-Country-1-Disassembly](https://github.com/Yoshifanatic1/Donkey-Kong-Country-1-Disassembly),
-`Misc_Defines_DKC1.asm` and `Routine_Macros_DKC1.asm`), so a stage name in the
-log is the game's own level.
-
-Two writes, because the loader has two paths:
-
-```
-$8082A2  LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E     the file/boot path
-$8082B0  LDX $3E / LDA $7EF9FC,X / STA $3E             the map's path
-```
-
-The map's path runs when `$0527` is set — `$80E165` is `LDA #$0001 / STA $0527`
-on the way into the map, and the loader clears it. The other path copies `$40`
-("ID of last exit taken") over `$3E`. So the module holds `$3E`, `$40` and
-`$0527` together until a level is running: whichever path the loader takes, it
-lands on the target, and the map's own post-clear bookkeeping (`$80E225` reads
-`$40` back to place DK) is never fighting a module still writing.
-
-**"A level is running" is sprite slot 0**, not a mode byte. `$7E:0000` holds
-`NorSpr01_DonkeyKong` ($01) or `NorSpr02_DiddyKong` ($02) while a level plays,
-and `OWSpr10_MapDK` ($10) or `OWSpr12_MapDiddy` ($12) on the world map. `$050A`
-looks like the mode byte and is not: `$8081C9` is `STA $050A / STZ $050C`
-resolving a per-frame handler from a table based at `$050A`, the map's table is
-`DATA_8081EF` in this Rev 2 image (`$81F1` in v1.0; `$C0:81B8` is `LDA #$81EF`),
-and only the continue-barrel path `$8081B6` ever installs it. A level that ends
-returns to the map with the level's own table still in `$050A`, so an aim keyed
-off `$050A` would never stop. `$050A` stays in every trace line as the mode a
-reader can recognise.
+`Misc_Defines_DKC1.asm`), so a stage name in the log is the game's own level.
+`$8082A2` is `LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E` and `$8082B0` reads `$3E`
+as an index into `$7EF9FC` when `$0527` is set, so the module writes both bytes
+and clears `$0527`: either path lands on the target. Lives are written once
+(`RR_DKC_LIVES`, default 5), because nothing has loaded a save file.
 
 **The clear is `$057D` bit 4.** `$BCB912` is `LDA #$0010 / TSB $057D` on the exit
 door's first use, `$80E296` plays `!Define_DKC1_MusicID_BeatLevel` off it, and
 `$80CF21` clears it (`TRB #$0010`) on the way into a level, so it cannot be
-stale. Bit 0 of the same word is "an exit was taken" of any kind (`$B88383`);
-the title screen uses the whole word as a cheat-code counter, which is why the
-report also requires a level to have started under the aim.
+stale. Bit 0 of the same word is "an exit was taken" of any kind (`$B88383`).
 
 What the log says:
 
 ```
-[rr_dkc] aim: no Kong in slot 0 (slot0=$00 $050A=$81E1), holding entrance $A5 in $003E/$0040 with $0527 clear
-[rr_dkc] level: asked $A5 -> entrance $A5, slot0=$01 ($050A=$81E1) $1E15=$0004 $057D=$0000 lives=$04
-[rr_dkc] state: entrance $A5 slot0=$01 $050A=$81E1 $1E15=$0004 $057D=$0000 lives=$04 fields=600
-[rr_dkc] level_complete                                  ← the launcher advances
-[rr_dkc] level ended: slot0=$10 $057D=$0011 (beat=1 exit=1) lives=$04 completed=1
+[rr_dkc] aim: holding entrance $D0 in $003E/$0040 with $0527 clear (handler=$0A2F $050A=$0000 lives=$00)
+[rr_dkc] start: handler $0A2F -> $8070, entrance $D0, lives $05 (jump 1)
+[rr_dkc] level: entrance $D0 (asked $D0), handler=$8279 slot0=$01 $1E15=$0004 $057D=$0000 lives=$05
+[rr_dkc] state: entrance $D0 handler=$8279 slot0=$01 $1E15=$0004 $057D=$0000 lives=$05 fields=600
+[rr_dkc] level_complete                                   ← the launcher advances
+[rr_dkc] level ended: handler=$82D2 $057D=$0011 (beat=1 exit=1) lives=$05 completed=1
 ```
 
-`tests/dkc_host_state_test.py` drives exactly these transitions against a fake
-WRAM -- the aim, the stop, the clear, the return to the map, and a death that
-must stay quiet -- so a change to the module has to keep them.
-
-0.14.67 is the launcher build that 0.14.66 should have been: the clear consumer
-took `Game::title` (a `std::string`) into a `QString` through a `?:`, which no
-compiler accepts. The title now stays a `std::string` and is converted once, and
-the 0.14.66 runtime is unchanged -- the framework revision is still
-`rr-interrupt-slice-73`, so no SNES build is retired by the fix.
+`tests/dkc_host_state_test.py` drives those transitions against a fake WRAM —
+the grace, the aim, the jump, the level, the clear, the map after it, and a game
+over that must start the level again — so a change to the module has to keep
+them. It reads the module out of the patch, so there is no second copy to drift.
 
 `level_complete` needs `RR_DKC_AUTO_ADVANCE=1`, which the launcher sets when the
-experimental auto-advance is on. Without it the module still injects and still
-traces, and the clear stays manual.
+experimental auto-advance is on. Without it the module still starts the level
+and still traces, and the clear stays manual.
 
 ### A clear is recorded in the field the level leaves
 
