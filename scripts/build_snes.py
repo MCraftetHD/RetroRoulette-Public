@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-77"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-78"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3014,6 +3014,13 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * its default -- the first level in the game. The aim is written on every field
  * from the jump until the level is actually running.
  *
+ * A gauntlet that plays several Donkey Kong Country stages in a row plays all
+ * of them in this one process (`RR_DKC_SEQUENCE`): the boot sequence is about
+ * twenty-five seconds, and starting a new process per level is what "it
+ * restarted the game" was. Each clear is still reported -- the launcher counts
+ * them and keeps its own stage bookkeeping -- and the next entrance is started
+ * from the map as soon as the level ends.
+ *
  * "The level is running" is `$9723` (v1.0 `$9713`, `CODE_809713`): the second
  * entry of both level tables -- `$81E4` is `{$8279, $9723}` and `$81F0` is the
  * map's `{$82D2, $9723}` -- and it dispatches `$3E` through `DATA_80C5BD`, two
@@ -3047,6 +3054,7 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
 #define RR_DKC_PENDING_MAX   900u     /* fields a start may stay uncalled      */
 #define RR_DKC_JUMPS_MAX     6u       /* level-start writes before giving up   */
 #define RR_DKC_STATE_FIELDS  600u     /* one state line every ten seconds      */
+#define RR_DKC_SEQ_MAX       64u      /* entrances this process may play      */
 #define RR_DKC_LIVES_DEFAULT 5
 
 typedef struct RrDkc {
@@ -3054,6 +3062,9 @@ typedef struct RrDkc {
   bool enabled;           /* the launcher named an entrance                */
   bool auto_advance;      /* report a clear so the launcher can move on    */
   int  target;            /* the entrance this stage plays, 0..$FF         */
+  int  seq[RR_DKC_SEQ_MAX]; /* RR_DKC_SEQUENCE: the stages this process owns */
+  unsigned seq_len;       /* ...how many there are                        */
+  unsigned seq_index;     /* ...and which one is playing                  */
   int  lives;             /* lives to leave the game, written once         */
   bool lives_written;     /* ...and it has been                           */
   bool aim_logged;        /* the aim has been reported once                */
@@ -3111,6 +3122,29 @@ static void rr_dkc_load(void) {
     char *end = NULL;
     const long value = strtol(env, &end, 16);
     if (end != env && value >= 0 && value <= 0xFF) s_rr_dkc.target = (int)value;
+  }
+  env = getenv("RR_DKC_SEQUENCE");
+  if (env && *env) {
+    /* "0D,01,27" -- a run of consecutive stages the launcher gave this process.
+     * The first one is the stage the launcher is on; the rest follow each clear. */
+    const char *cursor = env;
+    while (*cursor && s_rr_dkc.seq_len < RR_DKC_SEQ_MAX) {
+      char *end = NULL;
+      const long value = strtol(cursor, &end, 16);
+      if (end == cursor) break;
+      if (value >= 0 && value <= 0xFF) s_rr_dkc.seq[s_rr_dkc.seq_len++] = (int)value;
+      cursor = end;
+      while (*cursor == ',' || *cursor == ' ' || *cursor == ';') ++cursor;
+    }
+    if (s_rr_dkc.seq_len > 0) {
+      s_rr_dkc.target = s_rr_dkc.seq[0];
+      fprintf(stderr, "[rr_dkc] levels: %u stage(s) in this process:", s_rr_dkc.seq_len);
+      for (unsigned i = 0; i < s_rr_dkc.seq_len && i < 16u; ++i)
+        fprintf(stderr, " $%02X", (unsigned)s_rr_dkc.seq[i]);
+      if (s_rr_dkc.seq_len > 16u) fprintf(stderr, " ...");
+      fprintf(stderr, "\n");
+      fflush(stderr);
+    }
   }
   s_rr_dkc.enabled = s_rr_dkc.target >= 0;
   if (!s_rr_dkc.enabled) return;
@@ -3178,7 +3212,7 @@ static void rr_dkc_step(void) {
       fprintf(stderr,
               "[rr_dkc] level: entrance $%02X (asked $%02X%s) handler=$%04X "
               "$1E15=$%04X $0527=$%02X $0565=$%02X slot0=$%02X $057D=$%04X "
-              "lives=$%02X\n",
+              "lives=$%02X seq=%u/%u\n",
               (unsigned)g_snes->ram[RR_DKC_ENTRANCE], (unsigned)s_rr_dkc.target,
               (unsigned)g_snes->ram[RR_DKC_ENTRANCE] == (unsigned)s_rr_dkc.target
                   ? "" : " MISMATCH",
@@ -3186,15 +3220,29 @@ static void rr_dkc_step(void) {
               (unsigned)g_snes->ram[RR_DKC_MAP_ASK],
               (unsigned)g_snes->ram[RR_DKC_NEXT_ID],
               (unsigned)g_snes->ram[RR_DKC_SLOT0], flags,
-              (unsigned)g_snes->ram[RR_DKC_LIVES]);
+              (unsigned)g_snes->ram[RR_DKC_LIVES],
+              s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
       fflush(stderr);
     }
     if (!(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
     if (s_rr_dkc.auto_advance && s_rr_dkc.beat_armed && !s_rr_dkc.completed &&
         (flags & RR_DKC_BEAT)) {
-      s_rr_dkc.completed = true;
       printf("[rr_dkc] level_complete\n");
       fflush(stdout);
+      if (s_rr_dkc.seq_index + 1u < s_rr_dkc.seq_len) {
+        /* Another stage is ours: the next field the game is willing to start
+         * one, it gets this entrance. `beat_armed` stays down until `$80CF21`
+         * clears bit 4 on the way into it, so this cannot fire twice. */
+        ++s_rr_dkc.seq_index;
+        s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
+        s_rr_dkc.beat_armed = false;
+        fprintf(stderr,
+                "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
+                (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
+        fflush(stderr);
+      } else {
+        s_rr_dkc.completed = true;
+      }
     }
     if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
       s_rr_dkc.state_fields = 0;
@@ -3255,10 +3303,11 @@ static void rr_dkc_step(void) {
     s_rr_dkc.aim_logged = true;
     fprintf(stderr,
             "[rr_dkc] aim: holding entrance $%02X in $003E/$0040 with $0527 clear "
-            "(handler=$%04X $050A=$%04X $1C=$%04X lives=$%02X)\n",
+            "(handler=$%04X $050A=$%04X $1C=$%04X lives=$%02X seq=%u/%u)\n",
             (unsigned)s_rr_dkc.target, handler,
             rr_dkc_word(RR_DKC_HANDLER_BASE), rr_dkc_word(RR_DKC_NMI),
-            (unsigned)g_snes->ram[RR_DKC_LIVES]);
+            (unsigned)g_snes->ram[RR_DKC_LIVES],
+            s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
     fflush(stderr);
   }
   if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {

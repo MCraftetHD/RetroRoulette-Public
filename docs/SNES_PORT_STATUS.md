@@ -656,13 +656,14 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-77` (launcher 0.14.71) hosts Donkey Kong Country the way
-Super Mario World is hosted: the launcher picks a level, the runtime holds the
-entrance, and a clear comes back as one line. Four runs, each one a step closer.
+`rr-interrupt-slice-78` (launcher 0.14.72) hosts Donkey Kong Country the way
+Super Mario World is hosted: the launcher picks the levels, the runtime holds the
+entrance, and each clear comes back as one line. Five runs, each one a step
+closer.
 
-**0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the
-game calls once a frame -- and waited. The log is the intro for twenty-four
-seconds and then a jump that only happened when the player pressed Start:
+**0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
+calls once a frame -- and waited. The log is the intro for twenty-four seconds
+and then a jump that only happened when the player pressed Start:
 
 ```
 [rr_dkc] aim: holding entrance $27 ... (handler=$0000 $050A=$0000 lives=$05)
@@ -684,8 +685,8 @@ That build stopped aiming thirty fields after the jump; the loader ran two
 seconds later, `$40` held whatever the intro left, and `$8082AC` supplied its own
 default: Jungle Hijinxs, the first level in the game.
 
-**0.14.70: black screen.** Aiming until the level runs was right, but skipping
-the intro by writing `$7E:001C` every field was not. The NMI prologue is
+**0.14.70: black screen.** Aiming until the level runs was right, but skipping the
+intro by writing `$7E:001C` every field was not. The NMI prologue is
 
 ```
 $A976  JML $80A97A
@@ -694,30 +695,49 @@ $A98B  JMP ($001C)
 $A98E  ... / LDA $051A / STA $2100 / REP #$30 / PLY / PLX / PLA / RTI
 ```
 
-so `$1C` is the frame switch: `$80A9` runs a frame (its body ends `LDA #$A98E /
-STA $1C` ... `LDA #$80A9 / STA $1C / WAI`), and `$A98E` is the do-nothing NMI that
-puts `$2100` back from `$051A`. Forcing `$1C = $80A9` one second after power-on
-ran the level start while the boot sequence was still going; `$8070` sets
-`$051A = $0080`, and the run ended with
-
-```
-[frame-state] inidisp=$80 tm=$00 bgmode=$00          for the whole run
-[wai_trace] entry=$B999C7 pc=$00C223 resume=$00C224 sp=$01FF
-```
-
-a blank screen, the CPU parked on a `WAI` loop, `$1C` left at `$A98E` and
-`$2100` restored to `$80` on every NMI for a hundred and sixty seconds.
+so `$1C` is the frame switch: `$80A9` runs a frame, `$A98E` is the do-nothing NMI
+that puts `$2100` back from `$051A`. Forcing `$1C = $80A9` one second after
+power-on ran the level start while the boot sequence was still going; `$8070`
+sets `$051A = $0080`, and the run ended with a blank screen, the CPU parked on a
+`WAI` loop (`pc=$00C223`, `sp=$01FF`) and `$1C` left at `$A98E`.
 
 **0.14.71: wait for the game, then take it.** The module writes `$1C` never, and
 starts nothing until the game is running its own frames -- `$1C == $80A9`, or a
 handler from the level tables already in `$0508`. That is the state the map's own
-A press runs in. Until then it reports itself every five seconds and gives up
-after a minute instead of starting a level the boot cannot survive:
+A press runs in; the level then loads and plays. The wait is the game's boot, and
+it reports itself:
 
 ```
 [rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 300 fields
-[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (jump 1)
 ```
+
+The boot sequence in the 0.14.71 log, one `wait:` line every five seconds:
+`$1C` = `$0000` -> `$BC9E` -> `$BC9E` -> `$F387` -> `$F848` -> `$E677`, and the
+level starts about twenty-five seconds after launch.
+
+**0.14.72: a run of stages is one process.** The launcher's auto-advance used to
+stop the game after every clear and start the next stage from scratch -- for DKC
+that meant the twenty-five second boot again, which is what "I completed the
+level and it restarted the game" was. Now every consecutive DKC stage after the
+current one is handed to the running process:
+
+```
+DKC gauntlet: 7 consecutive stage(s) play in this one process
+[rr_dkc] levels: 7 stage(s) in this process: $0D $01 $27 $A5 $40 $30 $68
+```
+
+Each clear is still one `[rr_dkc] level_complete`, the module arms the next
+entrance, and the next level starts from the map as soon as the level ends:
+
+```
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $01 (stage 2 of 7 in this process)
+[rr_dkc] level: entrance $01 (asked $01) handler=$9723 ... seq=2/7
+```
+
+The launcher counts those clears against its own stage list without stopping the
+game; the last stage of the run falls through to the ordinary path, which stops
+the process and launches whatever comes next.
 
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
@@ -755,10 +775,10 @@ every level, bonus room, Cranky's Cabin, Funky's Flights and Candy's Save Point
 in the game shares that 8-bit space. The forty the launcher chooses from are the
 `_Main` constants of the DKC disassembly
 ([Yoshifanatic1/Donkey-Kong-Country-1-Disassembly](https://github.com/Yoshifanatic1/Donkey-Kong-Country-1-Disassembly),
-`Misc_Defines_DKC1.asm`: `$16` Jungle Hijinxs, `$27` Mine Cart Madness, `$30`
-Tanked Up Trouble, `$E2` Really Gnawty Rampage), so a stage name in the log is
-the game's own level name. The aim holds `$3E`, `$40` and `$0527` -- the last is
-what makes the loader read `$3E` as an index into `$7EF9FC`, a level's continue
+`Misc_Defines_DKC1.asm`: `$16` Jungle Hijinxs, `$0D` Orang-utan Gang, `$27` Mine
+Cart Madness, `$E2` Really Gnawty Rampage), so a stage name in the log is the
+game's own level name. The aim holds `$3E`, `$40` and `$0527` -- the last is what
+makes the loader read `$3E` as an index into `$7EF9FC`, a level's continue
 barrel, instead of as an entrance -- on every field from the jump until the level
 is running. Lives are written once (`RR_DKC_LIVES`, default 5), because nothing
 has loaded a save file.
@@ -766,32 +786,31 @@ has loaded a save file.
 **The clear is `$057D` bit 4.** `$BCB912` is `LDA #$0010 / TSB $057D` on the exit
 door's first use, `$80E296` plays `!Define_DKC1_MusicID_BeatLevel` off it, and
 `$80CF21` clears it (`TRB #$0010`) on the way into a level, so it cannot be
-stale. Bit 0 of the same word is "an exit was taken" of any kind (`$B88383`).
-A clear ends the stage: the module does not jump back in, because the launcher is
-moving on. Anything else that leaves the level set -- the map, a game over, a
-level that ended -- starts the level again.
+stale -- which is also what stops one clear from firing twice. Bit 0 of the same
+word is "an exit was taken" of any kind (`$B88383`). A clear ends the stage only
+when the run has no stages left; otherwise it arms the next leaf and the next
+level starts. Anything else that leaves the level set -- the map, a game over, a
+level that ended without a clear -- starts the current level again.
 
-What the log says:
+What the log says (0.14.71, a real clear):
 
 ```
-[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$05)
-[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (jump 1)
-[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0001 $0527=$00 $0565=$16 slot0=$01 $057D=$0000 lives=$05
-[rr_dkc] state: entrance $27 handler=$9723 slot0=$01 $1E15=$0001 $057D=$0000 lives=$05 fields=600
-[rr_dkc] level_complete                                   ← the launcher advances
-[rr_dkc] level ended: handler=$82D2 $057D=$0011 (beat=1 exit=1) lives=$05 completed=1
+[rr_dkc] level: entrance $0D (asked $0D) handler=$9723 $1E15=$0041 $0527=$00 $0565=$16 slot0=$01 $057D=$0000 lives=$05
+[rr_dkc] state: entrance $0D handler=$9723 slot0=$81 $1E15=$0051 $057D=$0008 lives=$04 fields=1200
+[rr_dkc] level_complete
 ```
 
 `entrance` on the `level:` line is the value the game's own level dispatch is
 running on. `asked $27 MISMATCH` would mean the game replaced it; `$1E15` is
-`DATA_81D102[$40]` written by the loader (`$0001` for `$27`), and `$0565` is the
+`DATA_81D102[$40]` written by the loader (`$0041` for `$0D`), and `$0565` is the
 entrance an exit hands over to (`$0016` -- Jungle Hijinxs -- unless the level
 sets it).
 
-`tests/dkc_host_state_test.py` drives those transitions against a fake WRAM --
-a whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
+`tests/dkc_host_state_test.py` drives those transitions against a fake WRAM -- a
+whole intro that must be left alone, the wait, the `$1C == $80A9` handover, a
 pending start the game has not called yet, the init, the loader copying `$40`
-into `$3E`, the running level, the clear, the map after it, a game over, an
+into `$3E`, the running level, the clear, a run of stages advancing in place, the
+last stage of the run handing back, the map after a clear, a game over, an
 uncalled start and a boot that never finishes -- so a change to the module has to
 keep them. It reads the module out of the patch, so there is no second copy to
 drift.

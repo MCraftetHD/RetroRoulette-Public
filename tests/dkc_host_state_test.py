@@ -24,7 +24,10 @@ a fake WRAM, and drives the transitions a real run produces:
 * the exit door -- ``$057D`` bit 4, which is the clear, reported once;
 * the map after the clear -- no second jump, because the launcher is advancing;
 * a game over -- the handler leaves the level set with no clear, which is what
-  makes the module aim and start the level again.
+  makes the module aim and start the level again;
+* a run of consecutive stages (``RR_DKC_SEQUENCE``) -- a clear arms the next
+  entrance and the next level starts in the same process, exactly once per
+  ``$057D`` bit 4, and the last one hands the run back to the launcher.
 
 Run it directly (``python3 tests/dkc_host_state_test.py``) or through CTest.
 """
@@ -203,9 +206,52 @@ int main(void) {
   expect("an uncalled start gives up", s_rr_dkc.gave_up);
   expect("...after one jump", s_rr_dkc.jumps == 1);
 
-  /* 11. A game that never arms its frame routine: no level start at all. */
+  /* 11. A run of consecutive stages: RR_DKC_SEQUENCE means this process owns
+   *     more than one level, so a clear starts the next one instead of ending
+   *     the stage -- which is what "it restarted the game" was. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16", 1);
+  set_handler(0);
+  set_nmi(0x80A9);
+  for (int i = 0; i < 60; ++i) field();
+  expect("a sequence is taken from the environment", s_rr_dkc.seq_len == 2);
+  expect("...and the first entrance is armed", s_rr_dkc.target == 0x27);
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+  g_snes->ram[0x057D] = 0x0010;
+  field();
+  expect("the first clear does not end the stage", !s_rr_dkc.completed);
+  expect("...it arms the next entrance", s_rr_dkc.target == 0x16);
+  expect("...once", s_rr_dkc.seq_index == 1);
+  for (int i = 0; i < 10; ++i) field();
+  expect("a set bit cannot fire twice", s_rr_dkc.seq_index == 1);
+
+  /* The level ends, the map comes up, and the module starts the second stage
+   * in the same process -- no reboot, no intro. */
+  set_handler(MAP_HANDLER);
+  for (int i = 0; i < 60; ++i) field();
+  expect("the second stage starts by itself", s_rr_dkc.jumps == 2);
+  expect("...with the second entrance", g_snes->ram[0x003E] == 0x16);
+  set_handler(LEVEL_LOADER);
+  field();
+  set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x16;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+  expect("the second level is described", s_rr_dkc.level_logged);
+  g_snes->ram[0x057D] = 0x0010;
+  field();
+  expect("the last stage hands the run back to the launcher", s_rr_dkc.completed);
+
+  /* 12. A game that never arms its frame routine: no level start at all. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "", 1);
   set_handler(0);
   set_nmi(0xE677);
   for (int i = 0; i < 4000; ++i) field();
@@ -234,7 +280,8 @@ def main() -> int:
     module = module_source()
     for marker in ("rr_dkc_step(void) {", "RR_DKC_BEAT", "level_complete",
                    "RR_DKC_LEVEL_START", "RR_DKC_NMI", "RR_DKC_LEVEL_RUN",
-                   "RR_DKC_PENDING_MAX", "RR_DKC_WAIT_MAX", "rr_dkc_ready"):
+                   "RR_DKC_PENDING_MAX", "RR_DKC_WAIT_MAX", "rr_dkc_ready",
+                   "RR_DKC_SEQUENCE", "RR_DKC_SEQ_MAX"):
         if marker not in module:
             print(f"the DKC module is missing {marker!r}", file=sys.stderr)
             return 1

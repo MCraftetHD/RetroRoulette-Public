@@ -1633,6 +1633,27 @@ public:
                 const std::string expectedTitle = dkcCleared
                     ? "Donkey Kong Country" : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
+                    // A run of consecutive Donkey Kong Country stages lives in
+                    // one process: the module already started the next level,
+                    // so this clear only moves the launcher's own bookkeeping
+                    // and the game keeps running. The last stage of the run
+                    // falls through and is completed the usual way.
+                    if (dkcCleared && dkcSequenceLevelsLeft_ > 1 &&
+                        stage_ + 1 < stages_.size() && levelsCleared_ + 1 < goal_) {
+                        --dkcSequenceLevelsLeft_;
+                        ++stage_;
+                        ++levelsCleared_;
+                        gameSignalTriggered_ = false;
+                        sceneAdvanceTriggered_ = false;
+                        updateDisplay();
+                        writeDiagnosticMessage(QStringLiteral(
+                            "DKC level cleared · the running game starts the next "
+                            "stage (%1 left in this process, stage %2/%3)")
+                                                   .arg(static_cast<qulonglong>(dkcSequenceLevelsLeft_))
+                                                   .arg(stage_ + 1)
+                                                   .arg(stages_.size()));
+                        return;
+                    }
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
                     sceneAutoAdvanceTimer_.stop();
@@ -2892,21 +2913,25 @@ private:
                 if (stage_ == 0) {
                     s_usedDkcLevels.clear();
                 }
-                QVector<int> candidates;
-                for (int i = 0; i < kCount; ++i) {
-                    if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) {
-                        candidates.push_back(kDkcLevels[i].entrance);
-                    }
-                }
-                if (candidates.isEmpty()) {
-                    s_usedDkcLevels.clear();
+                const auto pickDkcLevel = [&]() {
+                    QVector<int> candidates;
                     for (int i = 0; i < kCount; ++i) {
-                        candidates.push_back(kDkcLevels[i].entrance);
+                        if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) {
+                            candidates.push_back(kDkcLevels[i].entrance);
+                        }
                     }
-                }
-                const int targetLevel = candidates.at(
-                    QRandomGenerator::global()->bounded(candidates.size()));
-                s_usedDkcLevels.insert(targetLevel);
+                    if (candidates.isEmpty()) {
+                        s_usedDkcLevels.clear();
+                        for (int i = 0; i < kCount; ++i) {
+                            candidates.push_back(kDkcLevels[i].entrance);
+                        }
+                    }
+                    const int picked = candidates.at(
+                        QRandomGenerator::global()->bounded(candidates.size()));
+                    s_usedDkcLevels.insert(picked);
+                    return picked;
+                };
+                const int targetLevel = pickDkcLevel();
                 const char *targetName = "";
                 for (int i = 0; i < kCount; ++i) {
                     if (kDkcLevels[i].entrance == targetLevel) {
@@ -2916,9 +2941,32 @@ private:
                 }
                 gameEnvironment.insert(QStringLiteral("RR_DKC_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
+                // Every consecutive Donkey Kong Country stage after this one is
+                // handed to the same process. The game's boot sequence is about
+                // twenty-five seconds, and stopping the game between levels is
+                // what "it restarted the game" was -- the module plays the run
+                // itself, reports each clear, and this side only counts them.
+                dkcSequenceLevelsLeft_ = 0;
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
                     gameEnvironment.insert(QStringLiteral("RR_DKC_AUTO_ADVANCE"),
                                            QStringLiteral("1"));
+                    QStringList sequence;
+                    sequence << QString::number(targetLevel, 16);
+                    for (qsizetype ahead = static_cast<qsizetype>(stage_) + 1;
+                         ahead < stages_.size() && sequence.size() < 64; ++ahead) {
+                        const int aheadGame = stages_.at(static_cast<size_t>(ahead)).gameIndex;
+                        if (aheadGame < 0 || static_cast<size_t>(aheadGame) >= games_.size()) break;
+                        if (games_.at(static_cast<size_t>(aheadGame)).title != "Donkey Kong Country") break;
+                        sequence << QString::number(pickDkcLevel(), 16);
+                    }
+                    dkcSequenceLevelsLeft_ = sequence.size();
+                    if (sequence.size() > 1) {
+                        gameEnvironment.insert(QStringLiteral("RR_DKC_SEQUENCE"),
+                                               sequence.join(QLatin1Char(',')));
+                        writeDiagnosticMessage(QStringLiteral(
+                            "DKC gauntlet: %1 consecutive stage(s) play in this one process")
+                                                   .arg(sequence.size()));
+                    }
                 }
                 writeDiagnosticMessage(QStringLiteral("DKC random level: 0x%1 %2 (gauntlet %3/%4)")
                                            .arg(QString::number(targetLevel, 16),
@@ -2970,6 +3018,7 @@ private:
         warioStartPhase_ = 0;
         warioClearDetector_.reset(-1);
         gameSignalTriggered_ = false;
+        dkcSequenceLevelsLeft_ = 0;
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
         expectedExit_ = true;
@@ -3168,6 +3217,10 @@ private:
     rr::ContraClearDetector contraClearDetector_;
     rr::CastlevaniaClearDetector castlevaniaClearDetector_;
     bool gameSignalTriggered_ = false;
+    // Stages this process owns: a run of consecutive Donkey Kong Country stages
+    // is played inside one running game. Zero when the current stage is the
+    // last of its run, which is the one-process-per-stage behaviour.
+    qsizetype dkcSequenceLevelsLeft_ = 0;
     bool experimentalAutoAdvance_ = false;
     bool sceneScreenshotPending_ = false;
     bool sceneAdvanceTriggered_ = false;
