@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-85` (launcher 0.14.80) hosts Donkey Kong Country the way
+`rr-interrupt-slice-86` (launcher 0.14.81) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Twelve runs, each one a step
+entrance, and each clear comes back as one line. Thirteen runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -994,6 +994,30 @@ The transition is never entered, so it cannot swallow the run. The map path is
 still there for the cases where the game *does* hand the map over (a game over,
 the first stage of a process): `$82D2` is never written, its frames get 90
 fields to settle, and a start the game replaces is asked for again.
+
+**0.14.81: the stage the clear moves the run into was a dead end.** 0.14.80 got
+the advance firing -- the 142542 log clears 1-2 (`$0C`) and is running 1-4
+(`$01`) one field short of a second later, in the same process:
+
+```
+14:32:38.213 [rr_dkc] level_complete
+14:32:38.407 [rr_dkc] advance: the game is running entrance $0C on its own (handler=$9723, after 12 fields) -- starting $01
+14:32:39.855 [rr_dkc] level: entrance $01 (asked $01) handler=$9723 ... $057D=$0010 lives=$05 seq=2/52
+```
+
+`$057D=$0010`: **the clear flag is still set at the start of the new stage.** The
+game re-arms it on the way into a level -- `$80CF21` is `TRB #$0010` on `$057D`,
+and `$80CF21` sits in the level entry -- and a stage started over the exit
+sequence never walks through that door, so the bit the exit door had just set
+stayed standing. The module reads a clear only once the bit has been seen clear
+(`beat_armed`), so it was never armed again: the level the run had been moved
+into could not be completed, and the run would have stopped there for good. The
+log has it in the very next report -- `$01` still `$057D=$0010` six hundred
+fields later -- and the player quit eleven seconds after the start.
+
+Every start now re-arms the flag, the way the game does, and the next clear is
+read like the first one. The whole point of the sequence is that the stages are
+consecutive: each clear has to be able to arm the one behind it.
 
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the

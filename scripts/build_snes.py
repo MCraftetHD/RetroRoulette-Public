@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-85"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-86"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3051,6 +3051,13 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * a level. The aim now stands on the load itself, so the boot's own load is
  * asked for the stage the run picked and 1-1 never comes up.
  *
+ * **Every stage re-arms the clear.** The exit door's bit (`$057D` bit 4) is
+ * cleared by the game on the way into a level (`$80CF21` is `TRB #$0010`), and
+ * a stage started over the exit sequence does not pass through it -- so the bit
+ * stays set, `beat_armed` (which needs it clear) never comes back, and the next
+ * clear is never read. The stage the run was moved into became a dead end; the
+ * flag is now re-armed with the start, which is what the game itself does.
+ *
  * **A cleared stage is left in a fifth of a second.** DKC's way back to the
  * world map does not complete in this host: after the exit door the game runs
  * the exit sequence and then drops into its sound-engine handshake -- `$8AB517`
@@ -3335,6 +3342,15 @@ static void rr_dkc_start(unsigned handler, const char *why) {
   s_rr_dkc.level_fields = 0;
   s_rr_dkc.state_fields = 0;
   s_rr_dkc.pending = 0;
+  /* The game re-arms its own clear flag on the way into a level -- `$80CF21` is
+   * `TRB #$0010` on `$057D` -- and a stage taken over the exit sequence never
+   * walks through that door: the bit the exit door set is still standing when
+   * the next level starts. `beat_armed` needs it clear, so it is never armed
+   * again and the next clear is never read: the level the run was sent into is
+   * a dead end. (The 142542 log has exactly that: `$01` started with
+   * `$057D=$0010` and still had it six hundred fields later.) Re-arm it here,
+   * the way the game would. */
+  g_snes->ram[RR_DKC_FLAGS] &= (uint8_t)~RR_DKC_BEAT;
   g_snes->ram[RR_DKC_HANDLER] = (uint8_t)(RR_DKC_LEVEL_START & 0xFFu);
   g_snes->ram[RR_DKC_HANDLER + 1] = (uint8_t)(RR_DKC_LEVEL_START >> 8);
   fprintf(stderr,
