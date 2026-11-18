@@ -2832,17 +2832,25 @@ private:
         const auto& game = games_.at(stage.gameIndex);
         QString executablePath = qs(game.executablePath);
         const QFileInfo binary(executablePath);
+        // Every way a stage can be refused is written to the log, so "the game
+        // never opened" can be answered from the log alone instead of guessed.
+        auto refuseLaunch = [this, &game](const QString& reason) {
+            writeDiagnosticMessage(QString("launch of %1 (level %2) refused: %3")
+                .arg(qs(game.title)).arg(stages_.at(stage_).gameLevel).arg(reason),
+                "launcher", true);
+            statusLabel_->setText(reason);
+        };
         if (game.buildFlavor != ss(buildFlavorFor(game))) {
-            statusLabel_->setText("Native build is out of date. Use REBUILD NATIVE beside this ROM in the launcher.");
+            refuseLaunch("Native build is out of date. Use REBUILD NATIVE beside this ROM in the launcher.");
             return;
         }
         if (!binary.exists()) {
-            statusLabel_->setText("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
+            refuseLaunch("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
             return;
         }
         QString mappingError;
         if (!prepareGamepadMappings(game, binary.absolutePath(), mappingError)) {
-            statusLabel_->setText(mappingError);
+            refuseLaunch(mappingError);
             return;
         }
         tetrisCountdownTimer_.stop();
@@ -2909,7 +2917,7 @@ private:
         QString runtimeRom;
         QString runtimeRomError;
         if (!prepareRuntimeRom(game, runtimeRom, runtimeRomError)) {
-            statusLabel_->setText(runtimeRomError);
+            refuseLaunch(runtimeRomError);
             return;
         }
         QStringList arguments{runtimeRom};
@@ -2920,7 +2928,7 @@ private:
             QString runnerConfig;
             QString configError;
             if (!prepareRunnerConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds, runnerConfig, configError)) {
-                statusLabel_->setText(configError);
+                refuseLaunch(configError);
                 return;
             }
             arguments << "--config" << runnerConfig;
@@ -2933,7 +2941,7 @@ private:
             QString inputPath;
             QString inputError;
             if (!prepareRuntimeInput(game, stage, inputPath, inputError)) {
-                statusLabel_->setText(inputError);
+                refuseLaunch(inputError);
                 return;
             }
             // --input forces NESRecomp's host into headless mode (600 frames
@@ -3262,6 +3270,10 @@ private:
             }
         }
         process_.setProcessEnvironment(gameEnvironment);
+        // The line that answers "did the game even start?" from a log.
+        writeDiagnosticMessage(QString("launching %1 (level %2): %3 %4")
+            .arg(qs(game.title)).arg(stage.gameLevel)
+            .arg(binary.absoluteFilePath(), process_.arguments().join(QLatin1Char(' '))));
         process_.start();
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
