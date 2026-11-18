@@ -123,13 +123,23 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
         } else if (games[gameIndex].title == "Dr. Mario") {
-            // The exact European ROM accepts levels 0..20. Bias a randomized
-            // selection toward later virus levels as the roulette run advances.
+            // The exact European ROM accepts levels 0..20, and each level adds
+            // four viruses: 4 on level 0, 84 on level 20. The ramp opens at
+            // level 4 (20 viruses) instead of 0 so a run stops dealing out the
+            // empty bottle at the easy end -- that was 22% of first stages and
+            // in 37% of ten-stage runs -- and it still reaches level 20 on the
+            // last stage. The spread is three levels wide rather than four, so
+            // a draw sits near the ramp instead of drifting down towards 0.
             std::vector<double> levelWeights;
             levelWeights.reserve(21);
-            const double targetLevel = rampProgress * 20.0;
+            const double targetLevel = 4.0 + rampProgress * 16.0;
+            // Levels 0 and 1 (4 and 8 viruses) are not dealt out at all. Level
+            // 0 was what the run kept landing on at the easy end of the ramp.
+            constexpr int kDrMarioFloor = 2;
             for (int level = 0; level <= 20; ++level)
-                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 4.0));
+                levelWeights.push_back(level < kDrMarioFloor
+                    ? 0.0
+                    : std::exp(-std::abs(level - targetLevel) / 3.0));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
         } else if (games[gameIndex].title == "Super Mario Bros.") {
