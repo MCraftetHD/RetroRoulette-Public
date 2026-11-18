@@ -654,6 +654,70 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 `id=` `$13C1`, `game=` `$0D9B`, `fade=` `$0DAE`/`$0DAF`/`$0DB0`, and `$1493`/
 `$0DD5` — because a load that never becomes a level is decided entirely by them.
 
+### Donkey Kong Country: one entrance per stage, and `$057D` bit 4
+
+`rr-interrupt-slice-73` (launcher 0.14.66) hosts Donkey Kong Country the way
+Super Mario World is hosted: the launcher picks a level, the runtime puts it in
+front of the level loader, and a clear comes back as one line.
+
+**The pick is an entrance ID.** `$7E:003E` is the byte the loader reads, and
+every level, bonus room, Cranky's Cabin, Funky's Flights and Candy's Save Point
+in the game shares that 8-bit space. The forty the launcher chooses from are the
+`_Main` constants of the DKC disassembly
+([Yoshifanatic1/Donkey-Kong-Country-1-Disassembly](https://github.com/Yoshifanatic1/Donkey-Kong-Country-1-Disassembly),
+`Misc_Defines_DKC1.asm` and `Routine_Macros_DKC1.asm`), so a stage name in the
+log is the game's own level.
+
+Two writes, because the loader has two paths:
+
+```
+$8082A2  LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E     the file/boot path
+$8082B0  LDX $3E / LDA $7EF9FC,X / STA $3E             the map's path
+```
+
+The map's path runs when `$0527` is set — `$80E165` is `LDA #$0001 / STA $0527`
+on the way into the map, and the loader clears it. The other path copies `$40`
+("ID of last exit taken") over `$3E`. So the module holds `$3E`, `$40` and
+`$0527` together until a level is running: whichever path the loader takes, it
+lands on the target, and the map's own post-clear bookkeeping (`$80E225` reads
+`$40` back to place DK) is never fighting a module still writing.
+
+**"A level is running" is sprite slot 0**, not a mode byte. `$7E:0000` holds
+`NorSpr01_DonkeyKong` ($01) or `NorSpr02_DiddyKong` ($02) while a level plays,
+and `OWSpr10_MapDK` ($10) or `OWSpr12_MapDiddy` ($12) on the world map. `$050A`
+looks like the mode byte and is not: `$8081C9` is `STA $050A / STZ $050C`
+resolving a per-frame handler from a table based at `$050A`, the map's table is
+`DATA_8081EF` in this Rev 2 image (`$81F1` in v1.0; `$C0:81B8` is `LDA #$81EF`),
+and only the continue-barrel path `$8081B6` ever installs it. A level that ends
+returns to the map with the level's own table still in `$050A`, so an aim keyed
+off `$050A` would never stop. `$050A` stays in every trace line as the mode a
+reader can recognise.
+
+**The clear is `$057D` bit 4.** `$BCB912` is `LDA #$0010 / TSB $057D` on the exit
+door's first use, `$80E296` plays `!Define_DKC1_MusicID_BeatLevel` off it, and
+`$80CF21` clears it (`TRB #$0010`) on the way into a level, so it cannot be
+stale. Bit 0 of the same word is "an exit was taken" of any kind (`$B88383`);
+the title screen uses the whole word as a cheat-code counter, which is why the
+report also requires a level to have started under the aim.
+
+What the log says:
+
+```
+[rr_dkc] aim: no Kong in slot 0 (slot0=$00 $050A=$81E1), holding entrance $A5 in $003E/$0040 with $0527 clear
+[rr_dkc] level: asked $A5 -> entrance $A5, slot0=$01 ($050A=$81E1) $1E15=$0004 $057D=$0000 lives=$04
+[rr_dkc] state: entrance $A5 slot0=$01 $050A=$81E1 $1E15=$0004 $057D=$0000 lives=$04 fields=600
+[rr_dkc] level_complete                                  ← the launcher advances
+[rr_dkc] level ended: slot0=$10 $057D=$0011 (beat=1 exit=1) lives=$04 completed=1
+```
+
+`tests/dkc_host_state_test.py` drives exactly these transitions against a fake
+WRAM -- the aim, the stop, the clear, the return to the map, and a death that
+must stay quiet -- so a change to the module has to keep them.
+
+`level_complete` needs `RR_DKC_AUTO_ADVANCE=1`, which the launcher sets when the
+experimental auto-advance is on. Without it the module still injects and still
+traces, and the clear stays manual.
+
 ### A clear is recorded in the field the level leaves
 
 `rr-interrupt-slice-71` (launcher 0.14.64) is the auto-advance regression slice

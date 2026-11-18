@@ -1599,7 +1599,11 @@ public:
             if (experimentalAutoAdvance_ && game.title != "Tetris") {
                 resetSceneAutoAdvance();
                 if (game.console == "SNES") {
-                    statusLabel_->setText(statusLabel_->text() + " · no SNES completion signal is verified; clear manually");
+                    const bool hosted = game.title == "Super Mario World" ||
+                        game.title == "Donkey Kong Country";
+                    statusLabel_->setText(statusLabel_->text() +
+                        (hosted ? " · Experimental RAM level-clear detection"
+                                : " · no SNES completion signal is verified; clear manually"));
                 } else if (gameSpecificAutoAdvanceActive(stage, game)) {
                     statusLabel_->setText(statusLabel_->text() + " · Experimental game-specific RAM clear detection");
                 } else {
@@ -1612,16 +1616,25 @@ public:
         connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
             const QByteArray output = process_.readAllStandardOutput();
             writeDiagnosticOutput(output, "native game stdout");
-            if (output.contains("[rr_smw] level_complete") &&
+            // Both hosted SNES titles report a clear the same way, from the
+            // guest's own RAM: SMW's goaltape/exit bytes and DKC's $057D bit 4.
+            // The marker names the title so a log can never confuse them.
+            const bool smwCleared = output.contains("[rr_smw] level_complete");
+            const bool dkcCleared = output.contains("[rr_dkc] level_complete");
+            if ((smwCleared || dkcCleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
-                if (st.gameIndex < games_.size() &&
-                    games_.at(st.gameIndex).title == "Super Mario World") {
+                const QString clearedTitle = st.gameIndex < games_.size()
+                    ? games_.at(st.gameIndex).title : QString();
+                const QString expectedTitle = dkcCleared
+                    ? QStringLiteral("Donkey Kong Country")
+                    : QStringLiteral("Super Mario World");
+                if (clearedTitle == expectedTitle) {
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
                     sceneAutoAdvanceTimer_.stop();
-                    statusLabel_->setText("Super Mario World · level cleared · advancing");
+                    statusLabel_->setText(clearedTitle + " · level cleared · advancing");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -1660,9 +1673,12 @@ public:
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else if (games_.at(stage.gameIndex).console == "SNES") {
-                    statusLabel_->setText("SNES game running · use its own controls and pause menu; acknowledge level clears manually");
-                    if (experimentalAutoAdvance_)
-                        statusLabel_->setText(statusLabel_->text() + " · no verified SNES detector is available");
+                    const auto& snesGame = games_.at(stage.gameIndex);
+                    const bool hosted = snesGame.title == "Super Mario World" ||
+                        snesGame.title == "Donkey Kong Country";
+                    statusLabel_->setText(hosted
+                        ? QString("%1 · hosted level; the launcher advances when the game reports the clear").arg(snesGame.title)
+                        : QStringLiteral("SNES game running · use its own controls and pause menu; acknowledge level clears manually"));
                 }
                 else
                     statusLabel_->setText("Native game running");
@@ -2818,6 +2834,89 @@ private:
                 // and then a death is a death. RR_SMW_LIVES overrides the count
                 // from the environment for anyone tuning it by hand.
                 writeDiagnosticMessage(QStringLiteral("SMW random level: 0x%1 %2 (gauntlet %3/%4)")
+                                           .arg(QString::number(targetLevel, 16),
+                                                QString::fromLatin1(targetName))
+                                           .arg(stage_ + 1)
+                                           .arg(stages_.size()));
+            } else if (game.title == "Donkey Kong Country") {
+                // DKC's level a stage plays is an ENTRANCE ID, the byte the
+                // loader reads from $7E:003E. The forty below are the game's
+                // own, taken from the disassembly's !Define_DKC1_EntranceID_*
+                // constants (Yoshifanatic1/Donkey-Kong-Country-1-Disassembly,
+                // Misc_Defines_DKC1.asm) -- not from the bonus rooms, the
+                // "from Save" restarts, the Cranky's Cabin / Funky's Flights /
+                // Candy's Save Point buildings or the debug rooms, which share
+                // the same 8-bit space and would load a room whose exit is not
+                // the level's exit. World and number are the game's own.
+                struct DkcLevel {
+                    int entrance;
+                    const char *name;
+                };
+                static const DkcLevel kDkcLevels[] = {
+                    // Kongo Jungle
+                    {0x16, "1-1 Jungle Hijinxs"}, {0x0C, "1-2 Ropey Rampage"},
+                    {0x01, "1-4 Reptile Rumble"}, {0xBF, "1-5 Coral Capers"},
+                    {0x17, "1-7 Barrel Cannon Canyon"}, {0xE0, "1-9 Very Gnawty's Lair"},
+                    // Monkey Mines
+                    {0xD9, "2-1 Winky's Walkway"}, {0x2E, "2-2 Mine Cart Carnage"},
+                    {0x07, "2-3 Bouncy Bonanza"}, {0x31, "2-4 Stop & Go Station"},
+                    {0x42, "2-7 Millstone Mayhem"}, {0xE1, "2-9 Necky's Nuts"},
+                    // Vine Valley
+                    {0xA5, "3-1 Vulture Culture"}, {0xA4, "3-2 Tree Top Town"},
+                    {0xD0, "3-4 Forest Frenzy"}, {0x43, "3-5 Temple Tempest"},
+                    {0x0D, "3-7 Orang-utan Gang"}, {0xDE, "3-9 Clam City"},
+                    {0xE5, "3-10 Bumble B Rumble"},
+                    // Gorilla Glacier
+                    {0x24, "4-1 Snow Barrel Blast"}, {0x6D, "4-2 Slip Slide Ride"},
+                    {0xA7, "4-3 Ice Age Alley"}, {0x3E, "4-4 Croctopus Chase"},
+                    {0x14, "4-6 Torchlight Trouble"}, {0xCE, "4-9 Rope Bridge Rumble"},
+                    {0xE2, "4-10 Really Gnawty Rampage"},
+                    // Kremkroc Industries Inc.
+                    {0x40, "5-1 Oil Drum Alley"}, {0x2F, "5-2 Trick Track Trek"},
+                    {0x18, "5-3 Elevator Antics"}, {0x22, "5-4 Poison Pond"},
+                    {0x27, "5-6 Mine Cart Madness"}, {0x41, "5-8 Blackout Basement"},
+                    {0xE3, "5-9 Boss Dumb Drum"},
+                    // Chimp Caverns
+                    {0x30, "6-1 Tanked Up Trouble"}, {0x12, "6-2 Manic Mincers"},
+                    {0x0A, "6-3 Misty Mine"}, {0x36, "6-5 Loopy Lights"},
+                    {0x2B, "6-7 Platform Perils"}, {0xE4, "6-9 Necky's Revenge"},
+                    // Gangplank Galleon
+                    {0x68, "7-1 Gangplank Galleon"}
+                };
+                constexpr int kCount = sizeof(kDkcLevels) / sizeof(kDkcLevels[0]);
+                static QSet<int> s_usedDkcLevels;
+                if (stage_ == 0) {
+                    s_usedDkcLevels.clear();
+                }
+                QVector<int> candidates;
+                for (int i = 0; i < kCount; ++i) {
+                    if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) {
+                        candidates.push_back(kDkcLevels[i].entrance);
+                    }
+                }
+                if (candidates.isEmpty()) {
+                    s_usedDkcLevels.clear();
+                    for (int i = 0; i < kCount; ++i) {
+                        candidates.push_back(kDkcLevels[i].entrance);
+                    }
+                }
+                const int targetLevel = candidates.at(
+                    QRandomGenerator::global()->bounded(candidates.size()));
+                s_usedDkcLevels.insert(targetLevel);
+                const char *targetName = "";
+                for (int i = 0; i < kCount; ++i) {
+                    if (kDkcLevels[i].entrance == targetLevel) {
+                        targetName = kDkcLevels[i].name;
+                        break;
+                    }
+                }
+                gameEnvironment.insert(QStringLiteral("RR_DKC_TARGET_LEVEL"),
+                                       QString::number(targetLevel, 16));
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_DKC_AUTO_ADVANCE"),
+                                           QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral("DKC random level: 0x%1 %2 (gauntlet %3/%4)")
                                            .arg(QString::number(targetLevel, 16),
                                                 QString::fromLatin1(targetName))
                                            .arg(stage_ + 1)

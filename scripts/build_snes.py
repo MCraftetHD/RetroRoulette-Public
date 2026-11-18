@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-72"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-73"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -2924,6 +2924,254 @@ static void rr_smw_step(void) {
 """,
     )
 
+def patch_framework_dkc_host(framework: pathlib.Path) -> None:
+    """Hosted Donkey Kong Country: one level per stage, and one report line.
+
+    DKC has no translevel byte and no overworld position table of the kind
+    Super Mario World has. What it has is an ENTRANCE ID: `$7E:003E` is the byte
+    the level loader reads, and every level, bonus room, Cranky's Cabin and
+    save point of the game shares that 8-bit space (the disassembly's
+    !Define_DKC1_EntranceID_* constants name all of it; the forty levels the
+    launcher picks from are the `_Main` ones).
+
+    Two writes make a stage's level the one the loader loads, and the reason
+    there are two is `$00:80827B`:
+
+      $8082A2  LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E     the file/boot path
+      $8082B0  LDX $3E / LDA $7EF9FC,X / STA $3E             the map's path
+
+    The map's path runs when `$0527` is set -- `$80E165` is `LDA #$0001 / STA
+    $0527` on the way into the map, and it is the "the map named an entrance"
+    flag, cleared by the loader. The other path overwrites `$3E` with `$40`, the
+    "ID of last exit taken" byte the map also carries. So this holds `$3E`,
+    `$40` and `$0527` together while the world map is up: whichever path the
+    loader takes, it lands on the target. `$3F` is cleared with `$3E` because
+    the map's path reads them as one 16-bit index.
+
+    "A level is running" is sprite slot 0: `$7E:0000` holds
+    `NorSpr01_DonkeyKong` ($01) or `NorSpr02_DiddyKong` ($02) in a level and
+    `OWSpr10_MapDK` ($10) / `OWSpr12_MapDiddy` ($12) on the map. `$050A` looks
+    like the mode byte and is not one: `$8081C9` is `STA $050A / STZ $050C`
+    resolving a per-frame handler from a table based at `$050A`, the map's table
+    is `DATA_8081EF` in this Rev 2 image (`$81F1` in v1.0 -- `$C0:81B8` is
+    `LDA #$81EF`), and only the continue-barrel path `$8081B6` installs it, so a
+    level that ends leaves the level's own table in `$050A`. The module reads it
+    for the trace only.
+
+    A clear is `$057D` bit 4. `$BCB912` sets it (`LDA #$0010 / TSB $057D`) on the
+    exit door's first use, and `$80E296` plays
+    `!Define_DKC1_MusicID_BeatLevel` off it; `$80CF21` clears it (`TRB #$0010`)
+    on the way into a level, so it cannot be stale. Bit 0 of the same word is
+    "an exit was taken" of any kind (`$B88383`), and the title screen uses the
+    whole word as a cheat-code counter -- which is why the report needs the map
+    handler to have been left behind and a level to have started under this
+    module's aim.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    module = r'''/* ── Retro Roulette: hosted Donkey Kong Country ─────────────────────────────
+ *
+ * The launcher names one entrance per stage (RR_DKC_TARGET_LEVEL), and the
+ * module holds it in front of the level loader until a level is running. See
+ * patch_framework_dkc_host in scripts/build_snes.py for the ROM addresses.
+ *
+ * "A level is running" is sprite slot 0 holding a Kong: NorSpr01_DonkeyKong
+ * ($01) or NorSpr02_DiddyKong ($02), against OWSpr10_MapDK ($10) and
+ * OWSpr12_MapDiddy ($12) on the world map. $050A is not that test, and the
+ * reason is worth writing down: $8081C9 is `STA $050A / STZ $050C` resolving a
+ * per-frame handler from a table based at $050A; DATA_8081EF in this Rev 2
+ * image ($81F1 in v1.0, two bytes lower) is the map's table, and only the
+ * continue-barrel path ($8081B6) ever installs it -- a level that ends returns
+ * to the map with the level's own table still in $050A. It stays in the trace
+ * because it names the mode for a reader, not because the module branches on it.
+ *
+ * One aim per process: a gauntlet stage is one level, so the writes stop the
+ * field a level starts. That also keeps the module out of the map's post-clear
+ * bookkeeping -- $80E225 reads $40 back to place DK on the map, and a module
+ * still writing it there would move him.
+ */
+
+#define RR_DKC_ENTRANCE      0x003Eu  /* $80CF21: the byte the loader reads   */
+#define RR_DKC_ENTRANCE_HI   0x003Fu  /* ...and the high half of its index    */
+#define RR_DKC_EXIT_ID       0x0040u  /* "ID of last exit taken", same byte   */
+#define RR_DKC_MAP_ASK       0x0527u  /* $80E165: read by $80827B alone       */
+#define RR_DKC_HANDLER_BASE  0x050Au  /* $8081C9: which handler table, trace  */
+#define RR_DKC_FLAGS         0x057Du  /* the game's global flag word          */
+#define RR_DKC_BEAT          0x0010u  /* $BCB912: this level's exit was used  */
+#define RR_DKC_LEVEL_FLAGS   0x1E15u  /* $80827B: the level header's flags    */
+#define RR_DKC_LIVES         0x0575u  /* the life counter, for the trace      */
+#define RR_DKC_SLOT0         0x0000u  /* sprite slot 0: the Kong, or MapDK    */
+#define RR_DKC_KONG_DK       0x01u    /* NorSpr01_DonkeyKong                  */
+#define RR_DKC_KONG_DIDDY    0x02u    /* NorSpr02_DiddyKong                   */
+#define RR_DKC_STATE_FIELDS  600u     /* one state line every ten seconds     */
+#define RR_DKC_AIM_FIELDS    1800u    /* thirty seconds of aiming, then say so */
+
+typedef struct RrDkc {
+  bool loaded;            /* the environment has been read                 */
+  bool enabled;           /* the launcher named an entrance                */
+  bool auto_advance;      /* report a clear so the launcher can move on    */
+  int  target;            /* the entrance this stage plays, 0..$FF         */
+  bool aim_logged;        /* the aim has been reported once                */
+  bool aim_warned;        /* ...and the thirty-second warning has been     */
+  unsigned aim_fields;    /* fields the aim has been written               */
+  bool level_started;     /* a Kong is in sprite slot 0                    */
+  bool ended_logged;      /* the frame the Kong left slot 0 has been said  */
+  bool beat_armed;        /* $057D bit 4 was clear while the level ran     */
+  bool completed;         /* a clear has been reported                     */
+  unsigned level_fields;  /* fields the level has been given               */
+  unsigned state_fields;  /* fields since the last state line              */
+} RrDkc;
+
+static RrDkc s_rr_dkc;
+
+static void rr_dkc_step(void);
+
+static unsigned rr_dkc_word(uint16_t address) {
+  return (unsigned)g_snes->ram[address] | ((unsigned)g_snes->ram[address + 1] << 8);
+}
+
+static bool rr_dkc_in_level(void) {
+  const uint8_t slot = g_snes->ram[RR_DKC_SLOT0];
+  return slot == RR_DKC_KONG_DK || slot == RR_DKC_KONG_DIDDY;
+}
+
+static void rr_dkc_load(void) {
+  const char *env;
+  if (s_rr_dkc.loaded) return;
+  s_rr_dkc.loaded = true;
+  s_rr_dkc.target = -1;
+  env = getenv("RR_DKC_TARGET_LEVEL");
+  if (env && *env) {
+    char *end = NULL;
+    const long value = strtol(env, &end, 16);
+    if (end != env && value >= 0 && value <= 0xFF) s_rr_dkc.target = (int)value;
+  }
+  s_rr_dkc.enabled = s_rr_dkc.target >= 0;
+  if (!s_rr_dkc.enabled) return;
+  env = getenv("RR_DKC_AUTO_ADVANCE");
+  s_rr_dkc.auto_advance = env && *env && strcmp(env, "0") != 0;
+}
+
+static void rr_dkc_step(void) {
+  unsigned handler_base;
+  unsigned flags;
+  bool in_level;
+
+  rr_dkc_load();
+  if (!s_rr_dkc.enabled) return;
+  in_level = rr_dkc_in_level();
+  handler_base = rr_dkc_word(RR_DKC_HANDLER_BASE);
+  flags = rr_dkc_word(RR_DKC_FLAGS);
+
+  if (!s_rr_dkc.level_started) {
+    if (!in_level) {
+      /* $8082A2 is `LDA $3E / JSL $BCBAAD / LDA $40 / STA $3E`, and $80806F --
+       * the level start the map's A press reaches through $80CF21 -- reads $3E
+       * itself after `LDA $3E / STA $40`. Both bytes, one value, either path.
+       * $0527 is cleared because it is the only thing that makes $80827B treat
+       * $3E as an index into $7EF9FC (a level's continue-barrel entrance)
+       * instead of as an entrance. */
+      g_snes->ram[RR_DKC_ENTRANCE] = (uint8_t)s_rr_dkc.target;
+      g_snes->ram[RR_DKC_ENTRANCE_HI] = 0x00u;
+      g_snes->ram[RR_DKC_EXIT_ID] = (uint8_t)s_rr_dkc.target;
+      g_snes->ram[RR_DKC_MAP_ASK] = 0x00u;
+      if (!s_rr_dkc.aim_logged) {
+        s_rr_dkc.aim_logged = true;
+        fprintf(stderr,
+                "[rr_dkc] aim: no Kong in slot 0 (slot0=$%02X $050A=$%04X), holding "
+                "entrance $%02X in $003E/$0040 with $0527 clear\n",
+                (unsigned)g_snes->ram[RR_DKC_SLOT0], handler_base,
+                (unsigned)s_rr_dkc.target);
+        fflush(stderr);
+      }
+      ++s_rr_dkc.aim_fields;
+      if (s_rr_dkc.aim_fields == RR_DKC_AIM_FIELDS && !s_rr_dkc.aim_warned) {
+        s_rr_dkc.aim_warned = true;
+        fprintf(stderr,
+                "[rr_dkc] aim: still no Kong after %u fields (slot0=$%02X) -- no "
+                "level has started\n",
+                s_rr_dkc.aim_fields, (unsigned)g_snes->ram[RR_DKC_SLOT0]);
+        fflush(stderr);
+      }
+    } else if (s_rr_dkc.aim_fields > 0) {
+      /* The aim took: a Kong is in slot 0, which is the level. What the loader
+       * made of the aim is in $3E, and that is the number worth reporting. */
+      s_rr_dkc.level_started = true;
+      s_rr_dkc.beat_armed = (flags & RR_DKC_BEAT) == 0;
+      fprintf(stderr,
+              "[rr_dkc] level: asked $%02X -> entrance $%02X, slot0=$%02X "
+              "($050A=$%04X) $1E15=$%04X $057D=$%04X lives=$%02X\n",
+              (unsigned)s_rr_dkc.target, (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+              (unsigned)g_snes->ram[RR_DKC_SLOT0], handler_base,
+              rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
+              (unsigned)g_snes->ram[RR_DKC_LIVES]);
+      fflush(stderr);
+    }
+    return;
+  }
+
+  if (!in_level) {
+    if (!s_rr_dkc.ended_logged) {
+      s_rr_dkc.ended_logged = true;
+      fprintf(stderr,
+              "[rr_dkc] level ended: slot0=$%02X $057D=$%04X (beat=%u exit=%u) "
+              "lives=$%02X completed=%u\n",
+              (unsigned)g_snes->ram[RR_DKC_SLOT0], flags,
+              (flags & RR_DKC_BEAT) ? 1u : 0u,
+              (flags & 0x0001u) ? 1u : 0u,
+              (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.completed ? 1u : 0u);
+      fflush(stderr);
+    }
+    return;
+  }
+
+  ++s_rr_dkc.level_fields;
+  if (!(flags & RR_DKC_BEAT)) s_rr_dkc.beat_armed = true;
+  if (s_rr_dkc.auto_advance && s_rr_dkc.beat_armed && !s_rr_dkc.completed &&
+      (flags & RR_DKC_BEAT)) {
+    s_rr_dkc.completed = true;
+    printf("[rr_dkc] level_complete\n");
+    fflush(stdout);
+  }
+  if (++s_rr_dkc.state_fields >= RR_DKC_STATE_FIELDS) {
+    s_rr_dkc.state_fields = 0;
+    fprintf(stderr,
+            "[rr_dkc] state: entrance $%02X slot0=$%02X $050A=$%04X $1E15=$%04X "
+            "$057D=$%04X lives=$%02X fields=%u\n",
+            (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+            (unsigned)g_snes->ram[RR_DKC_SLOT0], handler_base,
+            rr_dkc_word(RR_DKC_LEVEL_FLAGS), flags,
+            (unsigned)g_snes->ram[RR_DKC_LIVES], s_rr_dkc.level_fields);
+    fflush(stderr);
+  }
+}
+
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_smw_step();
+""",
+        """  rr_smw_step();
+  rr_dkc_step();
+""",
+    )
+
+
 def patch_framework_interrupt_slice(framework: pathlib.Path) -> None:
     """Bound a host-invoked interrupt handler to one field and continue it.
 
@@ -5047,6 +5295,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_apu_port_ring(temporary)
     patch_framework_guest_heartbeat(temporary)
     patch_framework_smw_host(temporary)
+    patch_framework_dkc_host(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)

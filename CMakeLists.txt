@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.14.65 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.14.66 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,6 +86,16 @@ if(BUILD_TESTING)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME roulette-core COMMAND roulette-core-test)
+  # The hosted SNES modules are C that scripts/build_snes.py writes into the
+  # pinned host, so there is no library to link a C++ test against. This test
+  # reads the module out of the patch and drives its state machine against a
+  # fake WRAM; it needs Python and a C compiler, and skips itself when either
+  # is missing rather than failing a build that never had them.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME dkc-host-state
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dkc_host_state_test.py)
+  endif()
 endif()
 
 install(TARGETS retro-roulette RUNTIME DESTINATION bin)
