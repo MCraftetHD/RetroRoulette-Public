@@ -25,9 +25,15 @@ a fake WRAM, and drives the transitions a real run produces:
 * the map after the clear -- no second jump, because the launcher is advancing;
 * a game over -- the handler leaves the level set with no clear, which is what
   makes the module aim and start the level again;
-* the world map -- which runs the same ``$9723`` a level runs -- must not be
-  taken for a level of the module's: a stage is started over the game's own
-  level, which is what "all the other times it send me into 1-1" was;
+* the game's own level start -- ``$822C`` then ``$8279``, one field each, where
+  ``LDA $40 / STA $3E`` decides the entrance and ``$16`` (Jungle Hijinxs) is the
+  zero default: a stage that is owed is asked for *there*, so the boot's own 1-1
+  is never played first -- "it shouldent need to complete 1-1";
+* the map's own load -- ``$82D2`` is the same ``LDA $40 / STA $3E`` with ``$40``
+  the square the Kong stands on, so nothing is written on it: a stage asked for
+  there is "a level square which was not a level";
+* the world map's frames -- the same ``$9723`` a level runs -- where the stage
+  is started from the map once it is up, which is its own A press;
 * a run of consecutive stages (``RR_DKC_SEQUENCE``) -- a clear arms the next
   entrance and the next level starts in the same process, exactly once per
   ``$057D`` bit 4, and the last one hands the run back to the launcher.
@@ -217,19 +223,35 @@ int main(void) {
   for (int i = 0; i < 120; ++i) field();
   expect("a clear is not followed by another start", s_rr_dkc.jumps == 1);
 
-  /* 9. A game over, on a fresh process: the map handler is itself proof the game
-   *    is running, so the aim and a second start follow. */
+  /* 9. A game over, on a fresh process. The map's load is never written (its
+   *    `$40` is the square the Kong stands on), and the map coming up without a
+   *    clear is the stage's end too: the stage is started from the map's own
+   *    frames, exactly as its A press would start it. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   set_handler(MAP_HANDLER);
   set_nmi(0x80A9);
+  g_snes->ram[0x003E] = 0x16;         /* the square the Kong is standing on */
+  g_snes->ram[0x0040] = 0x16;
+  for (int i = 0; i < 70; ++i) field();
+  expect("the map's load is left alone", g_snes->ram[0x003E] == 0x16 &&
+                                        g_snes->ram[0x0040] == 0x16);
+  expect("...and nothing is started on it", s_rr_dkc.jumps == 0);
+  expect("...it is reported", s_rr_dkc.map_logged);
+  set_handler(LEVEL_RUN);             /* the map's own frames */
   for (int i = 0; i < 70; ++i) field();
   expect("the first start happens", s_rr_dkc.jumps == 1);
+  expect("...with the stage's entrance", g_snes->ram[0x003E] == 0x27);
   set_handler(LEVEL_LOADER);
-  for (int i = 0; i < 10; ++i) field();
+  field();
   set_handler(LEVEL_RUN);
+  g_snes->ram[0x003E] = 0x27;
   for (int i = 0; i < 10; ++i) field();
+  expect("the stage is the run's", s_rr_dkc.started);
   set_handler(MAP_HANDLER);           /* the Kong ran out of lives */
+  for (int i = 0; i < 70; ++i) field();
+  expect("a game over is not written into the map", s_rr_dkc.jumps == 1);
+  set_handler(LEVEL_RUN);
   for (int i = 0; i < 70; ++i) field();
   expect("a game over is started again", s_rr_dkc.jumps == 2);
   expect("...and a clear was never reported", !s_rr_dkc.completed);
@@ -273,9 +295,13 @@ int main(void) {
   expect("a set bit cannot fire twice", s_rr_dkc.seq_index == 1);
 
   /* The level ends, the map comes up, and the module starts the second stage
-   * in the same process -- no reboot, no intro. */
+   * in the same process -- no reboot, no intro. The map's own load is left
+   * alone; the start comes off the map's frames a second later. */
   set_handler(MAP_HANDLER);
-  for (int i = 0; i < 60; ++i) field();
+  for (int i = 0; i < 10; ++i) field();
+  expect("the map is not written", s_rr_dkc.jumps == 1);
+  set_handler(LEVEL_RUN);
+  for (int i = 0; i < 70; ++i) field();
   expect("the second stage starts by itself", s_rr_dkc.jumps == 2);
   expect("...with the second entrance", g_snes->ram[0x003E] == 0x16);
   set_handler(LEVEL_LOADER);
@@ -370,32 +396,55 @@ int main(void) {
   expect("...with the next entrance", g_snes->ram[0x003E] == 0x16);
   expect("...and no hold is logged", !s_rr_dkc.hold_logged);
 
-  /* 15. The map is not a level. DKC's world map runs the same `$9723` a level
-   *     runs (`$81F0 = {$82D2, $9723}`), and its boot load of the map -- and of
-   *     the level its A press picks -- goes through the level tables. Taking
-   *     that for "a level of ours is playing" is what put every stage on the
-   *     map's own 1-1: the module waited for a stage to end that had never
-   *     started. A stage is started over the game's own level instead. */
+  /* 15. The stage is decided at the load. DKC's own boot load of 1-1 arrives as
+   *     `$822C` and `$8279`, and `$8279` is `LDA $40 / STA $3E` with `$16` when
+   *     that is zero -- so the field to stand in is the loader's, not the running
+   *     level's. Asking for the stage there is what keeps 1-1 from being played
+   *     first: "it shouldent need to complete 1-1". */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   setenv("RR_DKC_SEQUENCE", "27,16", 1);
-  set_handler(0);
+  set_handler(LEVEL_INIT);                    /* the game's own level start */
   set_nmi(0x80A9);
-  for (int i = 0; i < 60; ++i) field();
-  set_handler(LEVEL_INIT);                    /* the game loads the map */
   g_snes->ram[0x003E] = 0x00;
   g_snes->ram[0x0040] = 0x00;
   field();
+  expect("the game's own load is described", s_rr_dkc.load_logged);
   set_handler(LEVEL_LOADER);
-  g_snes->ram[0x003E] = 0x16;                 /* the loader's default: 1-1 */
   field();
-  set_handler(LEVEL_RUN);
+  expect("the game's own load is asked for our entrance",
+         g_snes->ram[0x003E] == 0x27 && g_snes->ram[0x0040] == 0x27);
+  expect("...without a level start of its own", s_rr_dkc.jumps == 0);
+  set_handler(LEVEL_RUN);                     /* what it loads is the stage */
+  g_snes->ram[0x003E] = 0x27;
+  g_snes->ram[0x057D] = 0x0000;
+  field();
+  expect("...and that is the level that runs", s_rr_dkc.level_logged);
+  expect("...on the first try", s_rr_dkc.jumps == 0);
+
+  /* 16. The map's own load is never written into: `$82D2` is `LDA $40 / STA $3E`
+   *     and its `$40` is the square the Kong stands on, so asking for a stage
+   *     here is a square that is not a level -- "got on a level square which was
+   *     not a level". The stage starts from the map's frames instead. */
+  memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
+  memset(g_snes->ram, 0, sizeof g_snes->ram);
+  setenv("RR_DKC_SEQUENCE", "27,16", 1);
+  set_handler(MAP_HANDLER);
+  set_nmi(0x80A9);
   g_snes->ram[0x003E] = 0x16;
+  g_snes->ram[0x0040] = 0x16;
+  g_snes->ram[0x0527] = 0x01;
+  for (int i = 0; i < 70; ++i) field();
+  expect("the map's load keeps its entrance", g_snes->ram[0x003E] == 0x16);
+  expect("...its exit id", g_snes->ram[0x0040] == 0x16);
+  expect("...and its own ask", g_snes->ram[0x0527] == 0x01);
+  expect("...and it is not a start", s_rr_dkc.jumps == 0);
+  set_handler(LEVEL_RUN);
+  for (int i = 0; i < 30; ++i) field();
+  expect("the stage waits for the map to come up", s_rr_dkc.jumps == 0);
   for (int i = 0; i < 60; ++i) field();
-  expect("the map is not taken for our stage", !s_rr_dkc.level_logged);
-  expect("...a stage is started over it", s_rr_dkc.jumps == 2);
-  expect("...with the stage's own entrance", g_snes->ram[0x003E] == 0x27);
-  expect("...through the level start", word(0x0508) == 0x8070);
+  expect("...and is started from it", s_rr_dkc.jumps == 1);
+  expect("...with the stage's entrance", g_snes->ram[0x003E] == 0x27);
 
   /* 12. A game that never arms its frame routine: no level start at all. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);

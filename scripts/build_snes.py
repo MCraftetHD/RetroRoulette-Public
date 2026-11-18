@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-82"
+_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-83"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3040,6 +3040,30 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
  * it dispatches is the stage's; anything else that runs `$9723` is the game's,
  * and a stage is started over it -- at boot, or after a clear.
  *
+ * **The stage is decided at the load, not at the level.** `$8082A2` is
+ * `LDA $40 / STA $3E` and `$8082AC` puts `$16` (Jungle Hijinxs) there when `$40`
+ * is zero, and both run in the loader's own field, `$8279`. The game's own level
+ * start walks through the same two fields (`$822C`, then `$8279`): its boot
+ * load, a game over's, the map's A press. 0.14.77 waited for a level that was
+ * not ours to *run* and started the stage over that, which is a level change
+ * from inside a level -- the boot's own 1-1 was played first ("it shouldn't
+ * need to complete 1-1") and the second start came out as a square that is not
+ * a level. The aim now stands on the load itself, so the boot's own load is
+ * asked for the stage the run picked and 1-1 never comes up.
+ *
+ * What is written where follows from the same reading:
+ *
+ *   `$822C`, `$8279`   a stage that is owed is asked for here, over the load
+ *                      the game is running for itself
+ *   `$82D2`            the map's own load -- `LDA $40 / STA $3E`, the square
+ *                      the Kong stands on. Never written; the map coming up is
+ *                      the stage's end, and the next stage starts from it
+ *   `$9723`, `$9ADA`   the running level: ours only if the entrance is the
+ *                      stage's *and* a load ran since the last start; the map's
+ *                      frames dispatch the square, not a level
+ *   anything else      the boot, the intro, a game over screen -- the last
+ *                      resort `$8070`, as before
+ *
  * **A clear owes the next stage.** DKC's world map runs the second entry of its
  * own table -- `$81F0` is `{$82D2, $9723}` -- so the map's frame routine is the
  * same `$9723` a level runs. The outside-a-level branch therefore cannot see the
@@ -3100,6 +3124,8 @@ def patch_framework_dkc_host(framework: pathlib.Path) -> None:
                                        * that nothing asked for is taken      */
 #define RR_DKC_ADVANCE_TIMEOUT 360u   /* fields after a clear before the next
                                        * stage is started over the map        */
+#define RR_DKC_MAP_SETTLE    60u      /* fields the map is given to be up before
+                                       * a stage is started from it           */
 #define RR_DKC_LIVES_DEFAULT 5
 
 typedef struct RrDkc {
@@ -3129,6 +3155,10 @@ typedef struct RrDkc {
   bool aiming;            /* the aim is ours until the level takes it      */
   bool started;           /* a level has run in this process               */
   bool own_load_logged;   /* the game's own load has been described        */
+  bool load_logged;       /* the game's own level start has been described */
+  bool load_seen;         /* a level load has run since the last start     */
+  bool map_seen;          /* the map's load has run: the stage is over     */
+  bool map_logged;        /* ...and it has been described                  */
   unsigned level_fields;  /* fields the level has been given               */
   unsigned state_fields;  /* fields since the last state line              */
 } RrDkc;
@@ -3151,6 +3181,12 @@ static bool rr_dkc_in_game(unsigned handler) {
 
 static bool rr_dkc_level_running(unsigned handler) {
   return handler == RR_DKC_LEVEL_RUN || handler == RR_DKC_LEVEL_ALT;
+}
+
+/* The two fields a level is decided in: `$822C` (the init) and `$8279` (the
+ * loader), one field each. */
+static bool rr_dkc_loading(unsigned handler) {
+  return handler == RR_DKC_LEVEL_INIT || handler == RR_DKC_LEVEL_LOADER;
 }
 
 /* The game's frame machine is live: its own NMI routine is armed (`$A97A`
@@ -3244,6 +3280,7 @@ static void rr_dkc_beat(unsigned flags) {
     s_rr_dkc.target = s_rr_dkc.seq[s_rr_dkc.seq_index];
     s_rr_dkc.advance_pending = true;
     s_rr_dkc.foreign_fields = 0;
+    s_rr_dkc.load_seen = false;   /* the next stage has to be loaded again */
     fprintf(stderr,
             "[rr_dkc] next: entrance $%02X (stage %u of %u in this process)\n",
             (unsigned)s_rr_dkc.target, s_rr_dkc.seq_index + 1u, s_rr_dkc.seq_len);
@@ -3264,6 +3301,10 @@ static void rr_dkc_start(unsigned handler, const char *why) {
   s_rr_dkc.hold_logged = false;
   s_rr_dkc.advance_pending = false;
   s_rr_dkc.foreign_fields = 0;
+  s_rr_dkc.load_logged = false;
+  s_rr_dkc.map_logged = false;
+  s_rr_dkc.load_seen = false;
+  s_rr_dkc.map_seen = false;
   s_rr_dkc.level_fields = 0;
   s_rr_dkc.state_fields = 0;
   s_rr_dkc.pending = 0;
@@ -3275,6 +3316,36 @@ static void rr_dkc_start(unsigned handler, const char *why) {
           handler, (unsigned)RR_DKC_LEVEL_START, (unsigned)s_rr_dkc.target,
           (unsigned)g_snes->ram[RR_DKC_LIVES], why, s_rr_dkc.jumps);
   fflush(stderr);
+}
+
+/* The stage that is owed: the first of this process (`!started`), the one a
+ * clear owes (`advance_pending`), a restart after the map came up without one
+ * (`map_seen` -- a game over), or a start of ours still in flight (`aiming`,
+ * which is what keeps the load that start causes asked for our entrance). This
+ * is the only condition under which
+ * `$3E`/`$40` are written. A load, or a level, that the game runs for itself
+ * while nothing is owed is a bonus barrel's and is never touched. */
+static bool rr_dkc_owed(void) {
+  return !s_rr_dkc.started || s_rr_dkc.advance_pending || s_rr_dkc.map_seen ||
+         s_rr_dkc.aiming;
+}
+
+/* Take the stage: one more jump out of the budget, then the level start. */
+static void rr_dkc_take(unsigned handler) {
+  if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
+    s_rr_dkc.gave_up = true;
+    fprintf(stderr,
+            "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
+            "$3E=$%02X $1C=$%04X, asked $%02X)\n",
+            RR_DKC_JUMPS_MAX, handler,
+            (unsigned)g_snes->ram[RR_DKC_ENTRANCE], rr_dkc_word(RR_DKC_NMI),
+            (unsigned)s_rr_dkc.target);
+    fflush(stderr);
+    return;
+  }
+  rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear"
+                       : s_rr_dkc.map_seen      ? "the map"
+                                                : "the stage start");
 }
 
 static void rr_dkc_step(void) {
@@ -3292,9 +3363,9 @@ static void rr_dkc_step(void) {
   rr_dkc_beat(flags);
   if (s_rr_dkc.completed) return;
 
-  /* The start has been written and not run yet. */
+  /* The start has been written and not called yet. */
   if (handler == RR_DKC_LEVEL_START) {
-    if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
+    if (s_rr_dkc.gave_up) return;
     if (s_rr_dkc.aiming) rr_dkc_aim();
     if (++s_rr_dkc.pending >= RR_DKC_PENDING_MAX) {
       s_rr_dkc.gave_up = true;
@@ -3309,42 +3380,89 @@ static void rr_dkc_step(void) {
   }
   s_rr_dkc.pending = 0;
 
-  if (rr_dkc_in_game(handler)) {
+  /* `$822C` and then `$8279`, one field each, is where a level is decided:
+   * `$8082A2` copies `$40` into `$3E` (`LDA $40 / STA $3E`) and `$8082AC` puts
+   * `$16` there when that is zero -- Jungle Hijinxs, the first level. The
+   * game's own level start walks through these same two fields: its boot load,
+   * a game over's, the map's A press. So a stage that is owed is taken *here*,
+   * standing on the load, and the game's own entrance is asked for ours
+   * instead. That is the difference between a run that opens on 1-1 -- "it
+   * shouldn't need to complete 1-1" -- and one that opens on the stage it
+   * picked. Mid-stage the same two fields are a bonus barrel's subarea, or the
+   * way back out of one, and the game's entrance has to survive them. */
+  if (rr_dkc_loading(handler)) {
     s_rr_dkc.out_fields = 0;
     s_rr_dkc.waited = 0;
     s_rr_dkc.in_game = true;
-    if (!rr_dkc_level_running(handler)) {
-      /* Init or the loader itself. While this process is starting a stage the
-       * loader reads $3E and $40 in this very field, so the aim is rewritten
-       * right up to it. Once the level has run, a load is the game's own -- a
-       * bonus barrel's subarea, or the way back out of one -- and it is started
-       * with the game's own entrance, which is the whole point of it. */
-      if (s_rr_dkc.aiming) {
-        rr_dkc_aim();
-      } else if (!s_rr_dkc.own_load_logged) {
-        s_rr_dkc.own_load_logged = true;
+    s_rr_dkc.load_seen = true;
+    if (rr_dkc_owed()) {
+      if (!s_rr_dkc.aiming && !s_rr_dkc.load_logged) {
+        s_rr_dkc.load_logged = true;
         fprintf(stderr,
-                "[rr_dkc] subarea: the game is loading its own level (handler=$%04X "
-                "$3E=$%02X $40=$%02X, asked $%02X) -- left alone\n",
-                handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+                "[rr_dkc] load: the game is loading entrance $%02X for itself "
+                "(handler=$%04X $40=$%02X) -- asking for $%02X instead\n",
+                (unsigned)g_snes->ram[RR_DKC_ENTRANCE], handler,
                 (unsigned)g_snes->ram[RR_DKC_EXIT_ID],
                 (unsigned)s_rr_dkc.target);
         fflush(stderr);
       }
-      return;
+      rr_dkc_aim();
+      s_rr_dkc.aiming = true;
+      s_rr_dkc.foreign_fields = 0;
+    } else if (!s_rr_dkc.own_load_logged) {
+      s_rr_dkc.own_load_logged = true;
+      fprintf(stderr,
+              "[rr_dkc] subarea: the game is loading its own level (handler=$%04X "
+              "$3E=$%02X $40=$%02X, asked $%02X) -- left alone\n",
+              handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+              (unsigned)g_snes->ram[RR_DKC_EXIT_ID],
+              (unsigned)s_rr_dkc.target);
+      fflush(stderr);
     }
+    return;
+  }
+
+  /* The map's own load. `$82D2` is `LDA $40 / STA $3E` and then `$8344`, the
+   * map's setup: `$40` here is the square the Kong stands on, and putting the
+   * stage's entrance over it leaves the Kong on a square that is not a level.
+   * Nothing is written on this field. The map coming up means the stage is over
+   * -- a clear, or a game over -- and the next one is started from the map once
+   * it is up, exactly as its A press would. */
+  if (handler == RR_DKC_MAP) {
+    s_rr_dkc.in_game = false;
+    s_rr_dkc.aiming = false;
+    s_rr_dkc.map_seen = true;
+    if (!s_rr_dkc.map_logged) {
+      s_rr_dkc.map_logged = true;
+      fprintf(stderr,
+              "[rr_dkc] map: the game is loading its map (handler=$%04X $3E=$%02X "
+              "$40=$%02X, asked $%02X) -- left alone, the next stage starts "
+              "from it\n",
+              handler, (unsigned)g_snes->ram[RR_DKC_ENTRANCE],
+              (unsigned)g_snes->ram[RR_DKC_EXIT_ID],
+              (unsigned)s_rr_dkc.target);
+      fflush(stderr);
+    }
+    return;
+  }
+
+  if (rr_dkc_level_running(handler)) {
+    s_rr_dkc.out_fields = 0;
+    s_rr_dkc.waited = 0;
+    s_rr_dkc.in_game = true;
     ++s_rr_dkc.level_fields;
     /* `$9723` is a level's frame routine *and* the world map's -- `$81F0` is
      * `{$82D2, $9723}` -- so what is running has to be told apart by the
      * entrance it dispatches (`LDA $3E / ASL / ASL / TAX / JSR.w
-     * (DATA_80C5BD,x)`). Ours is the stage's. Taking anything that ran `$9723`
-     * for "the level" is what left every stage on 1-1: the map ran it first,
-     * the module believed a level of its own was playing and never started
-     * one. */
+     * (DATA_80C5BD,x)`), and the entrance only proves anything if a level load
+     * has run since the last start. The map's own frames dispatch the square
+     * the Kong stands on, which is not a level either. */
     entrance = (unsigned)g_snes->ram[RR_DKC_ENTRANCE];
-    if (entrance == (unsigned)s_rr_dkc.target) {
+    if (entrance == (unsigned)s_rr_dkc.target && s_rr_dkc.load_seen &&
+        !s_rr_dkc.map_seen) {
       s_rr_dkc.aiming = false;
       s_rr_dkc.started = true;
+      s_rr_dkc.advance_pending = false;
       s_rr_dkc.foreign_fields = 0;
       if (s_rr_dkc.own_load_logged) {
         s_rr_dkc.own_load_logged = false;
@@ -3380,56 +3498,51 @@ static void rr_dkc_step(void) {
       }
       return;
     }
-    /* Something else is running the level routine: the world map, an exit
-     * scene, or a load the game did for itself. `started` is only ever set by a
-     * level that dispatched *our* entrance, so it still means "this process has
-     * played a stage of ours" here. Nothing has, or a clear owes one -- both are
-     * a reason to start a stage over whatever this is. */
-    s_rr_dkc.aiming = false;          /* the start did not take, if there was one */
-    if (!s_rr_dkc.started || s_rr_dkc.advance_pending) {
-      /* The game is running its own level -- its boot load, the world map, an
-       * exit scene -- and either nothing of ours has started yet or a clear
-       * owes the next stage. The map never leaves the level set (`$9723`
-       * again), so the stage is started from here, exactly as its A press
-       * would. */
-      const unsigned foreign = ++s_rr_dkc.foreign_fields;
-      const unsigned limit = s_rr_dkc.advance_pending ? RR_DKC_ADVANCE_TIMEOUT
-                                                      : RR_DKC_BOOT_GRACE;
-      if (foreign < limit) return;
-      if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
-        s_rr_dkc.gave_up = true;
-        fprintf(stderr,
-                "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
-                "$3E=$%02X, asked $%02X)\n",
-                RR_DKC_JUMPS_MAX, handler, entrance, (unsigned)s_rr_dkc.target);
-        fflush(stderr);
+    /* Something else is running the level routine: the world map's own frames,
+     * an exit scene, or a level the game loaded for itself. When nothing is owed
+     * it is a bonus barrel's or the way out of one and it is left alone. */
+    {
+      const bool owed = rr_dkc_owed();
+      s_rr_dkc.aiming = false;
+      if (!owed) {
+        if (!s_rr_dkc.own_load_logged) {
+          s_rr_dkc.own_load_logged = true;
+          fprintf(stderr,
+                  "[rr_dkc] subarea: the game is running its own level (handler=$%04X "
+                  "$3E=$%02X, asked $%02X) -- left alone\n",
+                  handler, entrance, (unsigned)s_rr_dkc.target);
+          fflush(stderr);
+        }
         return;
       }
+    }
+    {
+      const unsigned foreign = ++s_rr_dkc.foreign_fields;
+      unsigned limit;
+      if (s_rr_dkc.map_seen) {
+        /* The map is up and a stage is owed: this is its A press. It gets a
+         * second to finish coming up first. */
+        limit = RR_DKC_MAP_SETTLE;
+      } else if (s_rr_dkc.advance_pending) {
+        limit = RR_DKC_ADVANCE_TIMEOUT;
+      } else {
+        limit = RR_DKC_BOOT_GRACE;
+      }
+      if (foreign < limit) return;
       fprintf(stderr,
               "[rr_dkc] %s: the game is running entrance $%02X on its own "
               "(handler=$%04X, after %u fields) -- starting $%02X\n",
-              s_rr_dkc.advance_pending ? "advance" : "first", entrance, handler,
-              foreign, (unsigned)s_rr_dkc.target);
+              s_rr_dkc.advance_pending ? "advance"
+                                       : (s_rr_dkc.map_seen ? "map" : "first"),
+              entrance, handler, foreign, (unsigned)s_rr_dkc.target);
       fflush(stderr);
-      rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear"
-                                                     : "the game's own level");
-      return;
-    }
-    /* Mid-stage and not ours: a bonus barrel's subarea, or the exit door's own
-     * scene. The game owns `$3E` here and the aim is spent. */
-    if (!s_rr_dkc.own_load_logged) {
-      s_rr_dkc.own_load_logged = true;
-      fprintf(stderr,
-              "[rr_dkc] subarea: the game is running its own level (handler=$%04X "
-              "$3E=$%02X, asked $%02X) -- left alone\n",
-              handler, entrance, (unsigned)s_rr_dkc.target);
-      fflush(stderr);
+      rr_dkc_take(handler);
     }
     return;
   }
 
-  /* Outside a level: the boot, the intro, the title screen, the map, a game
-   * over, or a level that ended. */
+  /* Outside a level: the boot, the intro, the title screen, a game over screen,
+   * or a level that ended. */
   ++s_rr_dkc.out_fields;
   if (s_rr_dkc.in_game && !s_rr_dkc.ended_logged) {
     s_rr_dkc.ended_logged = true;
@@ -3442,12 +3555,7 @@ static void rr_dkc_step(void) {
     fflush(stderr);
   }
   s_rr_dkc.in_game = false;
-  /* A clear ends the stage: the launcher is moving on, and jumping back into the
-   * level here would fight it. Anything else is a reason to start again once a
-   * start is owed -- see the gate below. */
   if (s_rr_dkc.completed || s_rr_dkc.gave_up) return;
-  /* A clear owes the next stage, and the first field outside the level set is
-   * the map's own load: take it before the map's `$9723` replaces it. */
   if (s_rr_dkc.out_fields < (s_rr_dkc.advance_pending ? 1u : RR_DKC_BOOT_GRACE)) return;
   /* Not until the game is running its own frames: the level start driven from
    * the boot sequence leaves the display blank and the CPU parked. */
@@ -3471,13 +3579,10 @@ static void rr_dkc_step(void) {
     return;
   }
   s_rr_dkc.waited = 0;
-  /* Only a stage start that is actually owed is taken: the first of the process,
-   * the next one after a clear (which comes back through the map), or one whose
-   * level has vanished without either -- a game over. A level that steps out of
-   * the level tables for a moment on its own, which is what the way out of a
+  /* Only a stage start that is actually owed is taken. A level that steps out
+   * of the level tables for a moment on its own, which is what the way out of a
    * bonus subarea does, is not a reason to put the Kong back at the start. */
-  if (s_rr_dkc.started && handler != RR_DKC_MAP && !s_rr_dkc.advance_pending &&
-      s_rr_dkc.out_fields < RR_DKC_RESTART_GRACE) {
+  if (s_rr_dkc.started && !rr_dkc_owed() && s_rr_dkc.out_fields < RR_DKC_RESTART_GRACE) {
     if (!s_rr_dkc.hold_logged) {
       s_rr_dkc.hold_logged = true;
       fprintf(stderr,
@@ -3489,7 +3594,6 @@ static void rr_dkc_step(void) {
     }
     return;
   }
-  rr_dkc_aim();
   if (!s_rr_dkc.aim_logged) {
     s_rr_dkc.aim_logged = true;
     fprintf(stderr,
@@ -3501,17 +3605,9 @@ static void rr_dkc_step(void) {
             s_rr_dkc.seq_len ? s_rr_dkc.seq_index + 1u : 0u, s_rr_dkc.seq_len);
     fflush(stderr);
   }
-  if (++s_rr_dkc.jumps > RR_DKC_JUMPS_MAX) {
-    s_rr_dkc.gave_up = true;
-    fprintf(stderr,
-            "[rr_dkc] start: giving up after %u level starts (handler=$%04X "
-            "$1C=$%04X) -- the game never took the handler\n",
-            RR_DKC_JUMPS_MAX, handler, rr_dkc_word(RR_DKC_NMI));
-    fflush(stderr);
-    return;
-  }
-  rr_dkc_start(handler, s_rr_dkc.advance_pending ? "the clear" : "the stage start");
+  rr_dkc_take(handler);
 }
+
 '''
     replace_once(
         "runner/src/beam_frame_driver.c",

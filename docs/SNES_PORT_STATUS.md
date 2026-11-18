@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-82` (launcher 0.14.77) hosts Donkey Kong Country the way
+`rr-interrupt-slice-83` (launcher 0.14.78) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Nine runs, each one a step
+entrance, and each clear comes back as one line. Ten runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -861,6 +861,61 @@ the stage that the clear owes is started over *that* once `RR_DKC_ADVANCE_TIMEOU
 run — so a boot that ends on the map is not mistaken for one, and the subarea fix
 is untouched: mid-stage, a level that is not ours is left alone.
 
+**0.14.78: the stage is decided at the load, not at the level.** *"i completed
+1-1 and got on a level square which was not a level … it shouldent need to
+complete 1-1"* -- two things in one sentence, and the same field to blame.
+0.14.77 waited for a level that was not ours to **run** and started the stage
+over it. That is a level change from inside a level: the boot's own 1-1 was
+still played first, and the second start came out of a level whose `$40` had
+already been recycled for something else.
+
+The stage is not decided where the level runs. It is decided in the loader,
+`$8082A2`:
+
+```
+$80829A  LDA $0527 / BEQ $82A5          the continue barrel's ask, cleared here
+$8082A5  LDA $3E / JSL $BCBABD          the level's own data
+$8082AB  LDA $40 / STA $3E              <- the entrance IS $40
+$8082B1  LDA $3E / BNE $82B8
+$8082B3  LDA #$0016 / STA $3E           <- and 1-1 when it is zero
+```
+
+The game's own level start walks through the same two fields, `$822C` (the
+init) and `$8279` (the loader), one field each: its boot load, a game over's,
+the map's A press. So that is where a stage that is owed has to stand. The
+boot's own load is now asked for the run's entrance instead -- 1-1 never comes
+up, and it takes no level start of its own to do it:
+
+```
+[rr_dkc] load: the game is loading entrance $16 for itself (handler=$822C $40=$00) -- asking for $27 instead
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 ...
+```
+
+The other half is the map's load. `$82D2` is `LDA $40 / STA $3E` too -- its
+`$40` is the square the Kong stands on, and putting the stage's entrance there
+leaves him on a square that is not a level. Nothing is written on that field at
+all. The map coming up is the end of the stage (a clear, or a game over), and
+the next one is started from the map's own frames once they are up -- the map's
+A press, one second later:
+
+```
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$16 $40=$16, asked $16) -- left alone, the next stage starts from it
+[rr_dkc] advance: the game is running entrance $16 on its own (handler=$9723, after 60 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 1)
+```
+
+What is written where, from `$C0:81E1` down:
+
+```
+$822C, $8279   a stage that is owed is asked for here, over the load the game
+               is running for itself
+$82D2          the map's own load: never written; the map is the stage's end
+$9723, $9ADA   the running level: ours only if the entrance is the stage's *and*
+               a load has run since the last start -- the map's frames dispatch
+               the Kong's square, which is not a level either
+anything else  the boot, the intro, a game over screen: the last-resort `$8070`
+```
+
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
 table lookup that normally fills it: `STA $050A` (base), `STZ $050C` (index),
@@ -936,7 +991,9 @@ pending start the game has not called yet, the init, the loader copying `$40`
 into `$3E`, the running level, a bonus barrel loading a subarea of its own and
 coming back into the level with the game's entrance intact, a moment outside the
 level tables that must not restart the stage, a world map running `$9723` that
-must not be taken for the stage (a stage is started over it), a clear that arrives
+must not be taken for the stage, the game's own boot load of 1-1 being asked for
+the stage's entrance instead, the map's own load never being written into, a
+clear that arrives
 after the level set has been left, the clear, a clear whose next stage
 the map never hands over (started anyway after the timeout) and one taken on the
 first field outside the set, a run of stages
