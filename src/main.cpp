@@ -2984,12 +2984,23 @@ private:
         // handshake often enough that alternate frames are presented half
         // updated (the SMW title screen strobed between a complete picture and a
         // black one). The master-clock timeline removes the rebasing: the SPC's
-        // time is the CPU's master clock, as on hardware. An explicit setting in
-        // the environment still wins, so a title can be triaged against either.
+        // time is the CPU's master clock, as on hardware.
+        // That is the two hosted titles' reason to run it, and it is not a
+        // reason for any other title to. Every one of the framework's own
+        // companion projects runs the compiled default, so forcing the
+        // reference timeline on an unqualified game is a deviation nobody has
+        // justified: Teenage Mutant Ninja Turtles IV parks its main loop on
+        // $2140 waiting for a byte its driver never sends, and the timeline is
+        // what decides how those two sides see each other's writes. So the
+        // hosted titles keep the reference timeline, everything else gets the
+        // framework's own default, and an explicit setting in the environment
+        // still wins for any of them.
         if (game.console == "SNES") {
+            const bool hostedSnes = game.title == "Super Mario World" ||
+                game.title == "Donkey Kong Country";
             const bool inheritedTimeline =
                 gameEnvironment.contains(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"));
-            if (!inheritedTimeline)
+            if (hostedSnes && !inheritedTimeline)
                 gameEnvironment.insert(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"), QStringLiteral("1"));
             // Which timeline this process is about to run decides the SMW
             // title-screen strobe, and the native side only reports the APU
@@ -3001,7 +3012,9 @@ private:
                                                       .arg(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"),
                                                            gameEnvironment.value(QStringLiteral(
                                                                "SNESRECOMP_APU_MASTER_CLOCK")))
-                                                : QStringLiteral("master clock (reference timeline)")),
+                                                : hostedSnes
+                                                      ? QStringLiteral("master clock (the hosted titles' timeline)")
+                                                      : QStringLiteral("framework default (per-frame rebasing)")),
                                    "apu");
             if (game.title == "Super Mario World") {
                 // The stages the gauntlet may play, as room numbers, in the

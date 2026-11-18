@@ -1784,10 +1784,21 @@ frame. Hosted SNES games get the framework's reference timeline instead —
 NMI handler. Super Mario World's title screen demonstrates it: on the legacy
 timeline alternate fields were presented half updated (the landscape and the
 cursor missing, the text block un-scrolled), and on the master-clock timeline
-the screen is stable. Set `SNESRECOMP_APU_MASTER_CLOCK=0` in the launcher's
-environment to compare a title against the legacy model. Every hosted SNES start
-records which timeline it used (`SNES SPC timeline: master clock (reference
-timeline)` or `… inherited from the environment (SNESRECOMP_APU_MASTER_CLOCK=…)`),
+the screen is stable.
+
+That is the hosted titles' reason to run it, and until 0.14.90 it was applied to
+every SNES game, which was a deviation nobody had justified: every companion
+project the framework lists runs the compiled default. It now follows the two
+hosted titles only, and everything else runs the default. Teenage Mutant Ninja
+Turtles IV is why the distinction got made — its main loop waits on `$2140` for
+a byte its own driver never sends, and the timeline is what decides how the two
+sides see each other's writes.
+
+Set `SNESRECOMP_APU_MASTER_CLOCK=1` or `=0` in the launcher's environment to
+compare a title against either model; an explicit setting wins for every title.
+Every SNES start records which timeline it used (`SNES SPC timeline: master
+clock (the hosted titles' timeline)`, `… framework default (per-frame
+rebasing)`, or `… inherited from the environment (SNESRECOMP_APU_MASTER_CLOCK=…)`),
 so a log alone answers whether the default was in effect for that run.
 
 ### Controller map and fast forward
@@ -1864,9 +1875,28 @@ the framework's debug server once the picture is worth looking at.
 1,048,576 bytes, SHA-1 `4f8fc0f45023e0339e501054b253c33f479a001a`, internal
 title `T.M.N.T. 4`, LoROM, cartridge type `$00`, no coprocessor, valid
 checksum. It generates and builds through the same generic path as Super
-Metroid and needs no coprocessor work; it has not been played through here, so
-it starts where every unhosted SNES title starts: manual clear, no level
-selection.
+Metroid and needs no coprocessor work.
+
+It boots to the Mirage/Konami copyright screen and then stays black, and the
+first log says exactly where. Its main loop is parked on `$2140`
+(`apu_spin pc=$009F21 … expected=$47`, 4096 reads without the byte), while the
+NMI handler at `$00:8174` sits in `LDA $003C / BMI` at `$00:8331` — a wait on a
+flag the stalled main loop would have cleared. So it is one deadlock, not two:
+the guest waits for a sound-driver reply that never arrives. Our interrupt slice
+is what keeps that visible rather than fatal — the handler is continued at
+`$008334` every field (`hresume=60 hslice=60`, `completed=0 suspended=1`)
+instead of being discarded with its interrupt frame still on the stack, which is
+why the window stays black instead of dying. The driver itself is alive and past
+the IPL upload: the sampled SPC pc sits at `$05AF` in its polling loop.
+
+Nothing in this repository writes to that game, so the remaining suspects are
+the framework's SPC handshake timing and the patches that change behaviour for
+every SNES title. Both are one run away:
+
+* `SNESRECOMP_APU_MASTER_CLOCK=0` (now the default for this title, see "SPC
+  timeline") against `=1`, which costs nothing but an environment variable.
+* `python3 scripts/snes_stock_build.py --rom "<the image>"`, which builds the same game through
+  the same framework with none of our patches.
 
 ## Qualification still required
 
