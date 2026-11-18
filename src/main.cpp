@@ -1942,6 +1942,10 @@ private:
         // the operation mode. Read from $075C so we track stage, not area ID.
         smbReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x075C}, {"len", 0x15}});
     }
+    int drMarioStageLevel() const {
+        // stage_ is the index into the drawn run, not the stage itself.
+        return stage_ < stages_.size() ? stages_.at(stage_).gameLevel : -1;
+    }
     void pollDrMarioCompletion() {
         if (!drMarioCompletionMonitoring_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
@@ -1959,7 +1963,7 @@ private:
     }
     void drMarioStartCountdown() {
         writeDiagnosticMessage(QString("Dr. Mario level %1: 0 viruses left in the bottle, waiting 3 s")
-            .arg(stage_.gameLevel));
+            .arg(drMarioStageLevel()));
         statusLabel_->setText("Dr. Mario · 0 viruses left · advancing in 3 seconds");
         clearButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
@@ -1990,7 +1994,7 @@ private:
         sceneAutoAdvanceTimer_.stop();
         levelPollTimer_.stop();
         writeDiagnosticMessage(QString("Dr. Mario level %1 cleared: 0 viruses left, level byte $0316 now $%2")
-            .arg(stage_.gameLevel).arg(drMarioLevel_, 2, 16, QChar('0')).toUpper());
+            .arg(drMarioStageLevel()).arg(drMarioLevel_, 2, 16, QChar('0')).toUpper());
         statusLabel_->setText("Dr. Mario · every virus cleared · back to the roulette");
         completeClearStage();
     }
