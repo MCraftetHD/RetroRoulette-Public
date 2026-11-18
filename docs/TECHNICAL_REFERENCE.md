@@ -70,12 +70,31 @@ The inventory below covers every supported ROM entry in the current catalog. RAM
 ### Self-test and run verdicts
 
 The **⋯** menu beside BUILD NATIVE carries **SELF-TEST 30 S…**. It runs the
-game's own compiled runner for thirty seconds with the runner's diagnostics on,
-shows what the guest did while it ran, and writes the same verdict to that
-session's support log. It needs a current build, because it runs the binary
-rather than generating one, and it is hands-off: a game that waits for input
-sits on its title screen for those thirty seconds, which still separates "boots
-and runs" from the failure modes below.
+game's own compiled runner with the runner's diagnostics on, shows what the
+guest did while it ran, and writes the same verdict to that session's support
+log. It needs a current build, because it runs the binary rather than
+generating one, and it is hands-off: a game that waits for input sits on its
+title screen, which still separates "boots and runs" from the failure modes
+below.
+
+A SNES game gets three passes of twenty seconds, because a build can be healthy
+and still fail. The first is the default configuration; the second turns off
+access-exact SPC timing (`SNESRECOMP_SPC_ACCESS_CYCLES=0`) and the third moves
+the sound CPU onto the master-clock timeline
+(`SNESRECOMP_APU_MASTER_CLOCK=1`). Both switches change how the two processors
+see each other's ports, which is the shape a chip-to-chip handshake fault takes:
+a title that uploads a sound driver and then waits forever for a byte the SPC
+has already written looks identical to one whose driver never started, and three
+passes separate them in one action.
+
+The framework also writes the handshake itself to the log, in order, from
+power-on: `[apu_hs]` lines record one line per change on either side — the IPL
+boot count, CPU→SPC writes, SPC→CPU writes with the SPC program counter that
+made them, and the SPC reading the CPU's latch. Consecutive repeats are folded
+and the trace is capped at 600 lines, so a latch polled 32,000 times costs one
+line. A second `[apu_hs] spc wrote $AA again` means the SPC booted again and
+every handshake before it was lost. `[spc_pc]` dumps now read the IPL ROM
+instead of the zeroed work RAM under it, and print both latches.
 
 The verdict is computed from the framework's own traces — the
 `[heartbeat]` window the runner prints every 60 fields, `[apu_spin]` when the

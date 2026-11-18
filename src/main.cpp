@@ -5915,7 +5915,7 @@ private:
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         auto* layout = new QVBoxLayout(dialog);
         layout->setContentsMargins(18, 16, 18, 16);
-        auto* caption = new QLabel(QString("Running %1 for thirty seconds. Leave it alone; the game window may appear.")
+        auto* caption = new QLabel(QString("Testing %1. Leave it alone; the game window may appear.")
                                        .arg(qs(game->title)), dialog);
         caption->setWordWrap(true);
         auto* view = new QPlainTextEdit(dialog);
@@ -5928,46 +5928,91 @@ private:
         connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
         dialog->show();
 
-        auto triage = std::make_shared<NativeRunTriage>();
-        auto* process = new QProcess(dialog);
-        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-        environment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
-        process->setProcessEnvironment(environment);
-        process->setWorkingDirectory(QFileInfo(executable).absolutePath());
-        auto collect = [triage, view](const QByteArray& chunk) {
-            for (const QByteArray& raw : chunk.split('\n')) {
-                const QString line = QString::fromUtf8(raw).trimmed();
-                if (line.isEmpty()) continue;
-                triage->feed(line);
-                if (line.contains(QStringLiteral("[heartbeat]")) ||
-                    line.contains(QStringLiteral("[apu_spin]")) ||
-                    line.contains(QStringLiteral("frame service:")))
-                    view->appendPlainText(line.left(220));
-            }
+        /* A build can be healthy and still fail, so the test runs the runner
+         * more than once: the default configuration, then the two framework
+         * switches that move how the CPU and the sound CPU see each other's
+         * ports. A title that uploads a sound driver and then waits for it
+         * forever is exactly the shape an ordering fault takes, and one
+         * self-test now tells the two apart without touching a build.
+         *
+         * Each pass is capped and each verdict is printed as it lands, so the
+         * log reads as three answers rather than one blob. */
+        struct Variant { const char* label; const char* name; const char* value; };
+        const Variant variants[] = {
+            { "default", nullptr, nullptr },
+            { "no access-exact SPC timing", "SNESRECOMP_SPC_ACCESS_CYCLES", "0" },
+            { "master-clock SPC timeline", "SNESRECOMP_APU_MASTER_CLOCK", "1" },
         };
-        connect(process, &QProcess::readyReadStandardError, dialog,
-                [process, collect] { collect(process->readAllStandardError()); });
-        connect(process, &QProcess::readyReadStandardOutput, dialog,
-                [process, collect] { collect(process->readAllStandardOutput()); });
-        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-                [this, process, triage, view, caption](int exitCode, QProcess::ExitStatus status) {
-                    const QString summary = triage->summary();
-                    view->appendPlainText(QStringLiteral("\n%1").arg(summary));
-                    for (const QString& line : summary.split(QLatin1Char('\n')))
-                        writeDiagnosticMessage(line, "selftest");
-                    writeDiagnosticMessage(QStringLiteral("Self-test finished: %1")
-                                               .arg(status == QProcess::NormalExit
-                                                        ? QStringLiteral("normal exit, code %1").arg(exitCode)
-                                                        : QStringLiteral("crashed, exit code %1").arg(exitCode)),
-                                           "selftest");
-                    caption->setText("Finished. The verdict is above and in the support log.");
-                });
-        QTimer::singleShot(30000, process, [process] {
-            if (process->state() != QProcess::NotRunning) process->kill();
-        });
-        writeDiagnosticMessage(QStringLiteral("Self-test started for %1 (%2)").arg(qs(game->title), executable),
-                               "selftest");
-        process->start(executable, {qs(game->romPath)});
+        const int variantCount = game->console == "SNES" ? 3 : 1;
+        const int passSeconds = 20;
+
+        auto index = std::make_shared<int>(0);
+        auto results = std::make_shared<QStringList>();
+        auto next = std::make_shared<std::function<void()>>();
+
+        *next = [this, dialog, executable, view, caption, index, results, next,
+                 variants, variantCount, passSeconds, romPath = qs(game->romPath)] {
+            if (*index >= variantCount) {
+                caption->setText("Finished. Every verdict above is in the support log.");
+                for (const QString& line : *results)
+                    writeDiagnosticMessage(line, "selftest");
+                *next = std::function<void()>();
+                return;
+            }
+            const Variant& variant = variants[*index];
+            const int pass = *index + 1;
+            ++*index;
+            caption->setText(QString("Pass %1 of %2: %3. Leave it alone; the game window may appear.")
+                                 .arg(pass).arg(variantCount).arg(QLatin1String(variant.label)));
+
+            auto triage = std::make_shared<NativeRunTriage>();
+            auto* process = new QProcess(dialog);
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            environment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
+            if (variant.name)
+                environment.insert(QLatin1String(variant.name), QLatin1String(variant.value));
+            process->setProcessEnvironment(environment);
+            process->setWorkingDirectory(QFileInfo(executable).absolutePath());
+            auto collect = [triage, view](const QByteArray& chunk) {
+                for (const QByteArray& raw : chunk.split('\n')) {
+                    const QString line = QString::fromUtf8(raw).trimmed();
+                    if (line.isEmpty()) continue;
+                    triage->feed(line);
+                    if (line.contains(QStringLiteral("[apu_hs]")) ||
+                        line.contains(QStringLiteral("[heartbeat]")) ||
+                        line.contains(QStringLiteral("frame service:")))
+                        view->appendPlainText(line.left(200));
+                }
+            };
+            connect(process, &QProcess::readyReadStandardError, dialog,
+                    [process, collect] { collect(process->readAllStandardError()); });
+            connect(process, &QProcess::readyReadStandardOutput, dialog,
+                    [process, collect] { collect(process->readAllStandardOutput()); });
+            connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
+                    [triage, view, results, next, pass, variantCount, label = QString::fromLatin1(variant.label)](
+                        int exitCode, QProcess::ExitStatus status) {
+                        const QString summary = triage->summary();
+                        view->appendPlainText(QStringLiteral("\n--- pass of %1/%2 (%3), exit %4")
+                                                  .arg(pass).arg(variantCount).arg(label).arg(exitCode));
+                        view->appendPlainText(summary);
+                        for (const QString& line : summary.split(QLatin1Char('\n')))
+                            results->append(QStringLiteral("[selftest] %1: %2").arg(label, line));
+                        results->append(QStringLiteral("[selftest] %1: %2")
+                                            .arg(label, status == QProcess::NormalExit
+                                                            ? QStringLiteral("exited normally")
+                                                            : QStringLiteral("crashed")));
+                        (*next)();
+                    });
+            QTimer::singleShot(passSeconds * 1000, process, [process] {
+                if (process->state() != QProcess::NotRunning) process->kill();
+            });
+            writeDiagnosticMessage(QStringLiteral("Self-test pass %1/%2 for %3: %4")
+                                       .arg(pass).arg(variantCount).arg(executable,
+                                           QLatin1String(variant.label)),
+                                   "selftest");
+            process->start(executable, {romPath});
+        };
+        (*next)();
     }
 
     void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {

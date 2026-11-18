@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-interrupt-slice-89"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-handshake-11"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -5944,6 +5944,189 @@ static unsigned s_rr_idle_age = 0;
     )
 
 
+APU_HANDSHAKE_HELPER = r"""/* Retro Roulette: the port handshake, in order (RR_VERBOSE / RR_APU_HS).
+ *
+ * The event ring answers what the two sides last said to each other at the
+ * moment the guest stalled. This answers the other question -- what happened
+ * from power-on. One line per CHANGE on either side, in order, with the SPC
+ * program counter that made it: an IPL upload reads as $AA, $CC, the transfer
+ * address, then data and echoes, and the first line that never appears is
+ * where it stopped.
+ *
+ * Consecutive repeats fold into nothing and the whole trace is capped, so a
+ * latch polled 32,000 times costs one line. That is what lets it stay on in a
+ * verbose run instead of being a one-off experiment.
+ *
+ * The $AA count is the tell for a title that never gets past its upload: the
+ * IPL ROM writes $AA exactly once per boot, so a second one means the SPC was
+ * reset again (or re-entered the ROM), and every handshake before it was lost.
+ */
+static unsigned s_rr_hs_lines, s_rr_hs_boots, s_rr_hs_aa;
+static int s_rr_hs_on = -1;
+static uint8_t s_rr_hs_in[4], s_rr_hs_out[4], s_rr_hs_rd[4];
+static int s_rr_hs_in_seen[4], s_rr_hs_out_seen[4], s_rr_hs_rd_seen[4];
+
+static int rr_hs_on(void) {
+  if (s_rr_hs_on < 0)
+    s_rr_hs_on = (getenv("RR_VERBOSE") || getenv("RR_APU_HS")) ? 1 : 0;
+  return s_rr_hs_on;
+}
+
+static int rr_hs_room(void) {
+  if (!rr_hs_on()) return 0;
+  if (s_rr_hs_lines >= 600u) return 0;
+  s_rr_hs_lines++;
+  return 1;
+}
+
+/* The IPL ROM is not in apu->ram, so a dump that reads RAM shows zeros for
+ * every address the boot ROM answers -- and the boot ROM is exactly what an
+ * upload stall executes. Read through the mapping the core itself uses. */
+static uint8_t rr_hs_mem(const Apu* apu, uint16_t adr) {
+  if (apu->romReadable && adr >= 0xffc0) return bootRom[adr - 0xffc0];
+  return apu->ram[adr];
+}
+
+"""
+
+
+def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
+    """Record the CPU/SPC port handshake in order, and read the IPL ROM in dumps.
+
+    Every handshake diagnosis so far argued from one side of the latch: the
+    guest polled, the latch held the wrong byte, the SPC wrote nothing. This
+    puts both directions in one ordered stream with the reset count, and makes
+    the existing SPC programme-counter dump read the boot ROM instead of the
+    zeroed work RAM underneath it.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"static int s_read_bias, s_write_bias;" "\n",
+        APU_HANDSHAKE_HELPER + r"static int s_read_bias, s_write_bias;" "\n",
+    )
+    # Every boot restarts the IPL handshake; the count is the whole diagnosis
+    # for a guest that keeps seeing $AA.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""  memset(apu->inPorts, 0, sizeof(apu->inPorts));
+  memset(apu->outPorts, 0, sizeof(apu->outPorts));
+""",
+        r"""  memset(apu->inPorts, 0, sizeof(apu->inPorts));
+  memset(apu->outPorts, 0, sizeof(apu->outPorts));
+  s_rr_hs_boots++;
+  memset(s_rr_hs_in_seen, 0, sizeof(s_rr_hs_in_seen));
+  memset(s_rr_hs_out_seen, 0, sizeof(s_rr_hs_out_seen));
+  memset(s_rr_hs_rd_seen, 0, sizeof(s_rr_hs_rd_seen));
+  if (rr_hs_room()) fprintf(stderr, "[apu_hs] boot #%u\n", s_rr_hs_boots);
+""",
+    )
+    # CPU -> SPC, where the write becomes visible to the SPC.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""  rr_port_event(apu, 'c', port, val);
+""",
+        r"""  rr_port_event(apu, 'c', port, val);
+  if (!s_rr_hs_in_seen[port] || s_rr_hs_in[port] != val) {
+    s_rr_hs_in_seen[port] = 1;
+    s_rr_hs_in[port] = val;
+    if (rr_hs_room())
+      fprintf(stderr, "[apu_hs] cpu>spc p%u=$%02X clk=%llu q=%u\n",
+              (unsigned)port, (unsigned)val,
+              (unsigned long long)apu->portClock,
+              (unsigned)apu_portQueueDepth(apu));
+  }
+""",
+    )
+    # SPC -> CPU.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""      rr_port_event(apu, 'w', (unsigned)(adr - 0xf4u), val);
+""",
+        r"""      rr_port_event(apu, 'w', (unsigned)(adr - 0xf4u), val);
+      {
+        unsigned p = (unsigned)(adr - 0xf4u);
+        if (!s_rr_hs_out_seen[p] || s_rr_hs_out[p] != val) {
+          s_rr_hs_out_seen[p] = 1;
+          s_rr_hs_out[p] = val;
+          if (rr_hs_room())
+            fprintf(stderr, "[apu_hs] spc>cpu p%u=$%02X pc=$%04X clk=%llu\n",
+                    p, (unsigned)val, (unsigned)apu->spc->pc,
+                    (unsigned long long)(apu->portClock + apu->spc->accessCycle));
+        }
+        if (p == 0 && val == 0xaa && ++s_rr_hs_aa > 1u)
+          fprintf(stderr,
+                  "[apu_hs] spc wrote $AA again (#%u): the IPL ROM ran from its "
+                  "entry again, so the SPC was reset or re-entered\n",
+                  s_rr_hs_aa);
+      }
+""",
+    )
+    # SPC reading the CPU's latch: the other half of every handshake.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""      rr_port_event(apu, 'r', (unsigned)(adr - 0xf4u), v);
+""",
+        r"""      rr_port_event(apu, 'r', (unsigned)(adr - 0xf4u), v);
+      {
+        unsigned p = (unsigned)(adr - 0xf4u);
+        if (!s_rr_hs_rd_seen[p] || s_rr_hs_rd[p] != v) {
+          s_rr_hs_rd_seen[p] = 1;
+          s_rr_hs_rd[p] = v;
+          if (rr_hs_room())
+            fprintf(stderr, "[apu_hs] spc< p%u=$%02X pc=$%04X clk=%llu\n", p,
+                    (unsigned)v, (unsigned)apu->spc->pc,
+                    (unsigned long long)(apu->portClock + apu->spc->accessCycle));
+        }
+      }
+""",
+    )
+    # The pc dump printed zeros for every IPL address it visited: it read work
+    # RAM, and $FFC0-$FFFF is the boot ROM. Print the real bytes plus both
+    # latches, which is what the loop compares.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""    const uint8_t *ram = apu->ram;
+    fprintf(stderr, "[spc_pc] %s %u pc=$%04X op=$%02X %02X %02X %02X a=%02X x=%02X y=%02X sp=$%02X\n",
+            tag, i, pc, ram[pc], ram[(pc + 1) & 0xffff], ram[(pc + 2) & 0xffff],
+            ram[(pc + 3) & 0xffff], apu->spc->a, apu->spc->x, apu->spc->y,
+            apu->spc->sp);
+""",
+        r"""    fprintf(stderr,
+            "[spc_pc] %s %u pc=$%04X op=$%02X %02X %02X %02X a=%02X x=%02X y=%02X sp=$%02X in=$%02X%02X out=$%02X%02X\n",
+            tag, i, pc, rr_hs_mem(apu, pc), rr_hs_mem(apu, (uint16_t)(pc + 1)),
+            rr_hs_mem(apu, (uint16_t)(pc + 2)), rr_hs_mem(apu, (uint16_t)(pc + 3)),
+            apu->spc->a, apu->spc->x, apu->spc->y, apu->spc->sp,
+            apu->inPorts[0], apu->inPorts[1], apu->outPorts[0],
+            apu->outPorts[1]);
+""",
+    )
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""  fflush(stderr);
+}
+
+void apu_cycle(Apu* apu) {
+""",
+        r"""  fprintf(stderr, "[apu_hs] totals: boots=%u lines=%u spc_aa=%u\n",
+          s_rr_hs_boots, s_rr_hs_lines, s_rr_hs_aa);
+  fflush(stderr);
+}
+
+void apu_cycle(Apu* apu) {
+""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -5971,6 +6154,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_dkc_host(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
+    patch_framework_apu_handshake(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
