@@ -38,10 +38,10 @@ a fake WRAM, and drives the transitions a real run produces:
   its frame routine over ``$0508``), so it is asked for again -- the flag that
   keeps a start alive used to be spent on the first field that saw something
   else running, which left the run on the map: "auto advance still dowant work";
-* the intro: `rr_skip_intro_turbo()` answers 1 from the first field until the
-  drawn stage runs, which is what makes host_main.c run the logos, the title
-  screen and the demo unpaced -- the guest is never written to, so the boot
-  still runs its own code in its own order;
+* the intro: `rr_boot_press()` answers with Start and A taps while the game is
+  still waiting for a human, and host_main.c ORs them into the pad word the
+  guest reads -- the title screen and the file select are taken by presses, not
+  by writes to the game;
 * one stage per process (the launcher's mode): the clear is reported and nothing
   follows it, so the next stage is never started over the exit sequence of the
   stage just cleared;
@@ -78,6 +78,9 @@ HARNESS_HEADER = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The framework's own word name for a pad, from common_rtl.h. */
+typedef uint32_t uint32;
 
 typedef struct { uint8_t ram[0x20000]; } FakeSnes;
 static FakeSnes s_fake;
@@ -589,13 +592,13 @@ int main(void) {
   expect("...and the entrance is left as the game has it",
          g_snes->ram[0x003E] == 0x1C);
 
-  /* 20. The intro is skipped with the host's own fast-forward, not with a write
-   *     to the game. Donkey Kong Country takes about thirty seconds of game
-   *     time to reach a field the level start survives -- logos, title screen,
-   *     the demo that loads 1-1 -- and all of it is this module waiting for the
-   *     frame machine. `rr_skip_intro_turbo()` is what host_main.c asks once a
-   *     frame: it answers 1 until the drawn stage runs, then 0, and it never
-   *     comes back. The guest is untouched either way. */
+  /* 20. The intro is pressed through. Donkey Kong Country spends about thirty
+   *     seconds between power-on and a field the level start survives, and the
+   *     longest part of it is the game waiting for a human: the title screen
+   *     sits on its own and the file select never picks a file. The module
+   *     answers `rr_boot_press()` with the pad bits the intro asks for -- Start,
+   *     then A, in taps -- and host_main.c ORs them into the word it already
+   *     hands the guest. The game's memory is never written for it. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   unsetenv("RR_DKC_SEQUENCE");
@@ -603,42 +606,39 @@ int main(void) {
   set_handler(0);
   set_nmi(0xE677);
   field();
-  expect("the boot is run unpaced", rr_skip_intro_turbo() == 1);
-  for (int i = 0; i < 300; ++i) field();
-  expect("...for as long as it is still booting", rr_skip_intro_turbo() == 1);
-  expect("...and the game is never written to for it", word(0x0508) == 0x0000);
-  set_nmi(0x80A9);
+  expect("the title screen gets a Start", rr_boot_press() == 0x0008u);
+  for (int i = 0; i < 2; ++i) field();
+  expect("...which is let go again", rr_boot_press() == 0x0000u);
+  for (int i = 0; i < 27; ++i) field();
+  expect("the file select gets an A", rr_boot_press() == 0x0100u);
+  for (int i = 0; i < 3; ++i) field();
+  expect("...and the taps keep coming", rr_boot_press() == 0x0000u);
+  for (int i = 0; i < 27; ++i) field();
+  expect("...Start again after that", rr_boot_press() == 0x0008u);
+  expect("the game is not written to for it", word(0x0508) == 0x0000);
+  set_nmi(0x80A9);                             /* the game's frame routine */
   for (int i = 0; i < 60; ++i) field();
-  expect("the stage start is taken", word(0x0508) == 0x8070);
-  expect("...and the load is still unpaced", rr_skip_intro_turbo() == 1);
-  set_handler(LEVEL_LOADER);
-  field();
-  expect("...as is the load itself", rr_skip_intro_turbo() == 1);
-  set_handler(LEVEL_RUN);
-  g_snes->ram[0x003E] = 0x27;
-  g_snes->ram[0x057D] = 0x0000;
-  field();
-  expect("the drawn stage running ends the skip", rr_skip_intro_turbo() == 0);
-  for (int i = 0; i < 400; ++i) field();
-  expect("...and it never comes back", rr_skip_intro_turbo() == 0);
+  expect("the pad is the player's again once the game is up",
+         rr_boot_press() == 0x0000u);
+  expect("...and the stage start was taken", word(0x0508) == 0x8070);
 
-  /* ...and a boot that never gets there is not fast-forwarded forever. */
+  /* ...and a boot that never comes up is not pressed at forever. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   set_handler(0);
   set_nmi(0xE677);
   for (int i = 0; i < 3700; ++i) field();
-  expect("an impossible boot gives the speed back", rr_skip_intro_turbo() == 0);
+  expect("an impossible boot stops the presses", rr_boot_press() == 0x0000u);
   expect("...when the module gives up", s_rr_dkc.gave_up);
 
-  /* ...and nothing is fast-forwarded when the launcher named no stage. */
+  /* ...and nothing is pressed in a game the launcher did not target. */
   memset(&s_rr_dkc, 0, sizeof s_rr_dkc);
   memset(g_snes->ram, 0, sizeof g_snes->ram);
   unsetenv("RR_DKC_TARGET_LEVEL");
   set_handler(0);
   set_nmi(0xE677);
   for (int i = 0; i < 120; ++i) field();
-  expect("an untargeted game is left at normal speed", rr_skip_intro_turbo() == 0);
+  expect("an untargeted game is left to its own pad", rr_boot_press() == 0x0000u);
   setenv("RR_DKC_TARGET_LEVEL", "27", 1);
 
   /* 12. A game that never arms its frame routine: no level start at all. */

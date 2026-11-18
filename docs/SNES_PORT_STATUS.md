@@ -656,9 +656,9 @@ transition's own bytes — `trans=` `$141D`, `start=` `$1425`, `sub=` `$1B9B`,
 
 ### Donkey Kong Country: the frame routine is handed the level
 
-`rr-interrupt-slice-88` (launcher 0.14.83) hosts Donkey Kong Country the way
+`rr-interrupt-slice-89` (launcher 0.14.84) hosts Donkey Kong Country the way
 Super Mario World is hosted: the launcher picks the levels, the runtime holds the
-entrance, and each clear comes back as one line. Fifteen runs, each one a step
+entrance, and each clear comes back as one line. Sixteen runs, each one a step
 closer.
 
 **0.14.68: nothing started.** The module wrote `$7E:0508` -- the routine the game
@@ -1042,7 +1042,8 @@ drives to prove a clear arms exactly one stage (`tests/dkc_host_state_test.py`),
 and case 19 pins the launcher's mode instead: one entrance, the clear reported,
 and afterwards no start, `$0508` still the level's own routine, `$003E` untouched.
 
-**0.14.83: the intro is skipped, not waited through.** *"Only the intro is
+**0.14.83: the intro is skipped, not waited through.** (Superseded by 0.14.84:
+the skip is a pad in the game's hands, not a faster clock.) *"Only the intro is
 soooo long. Can you make it so i can skip everything in the intro and get into
 the overworld immediatly?"* It is, and the log says why it was: from power-on to
 the first field a level start survives, Donkey Kong Country spends about thirty
@@ -1084,6 +1085,40 @@ that is the frame the run starts:
 Two guards: a boot that never arms its frame routine gives the speed back with
 its `wait:` give-up, and a skip that outlives two minutes of game time gives it
 back too, so a game that never gets there cannot leave the host running hot.
+
+**0.14.84: the intro is pressed through.** *"dont just fast forward. cant you edit
+ram to make this faster and cleaner? maybe also some button presses."* The
+presses are the right answer, and the RAM is not: what the intro waits on is not
+a variable, it is **a hand on the pad**. The title screen sits on its own until
+Start, and the file select never picks a file. Thirty seconds of game time, and
+twenty-five of them are the game idling for a player who has already chosen.
+
+```
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $0C runs
+[rr_dkc] press: 20 tap(s) in and the game is still on its intro (handler=$0000 $1C=$BC9E)
+[rr_dkc] press: the intro is over -- 612 field(s), 20 tap(s)
+[rr_dkc] level: entrance $0C (asked $0C) handler=$9723 ...
+```
+
+`host_main.c` builds the word the guest reads once a frame --
+`human | (gamepad << 12)` -- and hands it to `RtlRunFrame`. The module ORs
+`rr_boot_press()` into it: Start, then A, three fields held every thirty, until
+the field the game's own frame routine is up, at which point it answers 0 and the
+pad is the player's again. The bits are the framework's own (`SNES_PAD_START`,
+`SNES_PAD_A` in `snes_overlay_draw.h`), so a press is a press.
+
+**Why not RAM.** The obvious poke -- `$7E:001C`, the frame switch, to `$80A9` --
+is what left 0.14.70 on a black screen, and the disassembly says why it cannot
+work from the boot: `$80A9` is the routine the NMI handler jumps through, and it
+opens with `LDA #$01FF / TCS` and `LDA $1A6B / BMI $80F8`, where `$80F8` is
+`LDA #$80A9 / STA $1C / WAI / BRA` -- an idle loop behind `$2100 = $80` (force
+blank). Reaching it before the boot has finished its own init parks the CPU there
+with the picture off. The intro **is** the init; the only honest lever is the one
+a player has.
+
+The fast-forward of 0.14.83 is gone with it: no `paced_realtime` override, no
+`disableRender` override, no run-ahead override. Frames run at 60 Hz the whole
+way through, and the intro is short because the game stops waiting.
 
 **The levers.** `$7E:0508` is what the frame routine calls -- `$80A9` is
 `LDA #$01FF / TCS / ... / LDX.w #$0000 / JSR.w ($0508,x)` -- and `$8081C9` is the
