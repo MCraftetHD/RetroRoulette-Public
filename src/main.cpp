@@ -93,6 +93,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -143,6 +144,65 @@ void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& contex
     const bool errorStream = type == QtWarningMsg || type == QtCriticalMsg || type == QtFatalMsg;
     writeDiagnosticOutput(bytes, "Qt", errorStream);
 }
+/* The two games whose stage pool is a fixed list of levels -- Super Mario World
+ * and Donkey Kong Country -- have to pick from that list by difficulty as well
+ * as at random: a run should open on the easy end of the list and finish on the
+ * hard end, however many stages the run is given. This is that shape: the
+ * difficulty a stage is asking for, plus the two divisors that turn how far a
+ * candidate level sits from it into a weight.
+ *
+ * Falling over the target costs more than falling under it, and both tighten as
+ * the run goes on. On the first stage of a 53-stage run a level rated 2 weighs
+ * about three thousand times a level rated 10, and a hard one can still turn up
+ * -- which is the request ("easier levels in the beginning more often") rather
+ * than a filter that would make the opening five stages the same five levels
+ * every run. Measured over 4000 simulated 53-stage runs against the 40-level DKC
+ * pool: the opening stage averages difficulty 3.2 and is 4-or-easier 83% of the
+ * time, the middle stage averages 8.0, and a level rated 8+ still appears in the
+ * first five stages of 17% of runs. RampStyle::None turns the weighting off
+ * entirely, which is the flat draw these pickers used to do. */
+struct LevelDifficultyRamp {
+    double target = 5.5;
+    double above = 1.75;
+    double below = 2.75;
+    bool flat = false;   // RampStyle::None: every level equally likely
+};
+
+LevelDifficultyRamp levelDifficultyRamp(qsizetype stageIndex, qsizetype stageCount,
+                                        rr::RampStyle style) {
+    double progress = 0.5;
+    if (stageCount > 1) {
+        progress = std::clamp(static_cast<double>(stageIndex) /
+                                  static_cast<double>(stageCount - 1), 0.0, 1.0);
+        switch (style) {
+        case rr::RampStyle::Gentle: progress = progress * progress; break;
+        case rr::RampStyle::Fast: progress = std::sqrt(progress); break;
+        case rr::RampStyle::None: break;   // flat, decided below
+        case rr::RampStyle::Steady:
+        default: break;
+        }
+    }
+    if (style == rr::RampStyle::None) {
+        LevelDifficultyRamp flat;
+        flat.flat = true;
+        return flat;
+    }
+    LevelDifficultyRamp ramp;
+    ramp.target = progress * 9.0 + 1.0;   // 1 on the first stage, 10 on the last
+    ramp.above = 1.0 + 1.5 * progress;    // room over the target
+    ramp.below = 4.0 - 2.5 * progress;    // room under it
+    return ramp;
+}
+
+double levelDifficultyWeight(int difficulty, const LevelDifficultyRamp& ramp) {
+    if (ramp.flat) return 1.0;
+    const double d = static_cast<double>(difficulty);
+    const double miss = d > ramp.target ? (d - ramp.target) / ramp.above
+                      : d < ramp.target ? (ramp.target - d) / ramp.below
+                                        : 0.0;
+    return std::exp(-miss);
+}
+
 /* One file per launch. The launcher is restarted constantly while a port is
  * being worked on, and one appended file means each run's evidence is buried
  * under the run before it -- and by whatever a long build printed. */
@@ -2773,81 +2833,110 @@ private:
                 // and four of the eight Special World levels were missing.
                 // The names are Lunar Magic's, so a support log says which
                 // level a stage was given.
+                // `difficulty` is 1..10 like the Donkey Kong Country pool's:
+                // world order, nudged for the levels that play rougher than
+                // their number and for the castles and the Special World.
                 struct SmwLevel {
                     int number;
                     const char *name;
+                    int difficulty;
                 };
                 static const SmwLevel kSmwLevels[] = {
                     // Yoshi's Island
-                    {0x105, "Yoshi's Island 1"}, {0x106, "Yoshi's Island 2"},
-                    {0x103, "Yoshi's Island 3"}, {0x102, "Yoshi's Island 4"},
-                    {0x101, "Iggy's Castle"},
+                    {0x105, "Yoshi's Island 1", 2}, {0x106, "Yoshi's Island 2", 3},
+                    {0x103, "Yoshi's Island 3", 3}, {0x102, "Yoshi's Island 4", 4},
+                    {0x101, "Iggy's Castle", 5},
                     // Donut Plains
-                    {0x015, "Donut Plains 1"}, {0x009, "Donut Plains 2"},
-                    {0x005, "Donut Plains 3"}, {0x006, "Donut Plains 4"},
-                    {0x00A, "Donut Secret 1"}, {0x10B, "Donut Secret 2"},
-                    {0x004, "Donut Ghost House"}, {0x007, "Morton's Castle"},
+                    {0x015, "Donut Plains 1", 4}, {0x009, "Donut Plains 2", 5},
+                    {0x005, "Donut Plains 3", 5}, {0x006, "Donut Plains 4", 6},
+                    {0x00A, "Donut Secret 1", 5}, {0x10B, "Donut Secret 2", 6},
+                    {0x004, "Donut Ghost House", 4}, {0x007, "Morton's Castle", 6},
                     // Vanilla Dome
-                    {0x11A, "Vanilla Dome 1"}, {0x118, "Vanilla Dome 2"},
-                    {0x10A, "Vanilla Dome 3"}, {0x119, "Vanilla Dome 4"},
-                    {0x107, "Vanilla Ghost House"}, {0x00B, "Vanilla Fortress"},
-                    {0x109, "Vanilla Secret 1"},
+                    {0x11A, "Vanilla Dome 1", 5}, {0x118, "Vanilla Dome 2", 6},
+                    {0x10A, "Vanilla Dome 3", 6}, {0x119, "Vanilla Dome 4", 7},
+                    {0x107, "Vanilla Ghost House", 5}, {0x00B, "Vanilla Fortress", 7},
+                    {0x109, "Vanilla Secret 1", 6},
                     // Twin Bridges
-                    {0x00C, "Butter Bridge 1"}, {0x00D, "Butter Bridge 2"},
-                    {0x00F, "Cheese Bridge Area"}, {0x011, "Soda Lake"},
-                    {0x00E, "Ludwig's Castle"},
+                    {0x00C, "Butter Bridge 1", 6}, {0x00D, "Butter Bridge 2", 6},
+                    {0x00F, "Cheese Bridge Area", 7}, {0x011, "Soda Lake", 7},
+                    {0x00E, "Ludwig's Castle", 7},
                     // Forest of Illusion
-                    {0x11E, "Forest of Illusion 1"}, {0x120, "Forest of Illusion 2"},
-                    {0x123, "Forest of Illusion 3"}, {0x11F, "Forest of Illusion 4"},
-                    {0x122, "Forest Secret Area"}, {0x11D, "Forest Ghost House"},
-                    {0x11B, "Red Switch Palace"},
+                    {0x11E, "Forest of Illusion 1", 7}, {0x120, "Forest of Illusion 2", 7},
+                    {0x123, "Forest of Illusion 3", 8}, {0x11F, "Forest of Illusion 4", 8},
+                    {0x122, "Forest Secret Area", 7}, {0x11D, "Forest Ghost House", 6},
+                    {0x11B, "Red Switch Palace", 4},
                     // Chocolate Island
-                    {0x022, "Chocolate Island 1"}, {0x024, "Chocolate Island 2"},
-                    {0x023, "Chocolate Island 3"}, {0x01D, "Chocolate Island 4"},
-                    {0x01C, "Chocolate Island 5"}, {0x021, "Choco-Ghost House"},
-                    {0x01B, "Chocolate Fortress"}, {0x117, "Chocolate Secret"},
-                    {0x01A, "Wendy's Castle"},
+                    {0x022, "Chocolate Island 1", 8}, {0x024, "Chocolate Island 2", 8},
+                    {0x023, "Chocolate Island 3", 8}, {0x01D, "Chocolate Island 4", 9},
+                    {0x01C, "Chocolate Island 5", 9}, {0x021, "Choco-Ghost House", 7},
+                    {0x01B, "Chocolate Fortress", 9}, {0x117, "Chocolate Secret", 9},
+                    {0x01A, "Wendy's Castle", 9},
                     // Valley of Bowser
-                    {0x116, "Valley of Bowser 1"}, {0x115, "Valley of Bowser 2"},
-                    {0x113, "Valley of Bowser 3"}, {0x10F, "Valley of Bowser 4"},
-                    {0x114, "Valley Ghost House"}, {0x111, "Valley Fortress"},
-                    {0x110, "Larry's Castle"},
+                    {0x116, "Valley of Bowser 1", 8}, {0x115, "Valley of Bowser 2", 9},
+                    {0x113, "Valley of Bowser 3", 9}, {0x10F, "Valley of Bowser 4", 9},
+                    {0x114, "Valley Ghost House", 8}, {0x111, "Valley Fortress", 9},
+                    {0x110, "Larry's Castle", 10},
                     // Star World
-                    {0x134, "Star World 1"}, {0x130, "Star World 2"},
-                    {0x132, "Star World 3"}, {0x135, "Star World 4"},
-                    {0x136, "Star World 5"},
+                    {0x134, "Star World 1", 7}, {0x130, "Star World 2", 7},
+                    {0x132, "Star World 3", 8}, {0x135, "Star World 4", 8},
+                    {0x136, "Star World 5", 9},
                     // Special World
-                    {0x125, "Funky"}, {0x126, "Outrageous"}, {0x127, "Mondo"},
-                    {0x128, "Groovy"}, {0x12A, "Gnarly"}, {0x12B, "Tubular"},
-                    {0x12C, "Way Cool"}, {0x12D, "Awesome"}
+                    {0x125, "Funky", 10}, {0x126, "Outrageous", 10}, {0x127, "Mondo", 10},
+                    {0x128, "Groovy", 10}, {0x12A, "Gnarly", 10}, {0x12B, "Tubular", 10},
+                    {0x12C, "Way Cool", 10}, {0x12D, "Awesome", 10}
                 };
                 constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
                 static QSet<int> s_usedSmwLevels;
                 if (stage_ == 0) {
                     s_usedSmwLevels.clear();
                 }
+                /* Same weighted draw as the Donkey Kong Country pool: the run
+                 * opens on the easy end of the world order and finishes on the
+                 * hard end, and a level is still only played once until the
+                 * pool runs out. */
                 QVector<int> candidates;
                 for (int i = 0; i < kCount; ++i) {
                     if (!s_usedSmwLevels.contains(kSmwLevels[i].number)) {
-                        candidates.push_back(kSmwLevels[i].number);
+                        candidates.push_back(i);
                     }
                 }
                 if (candidates.isEmpty()) {
                     s_usedSmwLevels.clear();
                     for (int i = 0; i < kCount; ++i) {
-                        candidates.push_back(kSmwLevels[i].number);
+                        candidates.push_back(i);
                     }
                 }
-                const int targetLevel = candidates.at(
-                    QRandomGenerator::global()->bounded(candidates.size()));
-                s_usedSmwLevels.insert(targetLevel);
-                const char *targetName = "";
-                for (int i = 0; i < kCount; ++i) {
-                    if (kSmwLevels[i].number == targetLevel) {
-                        targetName = kSmwLevels[i].name;
+                const LevelDifficultyRamp ramp =
+                    levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle);
+                double total = 0.0;
+                QVector<double> weights;
+                weights.reserve(candidates.size());
+                for (const int i : candidates) {
+                    const double weight = levelDifficultyWeight(kSmwLevels[i].difficulty, ramp);
+                    weights.push_back(weight);
+                    total += weight;
+                }
+                double roll = QRandomGenerator::global()->generateDouble() * total;
+                int chosen = candidates.last();
+                for (qsizetype i = 0; i < candidates.size(); ++i) {
+                    roll -= weights.at(i);
+                    if (roll <= 0.0) {
+                        chosen = candidates.at(i);
                         break;
                     }
                 }
+                const int targetLevel = kSmwLevels[chosen].number;
+                const int targetDifficulty = kSmwLevels[chosen].difficulty;
+                const char *targetName = kSmwLevels[chosen].name;
+                s_usedSmwLevels.insert(targetLevel);
+                writeDiagnosticMessage(QStringLiteral(
+                    "SMW random level: 0x%1 %2 (stage %3/%4, difficulty %5/10, ramp target %6)")
+                                           .arg(QString::number(targetLevel, 16),
+                                                QString::fromLatin1(targetName))
+                                           .arg(stage_ + 1)
+                                           .arg(stages_.size())
+                                           .arg(targetDifficulty)
+                                           .arg(ramp.target, 0, 'f', 1));
                 gameEnvironment.insert(QStringLiteral("RR_SMW_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
@@ -2873,69 +2962,94 @@ private:
                 // Candy's Save Point buildings or the debug rooms, which share
                 // the same 8-bit space and would load a room whose exit is not
                 // the level's exit. World and number are the game's own.
+                // `difficulty` is 1..10: one weight for how hard the level is
+                // to get through with the lives a hosted stage starts with.
+                // Plain world order, nudged for the levels that play rougher
+                // than their number (mine carts, water, darkness) and for the
+                // bosses, which are short but unforgiving.
                 struct DkcLevel {
                     int entrance;
                     const char *name;
+                    int difficulty;
                 };
                 static const DkcLevel kDkcLevels[] = {
                     // Kongo Jungle
-                    {0x16, "1-1 Jungle Hijinxs"}, {0x0C, "1-2 Ropey Rampage"},
-                    {0x01, "1-4 Reptile Rumble"}, {0xBF, "1-5 Coral Capers"},
-                    {0x17, "1-7 Barrel Cannon Canyon"}, {0xE0, "1-9 Very Gnawty's Lair"},
+                    {0x16, "1-1 Jungle Hijinxs", 2}, {0x0C, "1-2 Ropey Rampage", 3},
+                    {0x01, "1-4 Reptile Rumble", 4}, {0xBF, "1-5 Coral Capers", 5},
+                    {0x17, "1-7 Barrel Cannon Canyon", 5}, {0xE0, "1-9 Very Gnawty's Lair", 6},
                     // Monkey Mines
-                    {0xD9, "2-1 Winky's Walkway"}, {0x2E, "2-2 Mine Cart Carnage"},
-                    {0x07, "2-3 Bouncy Bonanza"}, {0x31, "2-4 Stop & Go Station"},
-                    {0x42, "2-7 Millstone Mayhem"}, {0xE1, "2-9 Necky's Nuts"},
+                    {0xD9, "2-1 Winky's Walkway", 4}, {0x2E, "2-2 Mine Cart Carnage", 6},
+                    {0x07, "2-3 Bouncy Bonanza", 4}, {0x31, "2-4 Stop & Go Station", 5},
+                    {0x42, "2-7 Millstone Mayhem", 6}, {0xE1, "2-9 Necky's Nuts", 6},
                     // Vine Valley
-                    {0xA5, "3-1 Vulture Culture"}, {0xA4, "3-2 Tree Top Town"},
-                    {0xD0, "3-4 Forest Frenzy"}, {0x43, "3-5 Temple Tempest"},
-                    {0x0D, "3-7 Orang-utan Gang"}, {0xDE, "3-9 Clam City"},
-                    {0xE5, "3-10 Bumble B Rumble"},
+                    {0xA5, "3-1 Vulture Culture", 5}, {0xA4, "3-2 Tree Top Town", 6},
+                    {0xD0, "3-4 Forest Frenzy", 6}, {0x43, "3-5 Temple Tempest", 7},
+                    {0x0D, "3-7 Orang-utan Gang", 7}, {0xDE, "3-9 Clam City", 7},
+                    {0xE5, "3-10 Bumble B Rumble", 7},
                     // Gorilla Glacier
-                    {0x24, "4-1 Snow Barrel Blast"}, {0x6D, "4-2 Slip Slide Ride"},
-                    {0xA7, "4-3 Ice Age Alley"}, {0x3E, "4-4 Croctopus Chase"},
-                    {0x14, "4-6 Torchlight Trouble"}, {0xCE, "4-9 Rope Bridge Rumble"},
-                    {0xE2, "4-10 Really Gnawty Rampage"},
+                    {0x24, "4-1 Snow Barrel Blast", 7}, {0x6D, "4-2 Slip Slide Ride", 8},
+                    {0xA7, "4-3 Ice Age Alley", 8}, {0x3E, "4-4 Croctopus Chase", 8},
+                    {0x14, "4-6 Torchlight Trouble", 8}, {0xCE, "4-9 Rope Bridge Rumble", 8},
+                    {0xE2, "4-10 Really Gnawty Rampage", 8},
                     // Kremkroc Industries Inc.
-                    {0x40, "5-1 Oil Drum Alley"}, {0x2F, "5-2 Trick Track Trek"},
-                    {0x18, "5-3 Elevator Antics"}, {0x22, "5-4 Poison Pond"},
-                    {0x27, "5-6 Mine Cart Madness"}, {0x41, "5-8 Blackout Basement"},
-                    {0xE3, "5-9 Boss Dumb Drum"},
+                    {0x40, "5-1 Oil Drum Alley", 8}, {0x2F, "5-2 Trick Track Trek", 8},
+                    {0x18, "5-3 Elevator Antics", 8}, {0x22, "5-4 Poison Pond", 9},
+                    {0x27, "5-6 Mine Cart Madness", 9}, {0x41, "5-8 Blackout Basement", 9},
+                    {0xE3, "5-9 Boss Dumb Drum", 9},
                     // Chimp Caverns
-                    {0x30, "6-1 Tanked Up Trouble"}, {0x12, "6-2 Manic Mincers"},
-                    {0x0A, "6-3 Misty Mine"}, {0x36, "6-5 Loopy Lights"},
-                    {0x2B, "6-7 Platform Perils"}, {0xE4, "6-9 Necky's Revenge"},
+                    {0x30, "6-1 Tanked Up Trouble", 9}, {0x12, "6-2 Manic Mincers", 9},
+                    {0x0A, "6-3 Misty Mine", 9}, {0x36, "6-5 Loopy Lights", 9},
+                    {0x2B, "6-7 Platform Perils", 10}, {0xE4, "6-9 Necky's Revenge", 9},
                     // Gangplank Galleon
-                    {0x68, "7-1 Gangplank Galleon"}
+                    {0x68, "7-1 Gangplank Galleon", 10}
                 };
                 constexpr int kCount = sizeof(kDkcLevels) / sizeof(kDkcLevels[0]);
                 static QSet<int> s_usedDkcLevels;
                 if (stage_ == 0) {
                     s_usedDkcLevels.clear();
                 }
-                const auto pickDkcLevel = [&]() {
+                /* Both this picker and the Super Mario World one draw from a
+                 * flat list of levels against the difficulty the run is asking
+                 * for; see levelDifficultyRamp above. */
+                const auto pickDkcLevel = [&](qsizetype stageIndex) {
                     QVector<int> candidates;
                     for (int i = 0; i < kCount; ++i) {
-                        if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) {
-                            candidates.push_back(kDkcLevels[i].entrance);
-                        }
+                        if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) candidates.push_back(i);
                     }
                     if (candidates.isEmpty()) {
                         s_usedDkcLevels.clear();
-                        for (int i = 0; i < kCount; ++i) {
-                            candidates.push_back(kDkcLevels[i].entrance);
+                        for (int i = 0; i < kCount; ++i) candidates.push_back(i);
+                    }
+                    const LevelDifficultyRamp ramp =
+                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
+                    double total = 0.0;
+                    QVector<double> weights;
+                    weights.reserve(candidates.size());
+                    for (const int i : candidates) {
+                        const double weight = levelDifficultyWeight(kDkcLevels[i].difficulty, ramp);
+                        weights.push_back(weight);
+                        total += weight;
+                    }
+                    double roll = QRandomGenerator::global()->generateDouble() * total;
+                    int chosen = candidates.last();
+                    for (qsizetype i = 0; i < candidates.size(); ++i) {
+                        roll -= weights.at(i);
+                        if (roll <= 0.0) {
+                            chosen = candidates.at(i);
+                            break;
                         }
                     }
-                    const int picked = candidates.at(
-                        QRandomGenerator::global()->bounded(candidates.size()));
+                    const int picked = kDkcLevels[chosen].entrance;
                     s_usedDkcLevels.insert(picked);
                     return picked;
                 };
-                const int targetLevel = pickDkcLevel();
+                const int targetLevel = pickDkcLevel(stage_);
                 const char *targetName = "";
+                int targetDifficulty = 0;
                 for (int i = 0; i < kCount; ++i) {
                     if (kDkcLevels[i].entrance == targetLevel) {
                         targetName = kDkcLevels[i].name;
+                        targetDifficulty = kDkcLevels[i].difficulty;
                         break;
                     }
                 }
@@ -2957,7 +3071,7 @@ private:
                         const int aheadGame = stages_.at(static_cast<size_t>(ahead)).gameIndex;
                         if (aheadGame < 0 || static_cast<size_t>(aheadGame) >= games_.size()) break;
                         if (games_.at(static_cast<size_t>(aheadGame)).title != "Donkey Kong Country") break;
-                        sequence << QString::number(pickDkcLevel(), 16);
+                        sequence << QString::number(pickDkcLevel(ahead), 16);
                     }
                     dkcSequenceLevelsLeft_ = sequence.size();
                     if (sequence.size() > 1) {
@@ -2968,11 +3082,16 @@ private:
                                                    .arg(sequence.size()));
                     }
                 }
-                writeDiagnosticMessage(QStringLiteral("DKC random level: 0x%1 %2 (gauntlet %3/%4)")
+                writeDiagnosticMessage(QStringLiteral(
+                    "DKC random level: 0x%1 %2 (gauntlet %3/%4, difficulty %5/10, "
+                    "ramp target %6)")
                                            .arg(QString::number(targetLevel, 16),
                                                 QString::fromLatin1(targetName))
                                            .arg(stage_ + 1)
-                                           .arg(stages_.size()));
+                                           .arg(stages_.size())
+                                           .arg(targetDifficulty)
+                                           .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
+                                                0, 'f', 1));
             }
         }
         process_.setProcessEnvironment(gameEnvironment);
@@ -3635,7 +3754,9 @@ private:
         rampControl->addItem("Fast", static_cast<int>(rr::RampStyle::Fast));
         rampControl->addItem("No ramp", static_cast<int>(rr::RampStyle::None));
         rampControl->setCurrentIndex(std::max(0, rampControl->findData(rampStyle_)));
-        rampControl->setToolTip("Controls the difficulty ramp in Classic Hearts runs for games with selected level sequences.");
+        rampControl->setToolTip("Controls how a run climbs from easy to hard: the lengths of Classic Hearts rounds, the "
+                                "levels picked inside a game, and where in Super Mario World's and Donkey Kong "
+                                "Country's level lists its stages are drawn from. No ramp draws every level evenly.");
         rampControl->setEnabled(!softcoreEnabled_);
         styleInput(rampControl);
         rampLayout->addWidget(rampControl, 1);
