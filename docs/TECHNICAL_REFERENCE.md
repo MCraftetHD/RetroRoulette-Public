@@ -100,9 +100,12 @@ read the boot ROM instead of the zeroed work RAM under it since 0.14.93, and
 `[spc_jmp]` names every `JMP [$abs+X]` with its pointer, index and target, since
 that instruction is the only way the boot ROM's entry comes back.
 
-The transfer address ports take effect where the CPU writes them: the boot ROM
-samples `$F6`/`$F7` once, at `$FFF1`, so a write still queued at that instant was
-lost and the upload landed wherever the previous pointer said.
+Each `[apu_hs] totals` line ends with what each side actually saw: how many
+bytes the CPU wrote and how many the SPC read, per port. A handshake that stalls
+with more writes than reads is a lost-write fault; equal counts mean both sides
+saw everything and the disagreement is in the protocol, not the delivery. The
+echo in the boot ROM's transfer loop writes `$AA` as a byte index (170), so only
+a `$AA` written from the boot ROM's own entry counts as a re-entry.
 
 The verdict is computed from the framework's own traces — the
 `[heartbeat]` window the runner prints every 60 fields, `[apu_spin]` when the

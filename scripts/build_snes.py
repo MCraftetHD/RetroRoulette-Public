@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-handshake-12"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-handshake-13"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -5804,7 +5804,7 @@ void apu_cycle(Apu* apu) {
          * that is the stall worth documenting, and it is documented completely
          * -- the SPC's own loop and the port events that led to it. Four dumps
          * per run keeps a healthy upload's first checkpoint quiet. */
-        if (spin_reads >= 32768u && spin_pc_dumps < 4u) {
+        if (spin_reads >= 4096u && spin_pc_dumps < 6u) {
             void rr_spc_pc_dump(const Apu *apu, const char *tag);
             void rr_port_ring_dump(const char *tag);
             spin_pc_dumps++;
@@ -5962,6 +5962,7 @@ APU_HANDSHAKE_HELPER = r"""/* Retro Roulette: the port handshake, in order (RR_V
  * reset again (or re-entered the ROM), and every handshake before it was lost.
  */
 static unsigned s_rr_hs_lines, s_rr_hs_boots, s_rr_hs_aa;
+static unsigned s_rr_hs_cpu_w[4], s_rr_hs_spc_r[4];
 static int s_rr_hs_on = -1;
 static uint8_t s_rr_hs_in[4], s_rr_hs_out[4], s_rr_hs_rd[4];
 static int s_rr_hs_in_seen[4], s_rr_hs_out_seen[4], s_rr_hs_rd_seen[4];
@@ -6036,6 +6037,7 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
         r"""  rr_port_event(apu, 'c', port, val);
 """,
         r"""  rr_port_event(apu, 'c', port, val);
+  s_rr_hs_cpu_w[port]++;
   if (!s_rr_hs_in_seen[port] || s_rr_hs_in[port] != val) {
     s_rr_hs_in_seen[port] = 1;
     s_rr_hs_in[port] = val;
@@ -6063,7 +6065,7 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
                     p, (unsigned)val, (unsigned)apu->spc->pc,
                     (unsigned long long)(apu->portClock + apu->spc->accessCycle));
         }
-        if (p == 0 && val == 0xaa && ++s_rr_hs_aa > 1u) {
+        if (p == 0 && val == 0xaa && apu->spc->pc <= 0xffcfu && ++s_rr_hs_aa > 1u) {
           /* The boot ROM writes $AA exactly once per boot, so a second one is
            * a jump back into its entry, not a reset (boots is counted above).
            * Print the programme counters that led there: the loop is the
@@ -6083,6 +6085,7 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
         r"""      rr_port_event(apu, 'r', (unsigned)(adr - 0xf4u), v);
 """,
         r"""      rr_port_event(apu, 'r', (unsigned)(adr - 0xf4u), v);
+      s_rr_hs_spc_r[adr - 0xf4u]++;
       {
         unsigned p = (unsigned)(adr - 0xf4u);
         if (!s_rr_hs_rd_seen[p] || s_rr_hs_rd[p] != v) {
@@ -6154,46 +6157,17 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
 
 void apu_cycle(Apu* apu) {
 """,
-        r"""  fprintf(stderr, "[apu_hs] totals: boots=%u lines=%u spc_aa=%u\n",
-          s_rr_hs_boots, s_rr_hs_lines, s_rr_hs_aa);
+        r"""  fprintf(stderr,
+          "[apu_hs] totals: boots=%u lines=%u spc_aa=%u cpu_w=%u,%u,%u,%u spc_r=%u,%u,%u,%u\n",
+          s_rr_hs_boots, s_rr_hs_lines, s_rr_hs_aa,
+          s_rr_hs_cpu_w[0], s_rr_hs_cpu_w[1], s_rr_hs_cpu_w[2], s_rr_hs_cpu_w[3],
+          s_rr_hs_spc_r[0], s_rr_hs_spc_r[1], s_rr_hs_spc_r[2], s_rr_hs_spc_r[3]);
   fflush(stderr);
 }
 
 void apu_cycle(Apu* apu) {
 """,
     )
-
-
-def patch_framework_apu_address_ports(framework: pathlib.Path) -> None:
-    """Apply the boot ROM's transfer address where the CPU wrote it.
-
-    The IPL reads $F6/$F7 once, at $FFF1, and never again: a write still sitting
-    in the port queue at that instant is lost, and the upload lands wherever the
-    previous pointer said -- which is how a transfer ends up overwriting the
-    pointer itself and jumping into the boot ROM. The address ports are not part
-    of the byte handshake (its echo lives in $F4/$F5), so they take effect at
-    the point the CPU wrote them.
-    """
-    path = framework / "runner/src/snes/apu.c"
-    source = path.read_text(encoding="utf-8")
-    old = ("bool apu_schedulePortWrite(Apu* apu, uint8_t port, uint8_t val,\n"
-           "                           uint64_t guest_cycle) {\n"
-           "  if (apu_portQueueDepth(apu) >= APU_PORT_QUEUE_LEN)\n"
-           "    return false;")
-    new = ("bool apu_schedulePortWrite(Apu* apu, uint8_t port, uint8_t val,\n"
-           "                           uint64_t guest_cycle) {\n"
-           "  if (port >= 2) {\n"
-           "    apu_writePortNow(apu, port, val);\n"
-           "    return true;\n"
-           "  }\n"
-           "  if (apu_portQueueDepth(apu) >= APU_PORT_QUEUE_LEN)\n"
-           "    return false;")
-    count = source.count(old)
-    if count != 1:
-        raise RuntimeError(
-            f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
-        )
-    path.write_text(source.replace(old, new), encoding="utf-8")
 
 
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
@@ -6224,7 +6198,6 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_apu_handshake(temporary)
-    patch_framework_apu_address_ports(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
