@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-nested-nmi-16"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-anchor-17"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1002,12 +1002,28 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
                 rd_now - spin_rd0, wr_now - spin_wr0,
                 (unsigned)apu->ram[apu->spc->pc],
                 (unsigned)apu->ram[(uint16_t)(apu->spc->pc + 1u)],
-                (unsigned)apu->ram[(uint16_t)(apu->spc->pc + 2u)]);
+                (unsigned)apu->ram[(uint16_t)(apu->spc->pc + 2u)],
+                apu->spc ? (unsigned)apu->spc->y : 0u);
         for (i = 0; i < spin_val_count; i++)
             fprintf(stderr, "[apu_spin] reads saw $%02X x%u\n",
                     (unsigned)spin_val[i], spin_hits[i]);
         if (spin_other)
             fprintf(stderr, "[apu_spin] reads saw %u other values\n", spin_other);
+        {
+            /* The loop itself, read through the guest bus. Its token (`CMP
+             * #$xx`, `EOR $xx`) says which byte the guest waits for; without
+             * it the spin line only says that it waits. */
+            unsigned k;
+            fprintf(stderr, "[apu_spin_code] pc=$%06X", (unsigned)pc);
+            for (k = 0; k < 16u; k++)
+                fprintf(stderr, " %02X",
+                        (unsigned)snes_read(g_snes, (pc + k) & 0xFFFFFFu));
+            fprintf(stderr, "\n[apu_spin_code] dp=$%04X", dp);
+            for (k = 0; k < 8u; k++)
+                fprintf(stderr, " %02X",
+                        (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + k)));
+            fprintf(stderr, "\n");
+        }
         fflush(stderr);
         { void rr_port_ring_dump(const char *tag); rr_port_ring_dump("apu_spin"); }
     }
@@ -4529,7 +4545,7 @@ void apu_cycle(Apu* apu) {
 ''',
         r'''                "spc_pc=$%04X spc_clk=%llu spcop=%llu master=%llu "
                 "span=%llu q=%u spc_rd=%llu spc_wr=%llu "
-                "spcb=%02X%02X%02X\n",
+                "spcb=%02X%02X%02X spc_y=%02X\n",
 ''',
     )
 
@@ -6315,8 +6331,9 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
     s_rr_hs_in_seen[port] = 1;
     s_rr_hs_in[port] = val;
     if (rr_hs_room())
-      fprintf(stderr, "[apu_hs] cpu>spc p%u=$%02X clk=%llu q=%u\n",
+      fprintf(stderr, "[apu_hs] cpu>spc p%u=$%02X y=%02X clk=%llu q=%u\n",
               (unsigned)port, (unsigned)val,
+              apu->spc ? (unsigned)apu->spc->y : 0u,
               (unsigned long long)apu->portClock,
               (unsigned)apu_portQueueDepth(apu));
   }
@@ -6365,8 +6382,14 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
           s_rr_hs_rd_seen[p] = 1;
           s_rr_hs_rd[p] = v;
           if (rr_hs_room())
-            fprintf(stderr, "[apu_hs] spc< p%u=$%02X pc=$%04X clk=%llu\n", p,
-                    (unsigned)v, (unsigned)apu->spc->pc,
+            /* y= is the index the boot ROM will accept next, base= the pointer
+             * it is writing through. A guest counter that y has already passed
+             * is a transfer that lost a byte, and waiting never recovers it. */
+            fprintf(stderr,
+                    "[apu_hs] spc< p%u=$%02X pc=$%04X y=%02X base=%02X%02X clk=%llu\n",
+                    p, (unsigned)v, (unsigned)apu->spc->pc,
+                    (unsigned)apu->spc->y, (unsigned)apu->ram[1],
+                    (unsigned)apu->ram[0],
                     (unsigned long long)(apu->portClock + apu->spc->accessCycle));
         }
       }
@@ -6522,13 +6545,30 @@ def patch_framework_apu_write_lockstep(framework: pathlib.Path) -> None:
         "  }"
     )
     new = (
-        "  /* Retro Roulette: the latch is visible to the SPC only once the SPC has\n"
-        "   * run to the guest cycle that wrote it. Queueing it for later lets the CPU\n"
-        "   * stream the next bytes of a driver upload into a one-byte latch the SPC\n"
-        "   * has not sampled, which desyncs a per-byte handshake permanently. */\n"
-        "  { void rtl_sync_apu_to_cpu_locked(void);\n"
-        "    rtl_sync_apu_to_cpu_locked(); }\n"
-        "  apu_writePortNow(g_snes->apu, port, val);\n"
+        "  if (!g_apu_frame_time_valid) {\n"
+        "    /* Reset/IPL handshakes actively advance the SPC through their poll loops;\n"
+        "     * there is no host frame timeline yet, so current-cycle visibility is the\n"
+        "     * faithful model. */\n"
+        "    rtl_accumulate_apu_catchup();\n"
+        "    snes_catchupApu(g_snes);\n"
+        "    apu_writePortNow(g_snes->apu, port, val);\n"
+        "  } else {\n"
+        "    /* Retro Roulette: queue the write at the guest cycle that made it, and\n"
+        "     * run the sound CPU to that cycle right here.\n"
+        "     *\n"
+        "     * apu_schedulePortWrite is also what establishes the guest-cycle to\n"
+        "     * SPC-cycle anchor that apu_runToGuestCycle (and therefore every read\n"
+        "     * sync) depends on. Without that call each sync returned immediately and\n"
+        "     * the SPC advanced only on the coarse per-frame catch-up; the meter at\n"
+        "     * the end of this branch measured the result. Scheduling keeps the\n"
+        "     * anchor, running to the target makes the latch visible at the cycle\n"
+        "     * that wrote it rather than at the next access. */\n"
+        "    uint64_t guest_cycle = rtl_apu_guest_cycle();\n"
+        "    while (!apu_schedulePortWrite(g_snes->apu, port, val, guest_cycle))\n"
+        "      apu_cycle(g_snes->apu);\n"
+        "    if (!apu_runToGuestCycle(g_snes->apu, guest_cycle, 1u << 20))\n"
+        "      fprintf(stderr, \"[apu] CPU-port write sync timed out\\n\");\n"
+        "  }\n"
         "  { /* Retro Roulette: how far the sound CPU still is from guest time when\n"
         "     * a write lands. A positive figure that keeps growing is a sound CPU\n"
         "     * that cannot keep up with the CPU's handshake, whatever else the log\n"

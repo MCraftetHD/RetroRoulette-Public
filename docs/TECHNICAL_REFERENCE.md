@@ -87,6 +87,22 @@ a title that uploads a sound driver and then waits forever for a byte the SPC
 has already written looks identical to one whose driver never started, and three
 passes separate them in one action.
 
+### The port-write anchor the sound CPU needs
+
+`apu_runToGuestCycle()` can only move the SPC if `apu_schedulePortWrite()` has
+established the guest-cycle to SPC-cycle anchor first. A port write that applies
+the latch directly, without scheduling it, leaves that anchor unset, and then
+every read sync returns immediately: the SPC advances only on the coarse
+per-frame catch-up and falls further behind guest time every second. The
+`[apu_lag]` meter measures exactly that, and TMNT IV's per-byte IPL handshake
+answers later and later until the upload never finishes.
+
+So a write schedules at the guest cycle that made it and then runs the SPC to
+that cycle, which keeps the anchor and makes the latch visible at the write's
+own cycle. `[apu_hs]` carries `y=` on both sides of a handshake -- the index the
+boot ROM will accept next beside the byte the CPU just wrote -- so a lost byte
+is visible on the line that lost it instead of in a stall minutes later.
+
 ### Interrupts nest, and TMNT IV needs them to
 
 The frame driver keeps one record per suspended interrupt handler, and a
@@ -127,6 +143,7 @@ turned on per case.
 | `[spc_pc] apu_spin …` | The 16 program counters before a stall, with both latches and the boot ROM's transfer base pointer. |
 | `[spc_jmp] from=… target=…` | Every indirect jump, since that is the only way the boot ROM's entry comes back. |
 | `[apu_ring] …` | The last 256 port events before a stall, oldest first. |
+| `[apu_spin_code] pc=$…` | The guest's own bytes at the instruction it is polling in, plus its direct page. The loop's token says which byte it waits for. |
 | `hnested=… hnestret=… depth=…` | How many fields pushed a second interrupt frame above a suspended handler, how many of those returned into the older handler, and how many outer records are still held. |
 | `[interrupt_nest] return resume=… depth=…` | A nested delivery reached its RTI and control went back into the older handler. |
 
