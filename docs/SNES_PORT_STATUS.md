@@ -2007,6 +2007,26 @@ $84:A402  9C 82 17      STZ $1782        "new game": the store that puts the
 $84:A249  CE 82 17      DEC $1782        a death walks the index back
 ```
 
+The index has a 1-based twin at `$7E:1784`, and it is the twin that most of the
+game reads:
+
+```
+$84:A4A3  AD 82 17   LDA $1782     the zero-based index ...
+          8D 84 17   STA $1784     ... copied to the 1-based one,
+          A0 01 00   LDY #$0001
+          18 6D 82 17  CLC / ADC $1782   and then $1782+1,
+          C9 09 00   CMP #$0009     clamped at nine
+$84:A40B  A9 01 00   LDA #$0001
+          8D 84 17   STA $1784     "new game" hardcodes the twin to one
+$84:A449  EE 84 17   INC $1784     and one handler walks it 1..9
+```
+
+`$84:9AEA` and `$84:9C58` branch on `$1784` being one or two to pick a screen, so
+a substitution that moves the index but leaves the twin at the new-game value
+leaves two different stages in RAM at once. The module moves the twin in step —
+but only from the value the new-game store leaves (`$1784 == 1` while the index
+is zero), never over a value the guest has set itself.
+
 So the index is zero-based and ten stages long, and the guest writes that zero
 itself when a game starts. `RR_TMNT4_TARGET_STAGE` carries the run's stage, and
 the module stores it over the zero for as long as the guest still reads zero —

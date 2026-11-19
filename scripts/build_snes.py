@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-23"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-24"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6852,6 +6852,8 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_STAGE_LAST  9        /* $04:AE1B holds ten entries           */
 #define RR_TMNT4_SUB         0x1780u  /* the stage's own countdown            */
 #define RR_TMNT4_SUB2        0x1788u  /* cleared by the same new-game store   */
+#define RR_TMNT4_MIRROR      0x1784u  /* the index as the game counts it: 1..   */
+#define RR_TMNT4_MIRROR_1ST  1u       /* what the new-game store leaves there   */
 
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
@@ -6861,6 +6863,7 @@ typedef struct {
   unsigned long long field;    /* fields this module has run in             */
   unsigned written;            /* stores it has made                        */
   unsigned changes;            /* index changes already reported            */
+  unsigned mirrored;           /* times the 1-based twin was moved too      */
   unsigned last_stage;         /* the index as of the previous field        */
   unsigned held;               /* consecutive fields holding the target     */
 } RrTmnt4;
@@ -6901,12 +6904,14 @@ static void rr_tmnt4_load(void) {
 }
 
 static void rr_tmnt4_step(void) {
-  unsigned stage, sub, sub2;
+  unsigned stage, sub, sub2, mirror;
   rr_tmnt4_load();
   if (!s_rr_tmnt4.enabled) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
   stage = g_snes->ram[RR_TMNT4_STAGE];
+  mirror = (unsigned)g_snes->ram[RR_TMNT4_MIRROR] |
+           ((unsigned)g_snes->ram[RR_TMNT4_MIRROR + 1u] << 8);
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
   sub2 = (unsigned)g_snes->ram[RR_TMNT4_SUB2] |
@@ -6922,8 +6927,8 @@ static void rr_tmnt4_step(void) {
     if (s_rr_tmnt4.changes < 24u) {
       fprintf(stderr,
               "[tmnt4] change field=%llu stage=$%02X from=$%02X sub=$%04X "
-              "sub2=$%04X target=%d wrote=%u\n",
-              s_rr_tmnt4.field, stage, s_rr_tmnt4.last_stage, sub, sub2,
+              "sub2=$%04X mirror=$%02X target=%d wrote=%u\n",
+              s_rr_tmnt4.field, stage, s_rr_tmnt4.last_stage, sub, sub2, mirror,
               s_rr_tmnt4.target, s_rr_tmnt4.written);
       s_rr_tmnt4.changes++;
     }
@@ -6933,8 +6938,10 @@ static void rr_tmnt4_step(void) {
              ++s_rr_tmnt4.held == 120u && !s_rr_tmnt4.in_place_reported) {
     s_rr_tmnt4.in_place_reported = true;
     fprintf(stderr,
-            "[tmnt4] stage %d held for 120 fields at field %llu (%u store(s))\n",
-            s_rr_tmnt4.target, s_rr_tmnt4.field, s_rr_tmnt4.written);
+            "[tmnt4] stage %d held for 120 fields at field %llu (%u store(s), "
+            "%u mirror store(s))\n",
+            s_rr_tmnt4.target, s_rr_tmnt4.field, s_rr_tmnt4.written,
+            s_rr_tmnt4.mirrored);
   }
   /* The one value this module replaces is the one the guest's own new-game
    * path writes: zero. It is replaced wherever it is found, because the guest
@@ -6945,6 +6952,17 @@ static void rr_tmnt4_step(void) {
   if (stage != 0u) return;
   g_snes->ram[RR_TMNT4_STAGE] = (uint8_t)s_rr_tmnt4.target;
   s_rr_tmnt4.written++;
+  /* The index has a 1-based twin. $84:A4A3 derives it -- LDA $1782 / STA
+   * $1784, then $1782+1 clamped at nine -- and the new-game store hardcodes it
+   * to one instead, so between the store and the first derivation the pair
+   * reads (0, 1). Leaving the twin behind would let whichever handler runs
+   * first see stage one while the index says otherwise, so the twin is only
+   * ever moved from the value the store left there, in step with the index. */
+  if (mirror == RR_TMNT4_MIRROR_1ST) {
+    g_snes->ram[RR_TMNT4_MIRROR] = (uint8_t)(s_rr_tmnt4.target + 1);
+    g_snes->ram[RR_TMNT4_MIRROR + 1u] = 0u;
+    s_rr_tmnt4.mirrored++;
+  }
 }
 
 '''
