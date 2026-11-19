@@ -99,7 +99,10 @@ answers later and later until the upload never finishes.
 
 So a write schedules at the guest cycle that made it and then runs the SPC to
 that cycle, which keeps the anchor and makes the latch visible at the write's
-own cycle. `[apu_hs]` carries `y=` on both sides of a handshake -- the index the
+own cycle. With the anchor in place the lag stops growing and settles at one
+fixed offset (about one field of SPC cycles, from the per-frame rebasing clamp):
+`lag_now` pinned at 15626 across 114688 writes is the healthy shape, and a
+climbing `lag_worst` is the fault this patch exists for. `[apu_hs]` carries `y=` on both sides of a handshake -- the index the
 boot ROM will accept next beside the byte the CPU just wrote -- so a lost byte
 is visible on the line that lost it instead of in a stall minutes later.
 
@@ -127,6 +130,36 @@ returned into the older handler, and `depth` how many outer records are held
 (capped at four). A run that still freezes with `hnested=60 hnestret=60` is
 waiting on something that is not the vblank NMI.
 
+### The token is what the guest compares, not what it keeps
+
+A stalled upload ends in a poll such as TMNT IV's at `$009F21`:
+
+```
+$009F21 CD 40 21  CMP $2140
+$009F24 D0 FB     BNE $009F21
+$009F26 60        RTS
+```
+
+`CMP $2140` compares the accumulator with the port, so the awaited byte is A, not
+the direct-page word the loader also keeps beside the call. Reading the direct
+page instead reports a plausible token that the guest may not be comparing at
+all. The spin report prints both, plus `a_seen`: if the poll has already returned
+A and the loop still spins, the guest is not comparing A, and the 64-byte code
+window (with the poll marked `*`) is the only thing that can say what it does
+compare.
+
+### A moving counter is not a stuck handshake
+
+The verdict distinguishes two faults that used to read the same. `[apu_spin]`
+carries the boot ROM's transfer index `spc_y` at every report, and if it moves
+between reports the bytes *are* reaching the SPC: the transfer is running, it
+just never finishes, and the report says `SOUND UPLOAD NOT FINISHING` with the
+index range. If it never moves, the handshake itself is stuck and the report
+says `SOUND HANDSHAKE STALLED`. TMNT IV's log is the first kind: 33,146 port-0
+writes against 139,180 SPC reads of the same port with the index running
+`$01 -> $2D -> $72`, so no byte is being lost -- the question moved to why the
+guest keeps sending.
+
 ### Reading a sound-handshake log
 
 Everything below is written automatically in a verbose run; nothing has to be
@@ -138,12 +171,15 @@ turned on per case.
 | `[apu_hs] spc>cpu p0=$AA pc=$FFE2` | The sound CPU wrote a port, and the instruction that did it. |
 | `[apu_hs] spc< p0=$02` | The sound CPU read the CPU's latch. |
 | `[apu_hs] totals: … cpu_w=… spc_r=…` | Per port: bytes the CPU wrote versus times the SPC read. Equal means delivery is intact. |
+| `[apu_hs] cpu>spc p2=… p3=…` | Writes to the boot ROM's block address, which is how a transfer is *ended* and how the uploaded code is entered. These escape the trace cap: three in a whole run is normal, a fourth is a restart. |
 | `[apu_lag] writes=… lag_now=… lag_worst=…` | How far behind guest time the sound CPU is when a write lands. Growing means it cannot keep up. |
 | `[spc_hist] $05B3=… $FFE2=…` | Where the sound CPU spends its opcodes since the previous dump. Names the loop that owns it: driver, receive loop or boot ROM. |
 | `[spc_pc] apu_spin …` | The 16 program counters before a stall, with both latches and the boot ROM's transfer base pointer. |
 | `[spc_jmp] from=… target=…` | Every indirect jump, since that is the only way the boot ROM's entry comes back. |
 | `[apu_ring] …` | The last 256 port events before a stall, oldest first. |
-| `[apu_spin_code] pc=$…` | The guest's own bytes at the instruction it is polling in, plus its direct page. The loop's token says which byte it waits for. |
+| `[apu_spin] … a=$… a_seen=…` | The guest's own registers at the poll. A is the byte `CMP $2140` actually compares, so it names the token; `a_seen` says whether the poll has already returned A (0 means the token never arrived, 1 means it did and the guest is comparing something else). |
+| `[apu_loader] src=$… len=$… idx=$… left=$…` | The uploader's own words: source bank/address, block length, read index, bytes left, the counter it sends on port 0 and the base it will send next. `left` reaching zero is a block that ends; a length that is never reached while `idx` keeps marching is one huge block. |
+| `[apu_spin_code] from=$… poll_at=+$20` | 64 bytes of the guest's code with the polled instruction marked `*`, 32 bytes of run-up included, so the loop that feeds the poll is in the same window. Followed by 16 bytes of its direct page. |
 | `hnested=… hnestret=… depth=…` | How many fields pushed a second interrupt frame above a suspended handler, how many of those returned into the older handler, and how many outer records are still held. |
 | `[interrupt_nest] return resume=… depth=…` | A nested delivery reached its RTI and control went back into the older handler. |
 

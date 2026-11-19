@@ -521,9 +521,17 @@ struct NativeRunTriage {
     QString lastMarker;
     QString lastApuPc;
     QString lastApuExpected;
+    QString lastApuA;
+    int lastApuASeen = -1;
     QString lastApuLast;
     QString lastApuSeenByte;
     QString lastSpcPc;
+    /* The boot ROM's transfer index at the first and last spin report. A
+     * counter that moves means bytes are reaching the SPC and the upload
+     * is simply not finishing; a counter that never moves means the
+     * handshake itself is stuck. Those are different faults. */
+    QString firstSpcY;
+    QString lastSpcY;
     QString offRailsPc;
     bool sawHeartbeat = false;
     bool offRails = false;
@@ -571,8 +579,14 @@ struct NativeRunTriage {
             ++apuSpins;
             lastApuPc = field(line, "pc=$");
             lastApuExpected = field(line, "expected=$");
+            lastApuA = field(line, "a=$");
+            lastApuASeen = line.contains(QStringLiteral("a_seen="))
+                               ? field(line, "a_seen=").toInt()
+                               : -1;
             lastApuLast = field(line, "last=$");
             lastSpcPc = field(line, "spc_pc=$");
+            lastSpcY = field(line, "spc_y=");  // printed without a $ sign
+            if (firstSpcY.isEmpty()) firstSpcY = lastSpcY;
         } else if (line.contains(QStringLiteral("[apu_spin] reads saw $"))) {
             // "reads saw $AA x29": what the guest actually got back.
             lastApuSeenByte = field(line, "reads saw $");
@@ -606,12 +620,40 @@ struct NativeRunTriage {
             return QStringLiteral("STUCK - no NMI was delivered in any of %1 windows").arg(heartbeats);
         if (framesSeen > 20 && frameHashes.size() <= 1)
             return QStringLiteral("FROZEN PICTURE - %1 fields presented, all with the same hash").arg(framesSeen);
-        if (apuSpins > 0)
-            return QStringLiteral("SOUND HANDSHAKE STALLED - the guest waits for $%1 at $%2 and reads $%3; the SPC was last at $%4%5")
-                .arg(lastApuExpected, lastApuPc,
+        if (apuSpins > 0) {
+            /* A is the byte `CMP $2140` actually compares; the direct-page
+             * token is only what the loader keeps beside it. When A is printed,
+             * say which of the two the guest is waiting for, and whether the
+             * poll has already returned A (it has, and the loop still spins,
+             * means the guest is not comparing A at all). */
+            QString waited = lastApuExpected;
+            QString waitDetail;
+            if (!lastApuA.isEmpty()) {
+                waited = lastApuA;
+                waitDetail = QStringLiteral(" (A; the direct-page token is $%1%2)")
+                                 .arg(lastApuExpected,
+                                      lastApuASeen == 1 ? QStringLiteral(", already returned once")
+                                                        : lastApuASeen == 0 ? QStringLiteral(", never returned") : QString());
+            }
+            const bool moving = !firstSpcY.isEmpty() && !lastSpcY.isEmpty()
+                                && firstSpcY != lastSpcY;
+            if (moving)
+                return QStringLiteral("SOUND UPLOAD NOT FINISHING - the guest sits in its per-byte handshake at $%1 and the SPC's transfer index ran $%2 -> $%3, so bytes are moving, but the upload never completes; the SPC was last at $%4%5")
+                    .arg(lastApuPc, firstSpcY, lastSpcY, lastSpcPc,
+                         spcInIplRom() ? QStringLiteral(", still in its IPL ROM, so no driver of the guest's is running")
+                                       : QString());
+            if (waited.isEmpty())
+                return QStringLiteral("SOUND HANDSHAKE STALLED - the guest polls the sound ports at $%1 and reads $%2; the SPC was last at $%3%4")
+                    .arg(lastApuPc,
+                         lastApuSeenByte.isEmpty() ? QStringLiteral("?") : lastApuSeenByte, lastSpcPc,
+                         spcInIplRom() ? QStringLiteral(", still in its IPL ROM, so no driver of the guest's is running")
+                                       : QString());
+            return QStringLiteral("SOUND HANDSHAKE STALLED - the guest compares $%1 at $%2%3 and reads $%4; the SPC was last at $%5%6")
+                .arg(waited, lastApuPc, waitDetail,
                      lastApuSeenByte.isEmpty() ? QStringLiteral("?") : lastApuSeenByte, lastSpcPc,
                      spcInIplRom() ? QStringLiteral(", still in its IPL ROM, so no driver of the guest's is running")
                                    : QString());
+        }
         return QStringLiteral("HEALTHY - the guest ran its own code, took its interrupts and presented new fields");
     }
     QString summary() const {
@@ -626,9 +668,15 @@ struct NativeRunTriage {
         if (!lastHandlerPc.isEmpty() && suspended > 0)
             out << QStringLiteral("[triage] handler: still at pc=$%1 after %2 windows").arg(lastHandlerPc).arg(suspended);
         out << QStringLiteral("[triage] audio: %1 spin report(s)").arg(apuSpins);
+        if (apuSpins > 0 && !lastSpcY.isEmpty())
+            out << QStringLiteral("[triage] audio: SPC transfer index y=$%1 -> $%2 over %3 report(s); the guest compares $%4 at pc=$%5")
+                       .arg(firstSpcY, lastSpcY).arg(apuSpins)
+                       .arg(lastApuA.isEmpty() ? QStringLiteral("?") : lastApuA, lastApuPc);
         if (apuSpins > 0)
-            out << QStringLiteral("[triage] audio: guest waits for $%1 at pc=$%2, reads $%3 (port last held $%4), SPC at $%5")
-                       .arg(lastApuExpected, lastApuPc,
+            out << QStringLiteral("[triage] audio: guest compares $%1 at pc=$%2 (dpage token $%3, A already read back: %4), reads $%5 (port last held $%6), SPC at $%7")
+                       .arg(lastApuA.isEmpty() ? QStringLiteral("?") : lastApuA, lastApuPc, lastApuExpected,
+                            lastApuASeen == 1 ? QStringLiteral("yes")
+                                              : lastApuASeen == 0 ? QStringLiteral("no") : QStringLiteral("?"),
                             lastApuSeenByte.isEmpty() ? QStringLiteral("?") : lastApuSeenByte,
                             lastApuLast, lastSpcPc);
         out << QStringLiteral("[triage] picture: %1 fields, %2 distinct frame hash(es)").arg(framesSeen).arg(frameHashes.size());

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-anchor-17"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-token-18"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -982,13 +982,27 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
         CpuState *const readable = (CpuState *)cpu;
         const unsigned expected = (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + 0));
         const unsigned flag = (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + 1));
+        /* a_seen: the poll has already returned A. If it has, the loop
+         * should have fallen through, so the guest is not comparing A and
+         * the code window below is the only thing that can say what it
+         * compares. If it has not, A is the missing token, by name. */
+        int a_seen = 0;
+        {
+            unsigned k;
+            for (k = 0; k < spin_val_count; k++)
+                if ((unsigned)(cpu->A & 0xFFu) == (unsigned)spin_val[k])
+                    a_seen = 1;
+        }
         fprintf(stderr,
                 "[apu_spin] pc=$%06X adr=$%04X reads=%u last=$%02X "
+                "a=$%04X x=$%04X y=$%04X p=$%02X a_seen=%d "
                 "dp=$%04X expected=$%02X flag=$%02X xor=$%02X "
                 "in=%02X%02X%02X%02X out=%02X%02X%02X%02X "
                 "spc_pc=$%04X spc_clk=%llu master=%llu span=%llu q=%u "
                 "spc_rd=%llu spc_wr=%llu\n",
                 (unsigned)pc, (unsigned)adr, spin_reads, (unsigned)value,
+                (unsigned)cpu->A, (unsigned)cpu->X, (unsigned)cpu->Y,
+                (unsigned)cpu->P, a_seen,
                 dp, expected, flag, (unsigned)(value ^ expected),
                 (unsigned)apu->inPorts[0], (unsigned)apu->inPorts[1],
                 (unsigned)apu->inPorts[2], (unsigned)apu->inPorts[3],
@@ -1014,15 +1028,43 @@ static void rr_apu_poll_trace(uint16_t adr, uint8_t value, const CpuState *cpu) 
              * #$xx`, `EOR $xx`) says which byte the guest waits for; without
              * it the spin line only says that it waits. */
             unsigned k;
-            fprintf(stderr, "[apu_spin_code] pc=$%06X", (unsigned)pc);
-            for (k = 0; k < 16u; k++)
-                fprintf(stderr, " %02X",
-                        (unsigned)snes_read(g_snes, (pc + k) & 0xFFFFFFu));
-            fprintf(stderr, "\n[apu_spin_code] dp=$%04X", dp);
-            for (k = 0; k < 8u; k++)
+            /* 0x20 bytes of run-up, so the loop that feeds the poll --
+             * counter bump, block-end test, the store of the token in
+             * direct page -- is in the same window as the poll itself.
+             * `*` marks the instruction the poll is stuck on. */
+            fprintf(stderr, "[apu_spin_code] from=$%06X poll_at=+$20",
+                    (unsigned)((pc - 0x20u) & 0xFFFFFFu));
+            for (k = 0; k < 64u; k++)
+                fprintf(stderr, "%s%02X", (k == 0x20u) ? " *" : " ",
+                        (unsigned)snes_read(g_snes,
+                                           (pc - 0x20u + k) & 0xFFFFFFu));
+            fprintf(stderr, "\n");
+            fprintf(stderr, "[apu_spin_code] dp=$%04X", dp);
+            for (k = 0; k < 40u; k++)
                 fprintf(stderr, " %02X",
                         (unsigned)cpu_read8(readable, 0, (uint16)(cpu->D + k)));
             fprintf(stderr, "\n");
+            /* The loader's own words, by name. TMNT IV's uploader keeps the
+             * source pointer at dp+$03 (bank:address), the block length at
+             * dp+$0C, the read index at dp+$1A, the per-byte counter it sends
+             * on port 0 at dp+$20 and the next block's base at dp+$22. A
+             * length that is never reached and an index that resets are the
+             * difference between one big block and an endless retry, and only
+             * these four words say which it is. */
+            {
+                uint8_t dpb[40];
+                for (k = 0; k < 40u; k++)
+                    dpb[k] = (uint8_t)cpu_read8(readable, 0, (uint16)(cpu->D + k));
+                const unsigned len = dpb[0x0C] | ((unsigned)dpb[0x0D] << 8);
+                const unsigned idx = dpb[0x1A] | ((unsigned)dpb[0x1B] << 8);
+                fprintf(stderr,
+                        "[apu_loader] src=$%02X%02X%02X len=$%04X idx=$%04X "
+                        "left=$%04X cnt=$%02X next_base=$%02X%02X\n",
+                        (unsigned)dpb[5], (unsigned)dpb[4], (unsigned)dpb[3],
+                        len, idx, (unsigned)((len - idx) & 0xFFFFu),
+                        (unsigned)dpb[0x20],
+                        (unsigned)dpb[0x22], (unsigned)dpb[0x23]);
+            }
         }
         fflush(stderr);
         { void rr_port_ring_dump(const char *tag); rr_port_ring_dump("apu_spin"); }
@@ -6330,7 +6372,7 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
   if (!s_rr_hs_in_seen[port] || s_rr_hs_in[port] != val) {
     s_rr_hs_in_seen[port] = 1;
     s_rr_hs_in[port] = val;
-    if (rr_hs_room())
+    if (port >= 2u ? (s_rr_hs_lines < 1200u) : rr_hs_room())
       fprintf(stderr, "[apu_hs] cpu>spc p%u=$%02X y=%02X clk=%llu q=%u\n",
               (unsigned)port, (unsigned)val,
               apu->spc ? (unsigned)apu->spc->y : 0u,
