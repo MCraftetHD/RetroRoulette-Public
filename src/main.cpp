@@ -3586,19 +3586,20 @@ private:
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
-                // The stage the roulette drew in makeRun, applied by the hosted
-                // module: RR_TMNT4_TARGET_STAGE is the game's own stage index
-                // ($7E:1782), zero-based over the ten entries of the dispatch
-                // table at $04:AE1B. Index 0 is the game's own start, so the
-                // pool is 1..9 and a stage that is not drawn leaves the game's
-                // start alone -- which is why an out-of-range value is never
-                // turned into a index here.
+                // The scene the roulette drew in makeRun, applied by the hosted
+                // module: RR_TMNT4_TARGET_STAGE is the game's own scene number
+                // ($7E:1786), zero-based over the ten scene records the game
+                // selects out of the table at $81:F429. Index 0 is the game's
+                // own start, so the pool is 1..9 and a scene that is not drawn
+                // leaves the game's start alone -- which is why an out-of-range
+                // value is never turned into an index here. The names are the
+                // records' own text, in table order.
                 static const char* const kTmnt4Stages[] = {
-                    "Big Apple, 3 A.M.", "Prehistoric Turtlesaurus",
-                    "Sewer Surfin'", "Technodrome: Let's Kick Shell!",
-                    "Skull and Crossbones", "Neon Night-Riders",
+                    "Big Apple, 3 A.M.", "Alleycat Blues", "Sewer Surfin'",
+                    "Technodrome: Let's Kick Shell!",
+                    "Prehistoric Turtlesaurus", "Skull and Crossbones",
+                    "Bury My Shell at Wounded Knee", "Neon Night-Riders",
                     "Starbase: Where No Turtle Has Gone Before",
-                    "Alleycat Blues", "Cement Man",
                     "Technodrome: The Final Shell Shock"
                 };
                 const int stageIndex = stage.gameLevel >= 1 && stage.gameLevel <= 9

@@ -1982,90 +1982,68 @@ section* that turns interrupts off around a vblank wait and re-arms them
 afterwards, so any bug that unwinds an interrupt handler from the wrong place
 leaves the machine halted rather than merely wrong.
 
-### Hosted TMNT IV: one stage per stage
+### Hosted TMNT IV: the scene counter is `$7E:1786`
 
-The roulette draws a stage for this title like it does for the NES ones, and the
-framework's hosted module puts it where the game reads it. The hook is the game's
-own stage index, `$7E:1782`, and every address below was read out of the exact
-catalogued ROM:
-
-```
-$84:AE00  AD 82 17      LDA $1782        the index the game dispatches on
-          C9 04 00      CMP #$0004
-          90 06         BCC  +6
-          48            PHA              stages 4 and up get a setup call
-          22 70 98 02   JSL $029870      first, with the index still in A
-          68            PLA
-          DA 0A AA      PHX / ASL / TAX
-          BF 1B AE 04   LDA $04AE1B,X    a ten-entry table, one per stage
-          FA 85 00      PLX / STA $00
-          6C 00 00      JMP ($0000)
-$84:AE1B                ten 16-bit handlers ($ACEA, $AD0A, $AD83, $AE2F, $AE3D,
-                        $AE94, $AEA3, $AEB8, $AEE2, $AEF9)
-$84:A402  9C 82 17      STZ $1782        "new game": the store that puts the
-          9C 88 17      STZ $1788        index at stage 1 with sub-state 0
-$84:A249  CE 82 17      DEC $1782        a death walks the index back
-```
-
-The index has a 1-based twin at `$7E:1784`, and it is the twin that most of the
-game reads:
+Two earlier revisions of this module wrote the drawn stage into `$7E:1782`
+(`rr-tmnt4-stage-22` … `-24`) on the theory that it was the stage index, because
+`$84:AE00` dispatches on it through a ten-entry table. A run proved otherwise —
+the value was in place for the whole game and the game still played scene 1:
 
 ```
-$84:A4A3  AD 82 17   LDA $1782     the zero-based index ...
-          8D 84 17   STA $1784     ... copied to the 1-based one,
-          A0 01 00   LDY #$0001
-          18 6D 82 17  CLC / ADC $1782   and then $1782+1,
-          C9 09 00   CMP #$0009     clamped at nine
-$84:A40B  A9 01 00   LDA #$0001
-          8D 84 17   STA $1784     "new game" hardcodes the twin to one
-$84:A449  EE 84 17   INC $1784     and one handler walks it 1..9
+[tmnt4] scene index 4 requested
+[tmnt4] change field=1   stage=$00 from=$FF …   ← boot
+[tmnt4] change field=3   stage=$04 from=$00 …   ← the module's store
+[tmnt4] change field=172 stage=$00 from=$04 …   ← the guest's own store
+[tmnt4] change field=173 stage=$04 from=$00 …   ← the module, again
 ```
 
-`$84:9AEA` and `$84:9C58` branch on `$1784` being one or two to pick a screen, so
-a substitution that moves the index but leaves the twin at the new-game value
-leaves two different stages in RAM at once. The module moves the twin in step —
-but only from the value the new-game store leaves (`$1784 == 1` while the index
-is zero), never over a value the guest has set itself.
+`$1782` stayed at 4 from field 173 to the end of the run ("SCENE 1 — BIG APPLE,
+3 AM" on screen). It is a state word, not the stage. `$7E:1784` is the mode the
+same engine dispatches on through `$84:AA16` (nine entries, entry 0 = in-game),
+not a stage number either.
 
-So the index is zero-based and ten stages long, and the guest writes that zero
-itself when a game starts. `RR_TMNT4_TARGET_STAGE` carries the run's stage, and
-the module stores it over the zero for as long as the guest still reads zero —
-that is the one thing the guest cannot be asked to do for itself.
-
-The store cannot happen earlier than it does: the guest's own store runs in the
-middle of a field and a host hook runs between fields, so the stage-0 handler
-gets exactly one field before the run's stage takes over. From the field after
-that, the dispatcher above reads the run's stage — the `$029870` setup call for
-stages 4 and up included, because it reads the index itself rather than a copy.
-
-**A store that survives one field proves nothing.** Revision `rr-tmnt4-stage-22`
-stopped writing the first time it read its stage back out of `$1782`, and a run
-played stage 1 with this in its log:
+The scene the game actually counts is `$7E:1786`, and the code says so four
+times over:
 
 ```
-[tmnt4] TMNT IV random stage: Starbase: Where No Turtle Has Gone Before (7/10, index 6, gauntlet 1/53)
-[tmnt4] field=3 stage=$00 sub=$0000 sub2=$0000 target=6 wrote=2
-[tmnt4] stage 6 settled: the guest read it back at field 3 after 2 store(s)
+$84:9AD8  EE 86 17      INC $1786        advancing to the next scene
+$84:9B0D  AD 86 17      LDA $1786        fed to $049D25 as the scene number
+$84:9B36  AD 86 17      LDA $1786        compared before the sub-scene path
+$84:ADF3  AD 86 17      LDA $1786        ...
+          8D 82 00      STA $0082        ... into the direct-page index that
+$82:9357  A5 82         LDA $0082          selects the scene's record
+          0A A8               ASL / TAY
+          B9 29 F4      LDA $81F429,Y    the ten-entry scene-record table
 ```
 
-Field 3 is a twentieth of a second after the ROM loaded, while the title screen
-was still up: the title holds zero, the module's own writes held for a couple of
-fields, and "settled" latched there. The guest's real "new game" store then ran,
-put the index back to zero, and the module — which had decided it was finished —
-never replaced it again. The run started at stage 1 with nothing else wrong.
+and `$7E:1788` is its sub-scene (`$84:9B4D  EE 88 17  INC $1788`). Both are zero
+at the guest's own scene start: `$84:98AA`, `$84:9F26`, `$84:F1F9` and `$84:F2B7`
+each store zero into `$1786`, and `$84:A402` stores zero into `$1788` next to the
+`$1782` store that misled the first two revisions.
 
-From `rr-tmnt4-stage-23` the substitution is permanent: the index is replaced
-every field it reads zero, for the whole run, and the trace reports the index's
-life instead of the module's hopes — `[tmnt4] change field=… stage=$… from=$…`
-for each change, capped at 24, and `[tmnt4] stage N held for 120 fields …` the
-first time the run's stage survives two seconds. Those two lines are what a run
-owes: a change back to `$00` after the title screen (the guest's store), and then
-128 consecutive fields of the run's stage with no further change.
+The ten records behind `$81:F429` are the game's own scene list, in its own text
+encoding ('A' = `$B0` in the card font): `SCENE 1 BIG APPLE, 3 AM`, `SCENE 2
+ALLEYCAT BLUES`, `SCENE 3 SEWER SURFIN'`, `SCENE 4 TECHNODROME — LET'S KICK
+SHELL`, `SCENE 5 PREHISTORIC TURTLESAURUS`, `SCENE 6 SKULL AND CROSSBONES`,
+`SCENE 7 BURY MY SHELL AT WOUNDED KNEE`, `SCENE 8 NEON NIGHT-RIDERS`,
+`SCENE 9 STARBASE — WHERE NO TURTLE HAS GONE BEFORE`, `SCENE 10 TECHNODROME —
+THE FINAL SHELL SHOCK`. Index 0 is the game's own start, so the drawn pool is
+1..9 and a `gameLevel` outside it leaves the game's own start alone.
 
-Index 0 is the start the game gives anyway, so the drawn pool is 1..9 and a
-`gameLevel` outside it leaves the game's own start alone. This title still has
-no verified completion signal, so its clear stays manual — the stage is drawn and
-applied, and the player acknowledges it.
+`rr-tmnt4-scene-25` replaces the zero in `$1786` with the run's scene every field
+it reads zero, and stops after the scene has held for 120 fields — two seconds,
+long enough that the level is running, which is when the game must own the
+counter again or the scene could never end. It writes nothing else. The trace
+reports the counter's life rather than a verdict:
+
+```
+[tmnt4] scene change field=… scene=4 from=255 sub=0 target=4 wrote=1 armed=1
+[tmnt4] scene 4 held for 120 fields at field …; substitution off, the game owns
+        the counter again
+```
+
+This title still has no verified completion signal, so its clear stays manual —
+the scene is drawn and applied, and the player acknowledges it.
 
 ## Qualification still required
 

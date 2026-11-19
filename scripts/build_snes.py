@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-24"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-25"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6839,32 +6839,33 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
  * catalogued ROM -- see docs/SNES_PORT_STATUS.md ("Hosted TMNT IV") for the
  * instruction that establishes each one.
  *
- * The index is the game's stage number, and the guest stamps stage 1 into it
- * itself when a game starts ($84:A402). This module substitutes the run's
- * stage for that stamp, and keeps doing so until the guest reads the run's
- * stage back, which is the one honest sign that the substitution took.
+ * The scene is $7E:1786. $84:9AD8 increments it to advance the game, $84:9B0D
+ * feeds it to the level setup as the scene number, $84:9B36 compares it, and
+ * $84:ADF3 copies it into the direct-page index that selects the "SCENE n"
+ * record out of the ten-entry table at $81:F429. $7E:1788 is the sub-scene
+ * that the same routine increments. Both are zero at the guest's own scene
+ * start.
  *
- * Nothing here touches the picture, the controller or the guest's timing: it
- * is one WRAM store per field, between fields, and only while the index is
- * still the value the guest's own new-game path writes.
+ * This module writes the run's scene over that zero and keeps doing so until
+ * the scene has held for two seconds -- long enough to be running, which is
+ * when the game must own the counter again or the scene could never end.
+ * Nothing else is touched: no picture, no controller, no guest timing, one
+ * WRAM store per field, between fields.
  */
-#define RR_TMNT4_STAGE       0x1782u  /* the index $84:AE00 dispatches on     */
-#define RR_TMNT4_STAGE_LAST  9        /* $04:AE1B holds ten entries           */
-#define RR_TMNT4_SUB         0x1780u  /* the stage's own countdown            */
-#define RR_TMNT4_SUB2        0x1788u  /* cleared by the same new-game store   */
-#define RR_TMNT4_MIRROR      0x1784u  /* the index as the game counts it: 1..   */
-#define RR_TMNT4_MIRROR_1ST  1u       /* what the new-game store leaves there   */
+#define RR_TMNT4_SCENE       0x1786u  /* the scene the game counts: SCENE n   */
+#define RR_TMNT4_SCENE_LAST  9        /* $81:F429 holds ten scene records     */
+#define RR_TMNT4_SUB         0x1788u  /* the scene's own sub-counter          */
+#define RR_TMNT4_HOLD        120u     /* fields the scene must hold to count  */
 
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
-  bool enabled;                /* a stage was asked for                     */
-  bool in_place_reported;      /* the held line has been printed            */
-  int target;                  /* zero-based stage, or -1 for the game's own */
+  bool enabled;                /* a scene was asked for                     */
+  bool armed;                  /* still substituting                        */
+  int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
   unsigned written;            /* stores it has made                        */
-  unsigned changes;            /* index changes already reported            */
-  unsigned mirrored;           /* times the 1-based twin was moved too      */
-  unsigned last_stage;         /* the index as of the previous field        */
+  unsigned changes;            /* scene changes already reported            */
+  unsigned last_scene;         /* the scene as of the previous field        */
   unsigned held;               /* consecutive fields holding the target     */
 } RrTmnt4;
 
@@ -6887,82 +6888,68 @@ static void rr_tmnt4_load(void) {
   if (env && *env) {
     char *end = NULL;
     const long value = strtol(env, &end, 10);
-    if (end != env && value >= 1 && value <= RR_TMNT4_STAGE_LAST)
+    if (end != env && value >= 1 && value <= RR_TMNT4_SCENE_LAST)
       s_rr_tmnt4.target = (int)value;
     else if (value != 0)
       fprintf(stderr,
-              "[tmnt4] RR_TMNT4_TARGET_STAGE=%s is not a stage index 1..%d; "
+              "[tmnt4] RR_TMNT4_TARGET_STAGE=%s is not a scene index 1..%d; "
               "the game's own start is left alone\n",
-              env, RR_TMNT4_STAGE_LAST);
+              env, RR_TMNT4_SCENE_LAST);
   }
   s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
+  s_rr_tmnt4.armed = s_rr_tmnt4.enabled;
   /* No value yet: the first observation is a change like any other, so the
-   * trace starts with the index as the guest's boot left it. */
-  s_rr_tmnt4.last_stage = 0xFFu;
+   * trace starts with the scene as the guest's boot left it. */
+  s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
-    fprintf(stderr, "[tmnt4] stage index %d requested\n", s_rr_tmnt4.target);
+    fprintf(stderr, "[tmnt4] scene index %d requested\n", s_rr_tmnt4.target);
 }
 
 static void rr_tmnt4_step(void) {
-  unsigned stage, sub, sub2, mirror;
+  unsigned scene, sub;
   rr_tmnt4_load();
   if (!s_rr_tmnt4.enabled) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
-  stage = g_snes->ram[RR_TMNT4_STAGE];
-  mirror = (unsigned)g_snes->ram[RR_TMNT4_MIRROR] |
-           ((unsigned)g_snes->ram[RR_TMNT4_MIRROR + 1u] << 8);
+  scene = g_snes->ram[RR_TMNT4_SCENE];
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
-  sub2 = (unsigned)g_snes->ram[RR_TMNT4_SUB2] |
-         ((unsigned)g_snes->ram[RR_TMNT4_SUB2 + 1u] << 8);
-  /* The index's life, reported. The first version of this module stopped at
-   * the first field that read the run's stage back and called that "settled" --
-   * but the title screen holds zero, so that was field 3, before the player had
-   * pressed Start, and the guest's own new-game store then wiped the value with
-   * nothing left to put it back. A run played stage 1 with `[tmnt4] stage 6
-   * settled at field 3` in its log. The substitution is permanent now, and this
-   * trace says what the index did rather than what we hoped it did. */
-  if (stage != s_rr_tmnt4.last_stage) {
+  if (scene != s_rr_tmnt4.last_scene) {
     if (s_rr_tmnt4.changes < 24u) {
       fprintf(stderr,
-              "[tmnt4] change field=%llu stage=$%02X from=$%02X sub=$%04X "
-              "sub2=$%04X mirror=$%02X target=%d wrote=%u\n",
-              s_rr_tmnt4.field, stage, s_rr_tmnt4.last_stage, sub, sub2, mirror,
-              s_rr_tmnt4.target, s_rr_tmnt4.written);
+              "[tmnt4] scene change field=%llu scene=%u from=%u sub=%u "
+              "target=%d wrote=%u armed=%d\n",
+              s_rr_tmnt4.field, scene, s_rr_tmnt4.last_scene, sub,
+              s_rr_tmnt4.target, s_rr_tmnt4.written, s_rr_tmnt4.armed ? 1 : 0);
       s_rr_tmnt4.changes++;
     }
-    s_rr_tmnt4.last_stage = stage;
+    s_rr_tmnt4.last_scene = scene;
     s_rr_tmnt4.held = 0;
-  } else if ((int)stage == s_rr_tmnt4.target &&
-             ++s_rr_tmnt4.held == 120u && !s_rr_tmnt4.in_place_reported) {
-    s_rr_tmnt4.in_place_reported = true;
+  } else if (s_rr_tmnt4.armed && (int)scene == s_rr_tmnt4.target &&
+             ++s_rr_tmnt4.held >= RR_TMNT4_HOLD) {
+    /* Two seconds of the run's scene, seen after the guest's own stores. That
+     * is the point at which the level is running: from here the game owns the
+     * counter again, or the scene could never end. */
+    s_rr_tmnt4.armed = false;
     fprintf(stderr,
-            "[tmnt4] stage %d held for 120 fields at field %llu (%u store(s), "
-            "%u mirror store(s))\n",
-            s_rr_tmnt4.target, s_rr_tmnt4.field, s_rr_tmnt4.written,
-            s_rr_tmnt4.mirrored);
+            "[tmnt4] scene %d held for %u fields at field %llu (%u store(s)); "
+            "substitution off, the game owns the counter again\n",
+            s_rr_tmnt4.target, RR_TMNT4_HOLD, s_rr_tmnt4.field,
+            s_rr_tmnt4.written);
+    return;
   }
-  /* The one value this module replaces is the one the guest's own new-game
-   * path writes: zero. It is replaced wherever it is found, because the guest
-   * stores it in the middle of a field and the field's script handler reads it
-   * afterwards -- a guard on the sub-state too cost a whole run when the
-   * countdown beside it happened to be live at that moment. Nothing else in the
-   * index is touched, and an index the guest has moved on from is left alone. */
-  if (stage != 0u) return;
-  g_snes->ram[RR_TMNT4_STAGE] = (uint8_t)s_rr_tmnt4.target;
+  if (!s_rr_tmnt4.armed) return;
+  if (rr_tmnt4_diag() && s_rr_tmnt4.written < 8u && scene == 0u)
+    fprintf(stderr,
+            "[tmnt4] field=%llu scene=0 sub=%u: writing %d\n",
+            s_rr_tmnt4.field, sub, s_rr_tmnt4.target);
+  /* The scene counter is zero at the guest's own start -- it stores zero into
+   * $7E:1786 at every scene start and increments it to advance. The run's
+   * scene is written over that zero, every time it is seen, until the scene
+   * has held long enough to be running. Nothing else is ever touched. */
+  if (scene != 0u) return;
+  g_snes->ram[RR_TMNT4_SCENE] = (uint8_t)s_rr_tmnt4.target;
   s_rr_tmnt4.written++;
-  /* The index has a 1-based twin. $84:A4A3 derives it -- LDA $1782 / STA
-   * $1784, then $1782+1 clamped at nine -- and the new-game store hardcodes it
-   * to one instead, so between the store and the first derivation the pair
-   * reads (0, 1). Leaving the twin behind would let whichever handler runs
-   * first see stage one while the index says otherwise, so the twin is only
-   * ever moved from the value the store left there, in step with the index. */
-  if (mirror == RR_TMNT4_MIRROR_1ST) {
-    g_snes->ram[RR_TMNT4_MIRROR] = (uint8_t)(s_rr_tmnt4.target + 1);
-    g_snes->ram[RR_TMNT4_MIRROR + 1u] = 0u;
-    s_rr_tmnt4.mirrored++;
-  }
 }
 
 '''
