@@ -2138,6 +2138,37 @@ commits, in the game's own numbers, in the order it commits it — including
 values that live for less than a frame and which every per-field sample so far
 has missed.
 
+### What the substitution actually does (`rr-tmnt4-trace-29` result)
+
+The first run with a live substitution drew scene 8 and landed it inside the
+guest's own store — and the game stopped starting. The recorder shows why:
+
+```
+[tmnt4] substituted inside the guest's own store at field=1: scene 7 is in place …
+[tmnt4] store +000 $1787=07    store +001 $1788=07    … +012 $1793=07
+[tmnt4] store +013 $1BE0=07    … +044 $1BFF=07
+[tmnt4] store +045 $0094=00    $0095=00 alternating … (wait loop, never returns)
+```
+
+`$7E:1786` is not a passive selector: the guest **reads it back and spreads it**
+over `$1787-$1793` and the whole of `$1BE0-$1BFF` before anything else runs. With
+zero there, those are a clean clear. With a drawn scene there, the progress
+block is seeded with a scene whose level data was never loaded, and the game
+waits forever. So the scene number alone can never be enough — whatever chooses
+the level's data has already run by then, and both have to move together.
+
+No ROM site writes `$1787` or `$1BE0-$1BFF` with an `abs,X` store, so that fill
+goes through a pointer and cannot be found by pattern. `rr-tmnt4-who-30` names
+the routine instead: every traced store now carries `g_last_recomp_func`, the
+recompiled function that made it.
+
+```
+[tmnt4] store +000 $1787=07 by sub_84_9AC2
+```
+
+That turns the next log into a list of routine addresses, which is what the
+disassembly needs to identify the fill and the data selection that precedes it.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

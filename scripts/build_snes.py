@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-trace-29"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-who-30"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6935,7 +6935,7 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_PAIRS       0xFACEu  /* WRAM table of (scene, sub) pairs      */
 #define RR_TMNT4_SCENE_LAST  9
 #define RR_TMNT4_TRACE_FROM  60ull   /* fields before a scene store is "real"  */
-#define RR_TMNT4_TRACE_MAX   420u    /* stores recorded from the scene start   */
+#define RR_TMNT4_TRACE_MAX   200u    /* stores recorded from the scene start   */
 #define RR_TMNT4_HOLD        120u
 
 typedef struct {
@@ -7082,6 +7082,15 @@ extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
  * block, and $1BE0-$1BFF is the progress block the checkpoint code reads. The
  * scene setup happens in the same frame as the store that starts it, so the
  * first few hundred stores after that store are the whole decision. */
+/* Every store is made by a recompiled function whose name the runner keeps in
+ * g_last_recomp_func, so the trace can say *which routine* wrote each byte and
+ * the answer can be read out of the ROM instead of guessed at. */
+#if defined(__GNUC__)
+extern const char *g_last_recomp_func __attribute__((weak));
+#else
+extern const char *g_last_recomp_func;
+#endif
+
 static int rr_tmnt4_traced(int off) {
   return (off >= 0x0060 && off <= 0x009F) ||
          (off >= 0x1780 && off <= 0x1793) ||
@@ -7091,8 +7100,9 @@ static int rr_tmnt4_traced(int off) {
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
-    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X\n", s_rr_tmnt4.trace_n, off,
-            value);
+    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\n",
+            s_rr_tmnt4.trace_n, off, value,
+            g_last_recomp_func ? g_last_recomp_func : "(none)");
     s_rr_tmnt4.trace_n++;
     if (s_rr_tmnt4.trace_n == RR_TMNT4_TRACE_MAX)
       fprintf(stderr, "[tmnt4] store trace finished at field=%llu\n",
@@ -7106,18 +7116,22 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
             "to DP $60-$9F, $1780-$1793 and $1BE0-$1BFF\n",
             s_rr_tmnt4.field, RR_TMNT4_TRACE_MAX);
   }
-  if (off != (int)RR_TMNT4_SCENE || value != 0u) return value;
-  if (!s_rr_tmnt4.enabled) return value;
-  s_rr_tmnt4.hook_stores++;
-  s_rr_tmnt4.hook_writes++;
-  if (!s_rr_tmnt4.hook_reported) {
-    s_rr_tmnt4.hook_reported = true;
-    fprintf(stderr,
-            "[tmnt4] substituted inside the guest's own store at field=%llu: "
-            "scene %d is in place before the next instruction reads it\n",
-            s_rr_tmnt4.field, s_rr_tmnt4.target);
+  if (off == (int)RR_TMNT4_SCENE && value == 0u) {
+    s_rr_tmnt4.hook_stores++;
+    if (!s_rr_tmnt4.hook_reported) {
+      s_rr_tmnt4.hook_reported = true;
+      fprintf(stderr,
+              "[tmnt4] the guest cleared $%04X at field=%llu by %s; scene %d "
+              "is drawn but NOT substituted -- writing it here also fills "
+              "$1787-$1793 and $1BE0-$1BFF with it (the guest spreads it) and "
+              "the game then does not start\n",
+              RR_TMNT4_SCENE, s_rr_tmnt4.field,
+              g_last_recomp_func ? g_last_recomp_func : "(none)",
+              s_rr_tmnt4.target);
+    }
   }
-  return (uint8)s_rr_tmnt4.target;
+  /* Never alter the store: this revision observes. */
+  return value;
 }
 
 static void rr_tmnt4_step(void) {
