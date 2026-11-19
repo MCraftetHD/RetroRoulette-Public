@@ -2075,6 +2075,42 @@ disarm fixed) and it reports the engine's own numbers:
 
 One run through a single scene boundary settles both questions.
 
+### Why every earlier attempt was a frame late (`rr-tmnt4-store-filter-28`)
+
+Four releases produced no scene change, and the reason is in the framework
+rather than in the ROM: **guest WRAM stores never pass through `snes_write`.**
+`cpu_write8` and `cpu_write16` write `cpu->ram[off]` directly —
+`runner/src/cpu_state.c` — so `snes_set_wram_write_log_hook`, the framework's
+own WRAM store hook, is never called for a guest store at all. A host module
+that runs from `rr_beat_frame` therefore only ever sees the *result* of a
+frame's stores, one whole frame after the instruction that mattered. The ROM
+makes that fatal here: `$84:98A2` stores zero into `$7E:1786` and `$84:98B4`
+has already committed the next scene three instructions later.
+
+The framework already had the right seam, just without the right to change
+anything: `cpu_write8`/`cpu_write16` call `g_stage_window_store_hook` from
+inside the store, for one fixed address window. `patch_framework_tmnt4_store_filter`
+turns that seam into a filter — `uint8 (*g_rr_host_store_filter)(int off,
+uint8 value)`, NULL unless a host module installs it, returning the value to
+store — so a module can put its value in place **in the same instruction** the
+guest writes its own. The TMNT IV module installs one that replaces a store of
+zero to `$7E:1786` with the run's scene and reports the first time it does so:
+
+```
+[tmnt4] substituted inside the guest's own store at field=…: scene 8 is in
+        place before the next instruction reads it
+```
+
+That line, or its absence, separates the two remaining possibilities for good:
+with the substitution landing inside the store, a run that still starts at
+scene 1 means `$7E:1786` is not what selects the level, and nothing is left to
+blame on timing.
+
+The store filter is generic but installed by one module, so every other title
+pays a single predictable branch per WRAM store and nothing else. The scene
+draw now covers all ten scenes (index 0 is the game's own start, which is what a
+run gets anyway, so nothing is written for it).
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

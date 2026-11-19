@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-watch-26"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-store-filter-28"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6771,6 +6771,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_guest_heartbeat(temporary)
     patch_framework_smw_host(temporary)
     patch_framework_dkc_host(temporary)
+    patch_framework_tmnt4_store_filter(temporary)
     patch_framework_tmnt4_stage(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
@@ -6784,6 +6785,78 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
     return cache
+
+
+def patch_framework_tmnt4_store_filter(framework: pathlib.Path) -> None:
+    """Let a title substitute a WRAM store before it lands.
+
+    The guest's stores do not pass through snes_write: cpu_write8/16 write
+    cpu->ram directly, so a hook installed from outside cannot see them and a
+    host module that runs between fields is always a frame late. The framework
+    already calls a title hook from inside the store (g_stage_window_store_hook,
+    for one fixed address window); this gives that seam the one thing it lacks --
+    the right to change the value -- so a title can put its own value in place
+    in the same instruction the guest writes its own. The filter is NULL unless
+    a host module installs it, so every other title pays one predictable branch
+    per store.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    replace_once(
+        "runner/src/cpu_state.c",
+        """CpuState g_cpu;
+static CpuStageWindowStoreHook g_stage_window_store_hook;
+""",
+        """CpuState g_cpu;
+static CpuStageWindowStoreHook g_stage_window_store_hook;
+
+/* Retro Roulette: a host module may substitute a WRAM store before it lands.
+ * Called with the WRAM offset and the value about to be stored; returns the
+ * value to store. NULL for every title that does not install one. */
+uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+""",
+    )
+    replace_once(
+        "runner/src/cpu_state.c",
+        """    int off = cpu_wram_offset(bank, addr);
+    if (off >= 0) {
+        uint8 old = cpu->ram[off];
+        cpu->ram[off] = v;""",
+        """    int off = cpu_wram_offset(bank, addr);
+    if (off >= 0) {
+        if (g_rr_host_store_filter) {
+            v = g_rr_host_store_filter(off, v);
+            cpu->open_bus = v;
+        }
+        uint8 old = cpu->ram[off];
+        cpu->ram[off] = v;""",
+    )
+    replace_once(
+        "runner/src/cpu_state.c",
+        """    if (off >= 0 && off + 1 < 0x20000) {
+        uint16 old = (uint16)cpu->ram[off]
+                   | ((uint16)cpu->ram[off + 1] << 8);
+        cpu->ram[off]     = (uint8)(v & 0xFF);
+        cpu->ram[off + 1] = (uint8)(v >> 8);""",
+        """    if (off >= 0 && off + 1 < 0x20000) {
+        if (g_rr_host_store_filter) {
+            const uint8 flo = g_rr_host_store_filter(off, (uint8)(v & 0xFF));
+            const uint8 fhi = g_rr_host_store_filter(off + 1, (uint8)(v >> 8));
+            v = (uint16)(flo | ((uint16)fhi << 8));
+        }
+        uint16 old = (uint16)cpu->ram[off]
+                   | ((uint16)cpu->ram[off + 1] << 8);
+        cpu->ram[off]     = (uint8)(v & 0xFF);
+        cpu->ram[off + 1] = (uint8)(v >> 8);""",
+    )
 
 
 def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
@@ -6866,15 +6939,15 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
   bool enabled;                /* a scene was asked for                     */
-  bool armed;                  /* still substituting                        */
-  bool seen_guest_reset;       /* the guest has zeroed the scene itself     */
-  bool paired;                 /* the pair table has been dumped            */
+  bool filter_set;             /* the store filter has been installed       */
+  bool hook_reported;          /* the first in-store substitution is logged */
   int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
   unsigned written;            /* stores it has made                        */
   unsigned changes;            /* trace lines printed                       */
   unsigned last_scene;         /* the scene as of the previous field        */
-  unsigned held;               /* consecutive fields holding the target     */
+  unsigned hook_stores;        /* stores the filter has been asked about    */
+  unsigned hook_writes;        /* substitutions it has made                 */
   bool watch_init;
   unsigned w_scene, w_sub, w_state, w_mode, w_section, w_screen, w_area;
   bool pair_pending;
@@ -6909,7 +6982,6 @@ static void rr_tmnt4_load(void) {
               env, RR_TMNT4_SCENE_LAST);
   }
   s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
-  s_rr_tmnt4.armed = s_rr_tmnt4.enabled;
   s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
     fprintf(stderr, "[tmnt4] scene index %d requested\n", s_rr_tmnt4.target);
@@ -6987,59 +7059,72 @@ static void rr_tmnt4_watch(void) {
   s_rr_tmnt4.w_area = area;
 }
 
+/* The guest's scene start is a store of zero, and the code that consumes it
+ * runs in the same frame -- $84:98A2 stores the zero and $84:98B4 is already
+ * setting the next scene up, three instructions later. A host hook that runs
+ * between fields cannot win that race: four releases proved it, the last two by
+ * watching the guest's own zero arrive at field 172 with the module either
+ * switched off or a field too late.
+ *
+ * The framework's WRAM write hook fires from inside the store itself, so the
+ * run's scene is in place before the guest's next instruction reads it. The
+ * hook also counts every store it sees, so the log says whether this path is
+ * live at all instead of leaving it to be guessed.
+ */
+extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+
+static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
+  if (off != (int)RR_TMNT4_SCENE || value != 0u) return value;
+  if (!s_rr_tmnt4.enabled) return value;
+  s_rr_tmnt4.hook_stores++;
+  s_rr_tmnt4.hook_writes++;
+  if (!s_rr_tmnt4.hook_reported) {
+    s_rr_tmnt4.hook_reported = true;
+    fprintf(stderr,
+            "[tmnt4] substituted inside the guest's own store at field=%llu: "
+            "scene %d is in place before the next instruction reads it\n",
+            s_rr_tmnt4.field, s_rr_tmnt4.target);
+  }
+  return (uint8)s_rr_tmnt4.target;
+}
+
 static void rr_tmnt4_step(void) {
   unsigned scene, sub;
   rr_tmnt4_load();
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
+  if (s_rr_tmnt4.enabled && !s_rr_tmnt4.filter_set) {
+    s_rr_tmnt4.filter_set = true;
+    g_rr_host_store_filter = rr_tmnt4_store_filter;
+  }
   scene = g_snes->ram[RR_TMNT4_SCENE];
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
   if (rr_tmnt4_diag()) rr_tmnt4_watch();
-  /* Whatever the substitution decides, the pair table is worth one line: it is
-   * the engine's own scene/sub map, dumped from RAM rather than inferred. */
-  if (!s_rr_tmnt4.paired && s_rr_tmnt4.field == 400ull) {
-    s_rr_tmnt4.paired = true;
-    rr_tmnt4_dump_pairs();
-  }
   if (!s_rr_tmnt4.enabled) return;
-  if (!s_rr_tmnt4.armed) {
-    if (!s_rr_tmnt4.paired) {
-      s_rr_tmnt4.paired = true;
-      rr_tmnt4_dump_pairs();
-    }
-    return;
-  }
-  /* The guest's own scene start stores zero here. Our store always leaves a
-   * non-zero value, so a zero seen now is the guest overwriting us: that, not
-   * a count of fields since boot, is when the level actually starts, and it is
-   * from there that the held count has to run. The first version of this
-   * counted from boot and disarmed on the title screen's two seconds -- the
-   * run's log shows the guest's real store arriving at field 172 with the
-   * module already switched off. */
-  if (scene == 0u && s_rr_tmnt4.written > 0u && !s_rr_tmnt4.seen_guest_reset) {
-    s_rr_tmnt4.seen_guest_reset = true;
+  if (s_rr_tmnt4.field == 900ull && !s_rr_tmnt4.hook_reported)
     fprintf(stderr,
-            "[tmnt4] guest reset the scene at field=%llu (sub=%u, after %u "
-            "store(s))\n",
-            s_rr_tmnt4.field, sub, s_rr_tmnt4.written);
-  }
+            "[tmnt4] store filter saw no scene store in 900 fields "
+            "(%u substitution(s) so far)\n",
+            s_rr_tmnt4.hook_writes);
   if (scene != s_rr_tmnt4.last_scene) {
-    s_rr_tmnt4.last_scene = scene;
-    s_rr_tmnt4.held = 0;
-  } else if (s_rr_tmnt4.seen_guest_reset && (int)scene == s_rr_tmnt4.target) {
-    if (++s_rr_tmnt4.held >= RR_TMNT4_HOLD) {
-      s_rr_tmnt4.armed = false;
+    if (s_rr_tmnt4.changes < 40u) {
       fprintf(stderr,
-              "[tmnt4] scene %d held for %u fields after the guest's own "
-              "start, at field %llu (%u store(s)); substitution off\n",
-              s_rr_tmnt4.target, RR_TMNT4_HOLD, s_rr_tmnt4.field,
-              s_rr_tmnt4.written);
-      s_rr_tmnt4.paired = true;
-      rr_tmnt4_dump_pairs();
-      return;
+              "[tmnt4] scene field=%llu scene=%u from=%u sub=%u target=%d "
+              "wrote=%u hook=%u\n",
+              s_rr_tmnt4.field, scene, s_rr_tmnt4.last_scene, sub,
+              s_rr_tmnt4.target, s_rr_tmnt4.written, s_rr_tmnt4.hook_writes);
+      s_rr_tmnt4.changes++;
     }
+    s_rr_tmnt4.last_scene = scene;
   }
+  /* The per-field store stays as the fallback for a build whose CPU path does
+   * not route WRAM stores through the hook. It is unconditional now: there is
+   * no count of fields that makes a substitution "confirmed", because every
+   * earlier attempt to decide that from the title screen was wrong. The guard
+   * below -- only the guest's own start value is ever replaced -- is what keeps
+   * the module out of the way once the scene is running, and it costs nothing
+   * while the value is anything but zero. */
   if (scene != 0u) return;
   g_snes->ram[RR_TMNT4_SCENE] = (uint8_t)s_rr_tmnt4.target;
   s_rr_tmnt4.written++;

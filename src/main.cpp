@@ -3602,13 +3602,13 @@ private:
                     "Starbase: Where No Turtle Has Gone Before",
                     "Technodrome: The Final Shell Shock"
                 };
-                const int stageIndex = stage.gameLevel >= 1 && stage.gameLevel <= 9
+                const int stageIndex = stage.gameLevel >= 0 && stage.gameLevel <= 9
                     ? stage.gameLevel : -1;
                 if (stageIndex >= 0) {
                     gameEnvironment.insert(QStringLiteral("RR_TMNT4_TARGET_STAGE"),
                                            QString::number(stageIndex));
                     writeDiagnosticMessage(QStringLiteral(
-                        "TMNT IV random stage: %1 (%2/10, index %3, gauntlet %4/%5)")
+                        "TMNT IV random scene: %1 (%2/10, index %3, gauntlet %4/%5)")
                                                .arg(QString::fromLatin1(kTmnt4Stages[stageIndex]))
                                                .arg(stageIndex + 1)
                                                .arg(stageIndex)

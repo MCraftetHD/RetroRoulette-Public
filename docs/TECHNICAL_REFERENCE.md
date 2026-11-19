@@ -267,6 +267,17 @@ that turns it into the scene's record (`LDA $1786 / STA $82 / LDA table,Y`).
 Pick the variable from the instruction that *advances* the game, not from one
 that is merely convenient to observe.
 
+And a third, from the release after that: **a host hook between fields cannot
+substitute anything the guest consumes in the same frame.** Guest WRAM stores in
+this framework go through `cpu_write8`/`cpu_write16`, which write `cpu->ram`
+directly and never call `snes_write` — so the framework's WRAM store hook fires
+only for host writes, and a module in `rr_beat_frame` always sees the previous
+frame. When a value is both written and read inside one frame, the substitution
+has to happen at the store: `g_rr_host_store_filter` (installed by
+`patch_framework_tmnt4_store_filter`) is called from inside `cpu_write8/16` and
+returns the value to store. Reach for that seam before concluding a variable is
+wrong — three releases blamed the variable first and were wrong to.
+
 Every native stage writes the same `[triage]` block to the log when the game
 exits, so a support log answers the question without anyone reading 7,000
 register lines.
