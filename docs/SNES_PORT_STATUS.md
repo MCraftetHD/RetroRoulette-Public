@@ -2169,6 +2169,37 @@ recompiled function that made it.
 That turns the next log into a list of routine addresses, which is what the
 disassembly needs to identify the fill and the data selection that precedes it.
 
+### The clears are single `MVN`s, and the routines are named (`rr-tmnt4-who-30` result)
+
+The recorder answered on the first run: the block that spreads the scene is not
+a loop of stores at all, it is one instruction.
+
+```
+$80:8023  A9 00 00     LDA #$0000
+$80:8026  8F 00 00 00  STA $00:0000     seed the byte to copy
+$80:802A  A9 FD 1F     LDA #$1FFD       count
+$80:802D  A2 01 00     LDX #$0001       destination offset
+$80:8030  9B / C8      TXY / INY        source offset
+$80:8032  54 00 00     MVN $00,$00      replicate it over low WRAM
+```
+
+`$80:8855` is the same idiom for `$1D2E` bytes. A block move reaches the store
+hook **one byte at a time**, so the earlier trace spent its whole budget inside
+a single instruction — which is why the window was useless and why no pattern
+search for `STA $1787,X` ever found anything: nothing writes those bytes
+individually, the `MVN` does.
+
+The usable result is the routine name that now rides on every store
+(`g_last_recomp_func`, or the interpreter's live PC). `rr-tmnt4-watch-31`
+narrows the recording to the nine words that carry the decision —
+`$70`, `$72`, `$82`, `$8A`, `$1786`, `$1788`, `$1BE2`, `$1BEA`, `$1BEC` — for a
+whole run, so the level start names itself off the one table that matters:
+
+```
+[tmnt4] $0072<=06 by <routine>      the screen the dispatcher will switch on
+[tmnt4] $0082<=00 by <routine>      the index the title record is read with
+```
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

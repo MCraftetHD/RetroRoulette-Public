@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-who-30"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-watch-31"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6935,7 +6935,7 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_PAIRS       0xFACEu  /* WRAM table of (scene, sub) pairs      */
 #define RR_TMNT4_SCENE_LAST  9
 #define RR_TMNT4_TRACE_FROM  60ull   /* fields before a scene store is "real"  */
-#define RR_TMNT4_TRACE_MAX   200u    /* stores recorded from the scene start   */
+#define RR_TMNT4_TRACE_MAX   150u    /* stores recorded over the whole run      */
 #define RR_TMNT4_HOLD        120u
 
 typedef struct {
@@ -7091,10 +7091,25 @@ extern const char *g_last_recomp_func __attribute__((weak));
 extern const char *g_last_recomp_func;
 #endif
 
+/* The words that decide which scene starts, one line per store, all run long.
+ * A block clear is a single MVN that arrives here one byte at a time, so the
+ * window approach spent its whole budget on the clear and learned nothing;
+ * these nine offsets are the ones that carry the decision. */
 static int rr_tmnt4_traced(int off) {
-  return (off >= 0x0060 && off <= 0x009F) ||
-         (off >= 0x1780 && off <= 0x1793) ||
-         (off >= 0x1BE0 && off <= 0x1BFF);
+  switch (off) {
+    case 0x0070:   /* area / section the stage is built from                  */
+    case 0x0072:   /* screen: the engine dispatcher $84:B1F9 switches on it   */
+    case 0x0082:   /* scene index the record table $81:F429 is read with      */
+    case 0x008A:   /* the record's second word                                */
+    case 0x1786:   /* the word the guest clears and spreads                  */
+    case 0x1788:   /* sub-scene                                              */
+    case 0x1BEA:   /* section the pair table is indexed by                   */
+    case 0x1BEC:   /* checkpoint the dispatcher restores                     */
+    case 0x1BE2:   /* section the restart path compares with 4               */
+      return 1;
+    default:
+      return 0;
+  }
 }
 
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
@@ -7108,13 +7123,12 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
       fprintf(stderr, "[tmnt4] store trace finished at field=%llu\n",
               s_rr_tmnt4.field);
   }
-  if (!s_rr_tmnt4.tracing && s_rr_tmnt4.field > RR_TMNT4_TRACE_FROM &&
-      off == (int)RR_TMNT4_SCENE && value == 0u) {
+  if (!s_rr_tmnt4.tracing) {
     s_rr_tmnt4.tracing = true;
     fprintf(stderr,
-            "[tmnt4] scene start at field=%llu: recording the next %u stores "
-            "to DP $60-$9F, $1780-$1793 and $1BE0-$1BFF\n",
-            s_rr_tmnt4.field, RR_TMNT4_TRACE_MAX);
+            "[tmnt4] recording every store to $70/$72/$82/$8A/$1786/$1788/"
+            "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\n",
+            RR_TMNT4_TRACE_MAX);
   }
   if (off == (int)RR_TMNT4_SCENE && value == 0u) {
     s_rr_tmnt4.hook_stores++;
