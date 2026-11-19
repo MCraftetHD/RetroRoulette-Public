@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-25"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-watch-26"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6852,21 +6852,33 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
  * Nothing else is touched: no picture, no controller, no guest timing, one
  * WRAM store per field, between fields.
  */
-#define RR_TMNT4_SCENE       0x1786u  /* the scene the game counts: SCENE n   */
-#define RR_TMNT4_SCENE_LAST  9        /* $81:F429 holds ten scene records     */
-#define RR_TMNT4_SUB         0x1788u  /* the scene's own sub-counter          */
-#define RR_TMNT4_HOLD        120u     /* fields the scene must hold to count  */
+#define RR_TMNT4_SCENE       0x1786u  /* the scene the game's own code counts  */
+#define RR_TMNT4_SUB         0x1788u  /* the sub-scene beside it               */
+#define RR_TMNT4_STATE       0x1782u  /* the state $84:AE00 dispatches on      */
+#define RR_TMNT4_MODE        0x1784u  /* the mode $84:AA16 dispatches on       */
+#define RR_TMNT4_SECTION     0x1BE2u  /* index into the engine's pair table    */
+#define RR_TMNT4_SCREEN      0x0072u  /* the screen id the level engine takes  */
+#define RR_TMNT4_AREA        0x0070u  /* the id beside it                      */
+#define RR_TMNT4_PAIRS       0xFACEu  /* WRAM table of (scene, sub) pairs      */
+#define RR_TMNT4_SCENE_LAST  9
+#define RR_TMNT4_HOLD        120u
 
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
   bool enabled;                /* a scene was asked for                     */
   bool armed;                  /* still substituting                        */
+  bool seen_guest_reset;       /* the guest has zeroed the scene itself     */
+  bool paired;                 /* the pair table has been dumped            */
   int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
   unsigned written;            /* stores it has made                        */
-  unsigned changes;            /* scene changes already reported            */
+  unsigned changes;            /* trace lines printed                       */
   unsigned last_scene;         /* the scene as of the previous field        */
   unsigned held;               /* consecutive fields holding the target     */
+  bool watch_init;
+  unsigned w_scene, w_sub, w_state, w_mode, w_section, w_screen, w_area;
+  bool pair_pending;
+  unsigned long long pair_field;
 } RrTmnt4;
 
 static RrTmnt4 s_rr_tmnt4;
@@ -6898,55 +6910,136 @@ static void rr_tmnt4_load(void) {
   }
   s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
   s_rr_tmnt4.armed = s_rr_tmnt4.enabled;
-  /* No value yet: the first observation is a change like any other, so the
-   * trace starts with the scene as the guest's boot left it. */
   s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
     fprintf(stderr, "[tmnt4] scene index %d requested\n", s_rr_tmnt4.target);
 }
 
+/* The engine keeps its own table of (scene, sub-scene) pairs in WRAM at
+ * $7E:FACE, indexed by $7E:1BE2 -- $82:9B2C does exactly that read:
+ *
+ *   LDA $1BE2 / ASL / TAY / LDA $7E:FACE,Y -> STA $82
+ *                         LDA $7E:FACF,Y -> STA $8A
+ *
+ * Dumping it once says, in the game's own numbers, which sections belong to
+ * which scene. That is the map the switch needs, and it is the game's answer
+ * rather than an inference from its code. */
+static void rr_tmnt4_dump_pairs(void) {
+  char line[3 * 48 + 8];
+  unsigned i;
+  if (!g_snes || !g_snes->ram) return;
+  for (i = 0; i < 48u; ++i) {
+    static const char kHex[] = "0123456789abcdef";
+    const uint8_t b = g_snes->ram[RR_TMNT4_PAIRS + i];
+    line[i * 3u] = ' ';
+    line[i * 3u + 1u] = kHex[b >> 4];
+    line[i * 3u + 2u] = kHex[b & 0x0Fu];
+  }
+  line[48u * 3u] = 0;
+  fprintf(stderr, "[tmnt4] pair table $7E:%04X (24 scene/sub pairs):%s\n",
+          RR_TMNT4_PAIRS, line);
+}
+
+static void rr_tmnt4_watch(void) {
+  unsigned scene = g_snes->ram[RR_TMNT4_SCENE];
+  unsigned sub = g_snes->ram[RR_TMNT4_SUB];
+  unsigned state = g_snes->ram[RR_TMNT4_STATE];
+  unsigned mode = g_snes->ram[RR_TMNT4_MODE];
+  unsigned section = g_snes->ram[RR_TMNT4_SECTION];
+  unsigned screen = g_snes->ram[RR_TMNT4_SCREEN];
+  unsigned area = g_snes->ram[RR_TMNT4_AREA];
+  if (!s_rr_tmnt4.watch_init) {
+    s_rr_tmnt4.watch_init = true;
+    s_rr_tmnt4.w_scene = scene;
+    s_rr_tmnt4.w_sub = sub;
+    s_rr_tmnt4.w_state = state;
+    s_rr_tmnt4.w_mode = mode;
+    s_rr_tmnt4.w_section = section;
+    s_rr_tmnt4.w_screen = screen;
+    s_rr_tmnt4.w_area = area;
+    fprintf(stderr,
+            "[tmnt4] watch field=%llu scene=%u sub=%u state=%u mode=%u "
+            "section=%u screen=%u area=%u\n",
+            s_rr_tmnt4.field, scene, sub, state, mode, section, screen, area);
+    return;
+  }
+  if (scene == s_rr_tmnt4.w_scene && sub == s_rr_tmnt4.w_sub &&
+      state == s_rr_tmnt4.w_state && mode == s_rr_tmnt4.w_mode &&
+      section == s_rr_tmnt4.w_section && screen == s_rr_tmnt4.w_screen &&
+      area == s_rr_tmnt4.w_area)
+    return;
+  if (s_rr_tmnt4.changes < 60u) {
+    fprintf(stderr,
+            "[tmnt4] watch field=%llu scene=%u sub=%u state=%u mode=%u "
+            "section=%u screen=%u area=%u (was %u/%u/%u/%u/%u/%u/%u)\n",
+            s_rr_tmnt4.field, scene, sub, state, mode, section, screen, area,
+            s_rr_tmnt4.w_scene, s_rr_tmnt4.w_sub, s_rr_tmnt4.w_state,
+            s_rr_tmnt4.w_mode, s_rr_tmnt4.w_section, s_rr_tmnt4.w_screen,
+            s_rr_tmnt4.w_area);
+    s_rr_tmnt4.changes++;
+  }
+  s_rr_tmnt4.w_scene = scene;
+  s_rr_tmnt4.w_sub = sub;
+  s_rr_tmnt4.w_state = state;
+  s_rr_tmnt4.w_mode = mode;
+  s_rr_tmnt4.w_section = section;
+  s_rr_tmnt4.w_screen = screen;
+  s_rr_tmnt4.w_area = area;
+}
+
 static void rr_tmnt4_step(void) {
   unsigned scene, sub;
   rr_tmnt4_load();
-  if (!s_rr_tmnt4.enabled) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
   scene = g_snes->ram[RR_TMNT4_SCENE];
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
-  if (scene != s_rr_tmnt4.last_scene) {
-    if (s_rr_tmnt4.changes < 24u) {
-      fprintf(stderr,
-              "[tmnt4] scene change field=%llu scene=%u from=%u sub=%u "
-              "target=%d wrote=%u armed=%d\n",
-              s_rr_tmnt4.field, scene, s_rr_tmnt4.last_scene, sub,
-              s_rr_tmnt4.target, s_rr_tmnt4.written, s_rr_tmnt4.armed ? 1 : 0);
-      s_rr_tmnt4.changes++;
+  if (rr_tmnt4_diag()) rr_tmnt4_watch();
+  /* Whatever the substitution decides, the pair table is worth one line: it is
+   * the engine's own scene/sub map, dumped from RAM rather than inferred. */
+  if (!s_rr_tmnt4.paired && s_rr_tmnt4.field == 400ull) {
+    s_rr_tmnt4.paired = true;
+    rr_tmnt4_dump_pairs();
+  }
+  if (!s_rr_tmnt4.enabled) return;
+  if (!s_rr_tmnt4.armed) {
+    if (!s_rr_tmnt4.paired) {
+      s_rr_tmnt4.paired = true;
+      rr_tmnt4_dump_pairs();
     }
-    s_rr_tmnt4.last_scene = scene;
-    s_rr_tmnt4.held = 0;
-  } else if (s_rr_tmnt4.armed && (int)scene == s_rr_tmnt4.target &&
-             ++s_rr_tmnt4.held >= RR_TMNT4_HOLD) {
-    /* Two seconds of the run's scene, seen after the guest's own stores. That
-     * is the point at which the level is running: from here the game owns the
-     * counter again, or the scene could never end. */
-    s_rr_tmnt4.armed = false;
-    fprintf(stderr,
-            "[tmnt4] scene %d held for %u fields at field %llu (%u store(s)); "
-            "substitution off, the game owns the counter again\n",
-            s_rr_tmnt4.target, RR_TMNT4_HOLD, s_rr_tmnt4.field,
-            s_rr_tmnt4.written);
     return;
   }
-  if (!s_rr_tmnt4.armed) return;
-  if (rr_tmnt4_diag() && s_rr_tmnt4.written < 8u && scene == 0u)
+  /* The guest's own scene start stores zero here. Our store always leaves a
+   * non-zero value, so a zero seen now is the guest overwriting us: that, not
+   * a count of fields since boot, is when the level actually starts, and it is
+   * from there that the held count has to run. The first version of this
+   * counted from boot and disarmed on the title screen's two seconds -- the
+   * run's log shows the guest's real store arriving at field 172 with the
+   * module already switched off. */
+  if (scene == 0u && s_rr_tmnt4.written > 0u && !s_rr_tmnt4.seen_guest_reset) {
+    s_rr_tmnt4.seen_guest_reset = true;
     fprintf(stderr,
-            "[tmnt4] field=%llu scene=0 sub=%u: writing %d\n",
-            s_rr_tmnt4.field, sub, s_rr_tmnt4.target);
-  /* The scene counter is zero at the guest's own start -- it stores zero into
-   * $7E:1786 at every scene start and increments it to advance. The run's
-   * scene is written over that zero, every time it is seen, until the scene
-   * has held long enough to be running. Nothing else is ever touched. */
+            "[tmnt4] guest reset the scene at field=%llu (sub=%u, after %u "
+            "store(s))\n",
+            s_rr_tmnt4.field, sub, s_rr_tmnt4.written);
+  }
+  if (scene != s_rr_tmnt4.last_scene) {
+    s_rr_tmnt4.last_scene = scene;
+    s_rr_tmnt4.held = 0;
+  } else if (s_rr_tmnt4.seen_guest_reset && (int)scene == s_rr_tmnt4.target) {
+    if (++s_rr_tmnt4.held >= RR_TMNT4_HOLD) {
+      s_rr_tmnt4.armed = false;
+      fprintf(stderr,
+              "[tmnt4] scene %d held for %u fields after the guest's own "
+              "start, at field %llu (%u store(s)); substitution off\n",
+              s_rr_tmnt4.target, RR_TMNT4_HOLD, s_rr_tmnt4.field,
+              s_rr_tmnt4.written);
+      s_rr_tmnt4.paired = true;
+      rr_tmnt4_dump_pairs();
+      return;
+    }
+  }
   if (scene != 0u) return;
   g_snes->ram[RR_TMNT4_SCENE] = (uint8_t)s_rr_tmnt4.target;
   s_rr_tmnt4.written++;

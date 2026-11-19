@@ -2042,6 +2042,39 @@ reports the counter's life rather than a verdict:
         the counter again
 ```
 
+### The scene substitution is on probation (`rr-tmnt4-watch-26`)
+
+`rr-tmnt4-scene-25` did not change the scene either. Its run is informative:
+
+```
+[tmnt4] scene change field=3   scene=2 from=0 sub=0 target=2 wrote=2 armed=1
+[tmnt4] scene 2 held for 120 fields at field 123 ...; substitution off
+[tmnt4] scene change field=172 scene=0 from=2 sub=0 target=2 wrote=2 armed=0
+```
+
+The disarm counted from boot, so the title screen's two seconds switched the
+module off, and the guest's own store at field 172 — the scene start — arrived
+with nothing left to replace it. That is a real defect and it is fixed: the held
+count now runs from the guest's own store, not from power-on. But it is not
+proven to be the whole story, because the ROM shows scene starts that write the
+scene sideways as well (`$84:98A6  LDA #$000A / STA $0082` immediately after
+`STZ $1786`), so a store the host puts back between fields may still be later
+than the code that consumes it.
+
+So this revision does two things at once. It keeps the substitution (with the
+disarm fixed) and it reports the engine's own numbers:
+
+* `[tmnt4] watch field=… scene=… sub=… state=… mode=… section=… screen=…
+  area=…` — one line whenever any of the seven counters changes, so a run that
+  reaches a second scene names the one that moves at the transition, which is
+  the only event that can tell them apart;
+* `[tmnt4] pair table $7E:FACE (24 scene/sub pairs): …` — a dump of the
+  engine's own table, the one `$82:9B2C` reads (`LDA $1BE2 / ASL / TAY /
+  LDA $7E:FACE,Y`), which gives the section-to-scene map in the game's numbers
+  instead of an inference from its code.
+
+One run through a single scene boundary settles both questions.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 
