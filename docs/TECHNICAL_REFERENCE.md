@@ -87,6 +87,23 @@ a title that uploads a sound driver and then waits forever for a byte the SPC
 has already written looks identical to one whose driver never started, and three
 passes separate them in one action.
 
+### Reading a sound-handshake log
+
+Everything below is written automatically in a verbose run; nothing has to be
+turned on per case.
+
+| Line | What it answers |
+|---|---|
+| `[apu_hs] cpu>spc p0=$CC` | The CPU wrote a port, with the queue depth at that moment. Consecutive repeats are folded. |
+| `[apu_hs] spc>cpu p0=$AA pc=$FFE2` | The sound CPU wrote a port, and the instruction that did it. |
+| `[apu_hs] spc< p0=$02` | The sound CPU read the CPU's latch. |
+| `[apu_hs] totals: … cpu_w=… spc_r=…` | Per port: bytes the CPU wrote versus times the SPC read. Equal means delivery is intact. |
+| `[apu_lag] writes=… lag_now=… lag_worst=…` | How far behind guest time the sound CPU is when a write lands. Growing means it cannot keep up. |
+| `[spc_hist] $05B3=… $FFE2=…` | Where the sound CPU spends its opcodes since the previous dump. Names the loop that owns it: driver, receive loop or boot ROM. |
+| `[spc_pc] apu_spin …` | The 16 program counters before a stall, with both latches and the boot ROM's transfer base pointer. |
+| `[spc_jmp] from=… target=…` | Every indirect jump, since that is the only way the boot ROM's entry comes back. |
+| `[apu_ring] …` | The last 256 port events before a stall, oldest first. |
+
 The framework also writes the handshake itself to the log, in order, from
 power-on: `[apu_hs]` lines record one line per change on either side — the IPL
 boot count, CPU→SPC writes, SPC→CPU writes with the SPC program counter that

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-lockstep-14"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-hist-15"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1639,7 +1639,7 @@ APU_PORT_RING_HELPER = r"""/* Retro Roulette: bounded APU port-event ring (RR_VE
  * story at the moment the guest stalls names the event instead of the symptom.
  * Dumped by rr_port_ring_dump(), called from the spin trace in interp_bridge.c.
  */
-#define RR_PORT_RING 64
+#define RR_PORT_RING 256
 typedef struct {
   uint8_t kind;   /* 'c' CPU write, 'w' SPC write, 'r' SPC read */
   uint8_t port;
@@ -5804,7 +5804,7 @@ void apu_cycle(Apu* apu) {
          * that is the stall worth documenting, and it is documented completely
          * -- the SPC's own loop and the port events that led to it. Four dumps
          * per run keeps a healthy upload's first checkpoint quiet. */
-        if (spin_reads >= 4096u && spin_pc_dumps < 6u) {
+        if (spin_reads >= 4096u && spin_pc_dumps < 12u) {
             void rr_spc_pc_dump(const Apu *apu, const char *tag);
             void rr_port_ring_dump(const char *tag);
             spin_pc_dumps++;
@@ -6150,6 +6150,52 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
     }
 """,
     )
+
+    # ── rr-apu-hist-15: where the SPC spends its time ───────────────────────
+    #
+    # Every handshake argument so far has been about single sightings: the SPC
+    # was here, then there. A histogram answers what those cannot -- whether the
+    # driver is running at all, and which loop is running it. A driver stuck in
+    # its receive loop, one waiting on a DSP register and a boot ROM spinning on
+    # a latch look identical in one pc sample and completely different as a
+    # distribution. Consumed on print, so each dump is the interval since the
+    # last one, not the whole run.
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""static uint16_t s_rr_spc_pc_ring[16];""",
+        r"""static uint16_t s_rr_spc_pc_ring[16];
+/* Retro Roulette: opcodes executed per SPC pc (rr-apu-hist-15). */
+static unsigned long long s_rr_spc_hits[0x10000];
+
+void rr_spc_hist_dump(void) {
+  unsigned k, i;
+  fprintf(stderr, "[spc_hist]");
+  for (k = 0; k < 8u; k++) {
+    unsigned best = 0;
+    unsigned long long bestn = 0;
+    for (i = 0; i < 0x10000u; i++) {
+      if (s_rr_spc_hits[i] > bestn) { bestn = s_rr_spc_hits[i]; best = i; }
+    }
+    if (!bestn) break;
+    fprintf(stderr, " $%04X=%llu", best, bestn);
+    s_rr_spc_hits[best] = 0;
+  }
+  fprintf(stderr, "\n");
+  fflush(stderr);
+}""",
+    )
+    replace_once(
+        "runner/src/snes/apu.c",
+        r"""static void rr_spc_pc_note(uint16_t pc) {""",
+        r"""static void rr_spc_pc_note(uint16_t pc) {
+  s_rr_spc_hits[pc]++;""",
+    )
+    replace_once(
+        "runner/src/snes/interp_bridge.c",
+        r"""            rr_port_ring_dump("apu_spin");""",
+        r"""            rr_port_ring_dump("apu_spin");
+            { void rr_spc_hist_dump(void); rr_spc_hist_dump(); }""",
+    )
     replace_once(
         "runner/src/snes/apu.c",
         r"""  fflush(stderr);
@@ -6209,7 +6255,22 @@ def patch_framework_apu_write_lockstep(framework: pathlib.Path) -> None:
         "   * has not sampled, which desyncs a per-byte handshake permanently. */\n"
         "  { void rtl_sync_apu_to_cpu_locked(void);\n"
         "    rtl_sync_apu_to_cpu_locked(); }\n"
-        "  apu_writePortNow(g_snes->apu, port, val);"
+        "  apu_writePortNow(g_snes->apu, port, val);\n"
+        "  { /* Retro Roulette: how far the sound CPU still is from guest time when\n"
+        "     * a write lands. A positive figure that keeps growing is a sound CPU\n"
+        "     * that cannot keep up with the CPU's handshake, whatever else the log\n"
+        "     * says. */\n"
+        "    static int on = -1;\n"
+        "    static unsigned n;\n"
+        "    static long long worst;\n"
+        "    if (on < 0) on = getenv(\"RR_VERBOSE\") != NULL;\n"
+        "    if (on) {\n"
+        "      long long lag = (long long)rtl_apu_guest_cycle() - (long long)g_snes->apu->portClock;\n"
+        "      if (lag > worst) worst = lag;\n"
+        "      if ((++n & 8191u) == 0u)\n"
+        "        fprintf(stderr, \"[apu_lag] writes=%u lag_now=%lld lag_worst=%lld\\n\",\n"
+        "                n, lag, worst);\n"
+        "    } }"
     )
     count = source.count(old)
     if count != 1:
