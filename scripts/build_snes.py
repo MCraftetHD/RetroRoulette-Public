@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-nest-return-21"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-22"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6771,6 +6771,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_guest_heartbeat(temporary)
     patch_framework_smw_host(temporary)
     patch_framework_dkc_host(temporary)
+    patch_framework_tmnt4_stage(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_nested_nmi(temporary)
@@ -6783,6 +6784,167 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
     return cache
+
+
+def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
+    """Hosted Teenage Mutant Ninja Turtles IV: one stage per stage.
+
+    The launcher names one stage per stage in RR_TMNT4_TARGET_STAGE and this
+    module puts it where the game reads it. The hook is the game's own stage
+    index, `$7E:1782`, read out of the exact catalogued ROM:
+
+      $84:AE00  AD 82 17     LDA $1782       the index the game dispatches on
+                C9 04 00     CMP #$0004
+                90 06        BCC  +6
+                48           PHA             stages 4 and up get a setup call
+                22 70 98 02  JSL $029870     first, with the index still in A
+                68           PLA
+                DA 0A AA     PHX / ASL / TAX
+                BF 1B AE 04  LDA $04AE1B,X   a ten-entry table, one per stage
+                FA 85 00     PLX / STA $00
+                6C 00 00     JMP ($0000)
+      $84:AE1B            ten 16-bit handlers ($ACEA, $AD0A, $AD83, $AE2F,
+                          $AE3D, $AE94, $AEA3, $AEB8, $AEE2, $AEF9)
+      $84:A402  9C 82 17    STZ $1782       "new game": the store that puts
+                9C 88 17    STZ $1788       the index at stage 1 with sub 0
+      $84:A249  CE 82 17    DEC $1782       a death walks the index back
+
+    Zero-based and ten stages long, and the game writes that zero itself when a
+    game starts. What the guest cannot be asked to do is start anywhere else, so
+    this module stores the run's stage over that zero for as long as the guest
+    still reads zero.
+
+    Why "for as long as": the guest's store runs in the middle of a field and a
+    host hook runs between fields, so the field after the store is the earliest
+    this can act -- the guest's stage-0 handler gets exactly one field, and from
+    then on the dispatcher above reads the run's stage, setup call included. The
+    module settles, and stops writing, the first time it sees the index holding
+    the run's stage.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    module = r'''/* ── Retro Roulette: Teenage Mutant Ninja Turtles IV: Turtles in Time ───────
+ *
+ * The launcher names one stage per stage (RR_TMNT4_TARGET_STAGE, zero-based
+ * index into the game's own stage table; unset, 0 or out of range leaves the
+ * game's own start alone). Every address below was read out of the exact
+ * catalogued ROM -- see docs/SNES_PORT_STATUS.md ("Hosted TMNT IV") for the
+ * instruction that establishes each one.
+ *
+ * The index is the game's stage number, and the guest stamps stage 1 into it
+ * itself when a game starts ($84:A402). This module substitutes the run's
+ * stage for that stamp, and keeps doing so until the guest reads the run's
+ * stage back, which is the one honest sign that the substitution took.
+ *
+ * Nothing here touches the picture, the controller or the guest's timing: it
+ * is one WRAM store per field, between fields, and only while the index is
+ * still the value the guest's own new-game path writes.
+ */
+#define RR_TMNT4_STAGE       0x1782u  /* the index $84:AE00 dispatches on     */
+#define RR_TMNT4_STAGE_LAST  9        /* $04:AE1B holds ten entries           */
+#define RR_TMNT4_SUB         0x1780u  /* the stage's own countdown            */
+#define RR_TMNT4_SUB2        0x1788u  /* cleared by the same new-game store   */
+
+typedef struct {
+  bool loaded;                 /* the environment has been read once        */
+  bool enabled;                /* a stage was asked for                     */
+  bool settled;                /* the guest read the run's stage back       */
+  int target;                  /* zero-based stage, or -1 for the game's own */
+  unsigned long long field;    /* fields this module has run in             */
+  unsigned written;            /* stores it has made                        */
+  unsigned notes;              /* trace lines already printed               */
+} RrTmnt4;
+
+static RrTmnt4 s_rr_tmnt4;
+
+static int rr_tmnt4_diag(void) {
+  static int on = -1;
+  if (on < 0)
+    on = (getenv("RR_TMNT4_DIAG") || getenv("RR_VERBOSE") ||
+          getenv("RR_INTERRUPT_DIAG")) ? 1 : 0;
+  return on;
+}
+
+static void rr_tmnt4_load(void) {
+  const char *env;
+  if (s_rr_tmnt4.loaded) return;
+  s_rr_tmnt4.loaded = true;
+  s_rr_tmnt4.target = -1;
+  env = getenv("RR_TMNT4_TARGET_STAGE");
+  if (env && *env) {
+    char *end = NULL;
+    const long value = strtol(env, &end, 10);
+    if (end != env && value >= 1 && value <= RR_TMNT4_STAGE_LAST)
+      s_rr_tmnt4.target = (int)value;
+    else if (value != 0)
+      fprintf(stderr,
+              "[tmnt4] RR_TMNT4_TARGET_STAGE=%s is not a stage index 1..%d; "
+              "the game's own start is left alone\n",
+              env, RR_TMNT4_STAGE_LAST);
+  }
+  s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
+  if (s_rr_tmnt4.enabled)
+    fprintf(stderr, "[tmnt4] stage index %d requested\n", s_rr_tmnt4.target);
+}
+
+static void rr_tmnt4_step(void) {
+  unsigned stage, sub, sub2;
+  rr_tmnt4_load();
+  if (!s_rr_tmnt4.enabled || s_rr_tmnt4.settled) return;
+  if (!g_snes || !g_snes->ram) return;
+  s_rr_tmnt4.field++;
+  stage = g_snes->ram[RR_TMNT4_STAGE];
+  sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
+        ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
+  sub2 = (unsigned)g_snes->ram[RR_TMNT4_SUB2] |
+         ((unsigned)g_snes->ram[RR_TMNT4_SUB2 + 1u] << 8);
+  if ((int)stage == s_rr_tmnt4.target) {
+    s_rr_tmnt4.settled = true;
+    fprintf(stderr,
+            "[tmnt4] stage %d settled: the guest read it back at field %llu "
+            "after %u store(s)\n",
+            s_rr_tmnt4.target, s_rr_tmnt4.field, s_rr_tmnt4.written);
+    return;
+  }
+  if (rr_tmnt4_diag() && s_rr_tmnt4.notes < 8u) {
+    fprintf(stderr,
+            "[tmnt4] field=%llu stage=$%02X sub=$%04X sub2=$%04X target=%d "
+            "wrote=%u\n",
+            s_rr_tmnt4.field, stage, sub, sub2, s_rr_tmnt4.target,
+            s_rr_tmnt4.written);
+    s_rr_tmnt4.notes++;
+  }
+  /* Only the guest's own fresh start: stage 1 with no sub-state and no
+   * countdown. Anything else is a game in progress and is not ours to move. */
+  if (stage != 0u || sub != 0u || sub2 != 0u) return;
+  g_snes->ram[RR_TMNT4_STAGE] = (uint8_t)s_rr_tmnt4.target;
+  s_rr_tmnt4.written++;
+}
+
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_dkc_step();
+""",
+        """  rr_dkc_step();
+  rr_tmnt4_step();
+""",
+    )
 
 
 def expected_project_hash(identity: pathlib.Path) -> str:

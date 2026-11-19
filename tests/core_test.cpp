@@ -550,6 +550,27 @@ int main() {
     }
     check(selectedSmbLevels.size() > 8);
     check(lateLevelTotal > earlyLevelTotal + 20 * 10);
+    // Teenage Mutant Ninja Turtles IV: the level is the game's own stage index
+    // ($7E:1782), zero-based over the ten entries of its dispatch table at
+    // $04:AE1B. Index 0 is the start the game gives anyway, so a drawn stage is
+    // 1..9 and a seeded run reproduces it exactly.
+    const std::vector<rr::Game> tmnt4Game{
+        {"tmnt4", "Teenage Mutant Ninja Turtles IV: Turtles in Time", "SNES", 4, "", "", ""}};
+    const auto tmnt4Levels = rr::makeRun(tmnt4Game, {0}, 100, "tmnt4-stage-progression");
+    const auto tmnt4LevelsAgain = rr::makeRun(tmnt4Game, {0}, 100, "tmnt4-stage-progression");
+    int earlyTmnt4Total = 0;
+    int lateTmnt4Total = 0;
+    std::set<int> selectedTmnt4Stages;
+    for (int i = 0; i < 100; ++i) {
+        const int level = tmnt4Levels[static_cast<std::size_t>(i)].gameLevel;
+        check(level >= 1 && level <= 9);
+        check(level == tmnt4LevelsAgain[static_cast<std::size_t>(i)].gameLevel);
+        selectedTmnt4Stages.insert(level);
+        if (i < 20) earlyTmnt4Total += level;
+        if (i >= 80) lateTmnt4Total += level;
+    }
+    check(!selectedTmnt4Stages.empty());
+    check(lateTmnt4Total > earlyTmnt4Total);
     const std::vector<rr::Game> sixNewGames{
         {"gng", "Ghosts’n Goblins (USA)", "NES", 5, "", "", ""},
         {"metroid", "Metroid", "NES", 4, "", "", ""},

@@ -176,6 +176,18 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         } else if (games[gameIndex].title == "Zelda II: The Adventure of Link") {
             // The opening area followed by six palaces.
             gameLevel = chooseBiasedLevel(6, 1.5, rampProgress, rng);
+        } else if (games[gameIndex].title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
+            // Ten stages, zero-based, matching the ten entries of the game's own
+            // dispatch table at $04:AE1B (see docs/SNES_PORT_STATUS.md). Index 0
+            // is the game's own start, so the pool the launcher draws from is
+            // 1..9; a draw of 0 would be the default start the run already gets.
+            std::vector<double> levelWeights;
+            levelWeights.reserve(9);
+            const double targetLevel = 1.0 + rampProgress * 8.0;
+            for (int level = 1; level <= 9; ++level)
+                levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 1.8));
+            std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
+            gameLevel = 1 + chooseLevel(rng);
         } else if (games[gameIndex].title == "Contra") {
             // RAM $0030 selects one of the eight stages (0-based).
             gameLevel = chooseBiasedLevel(7, 1.4, rampProgress, rng);

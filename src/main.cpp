@@ -1987,6 +1987,11 @@ public:
                     levelPollTimer_.start();
                     pollSuperMarioBrosCompletion();
                 }
+            } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1) {
+                // The stage is the game's own index ($7E:1782); it is drawn and
+                // applied, but this title has no verified completion signal, so
+                // the clear is the player's to acknowledge.
+                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; traverse to the stage exit and acknowledge the clear").arg(stage.gameLevel + 1));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -2083,6 +2088,8 @@ public:
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
+                else if (games_.at(stage.gameIndex).title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1)
+                    statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; traverse to the stage exit and acknowledge the clear").arg(stage.gameLevel + 1));
                 else if (games_.at(stage.gameIndex).console == "SNES") {
                     const auto& snesGame = games_.at(stage.gameIndex);
                     const bool hosted = snesGame.title == "Super Mario World" ||
@@ -3578,6 +3585,38 @@ private:
                                            .arg(targetDifficulty)
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
+            } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
+                // The stage the roulette drew in makeRun, applied by the hosted
+                // module: RR_TMNT4_TARGET_STAGE is the game's own stage index
+                // ($7E:1782), zero-based over the ten entries of the dispatch
+                // table at $04:AE1B. Index 0 is the game's own start, so the
+                // pool is 1..9 and a stage that is not drawn leaves the game's
+                // start alone -- which is why an out-of-range value is never
+                // turned into a index here.
+                static const char* const kTmnt4Stages[] = {
+                    "Big Apple, 3 A.M.", "Prehistoric Turtlesaurus",
+                    "Sewer Surfin'", "Technodrome: Let's Kick Shell!",
+                    "Skull and Crossbones", "Neon Night-Riders",
+                    "Starbase: Where No Turtle Has Gone Before",
+                    "Alleycat Blues", "Cement Man",
+                    "Technodrome: The Final Shell Shock"
+                };
+                const int stageIndex = stage.gameLevel >= 1 && stage.gameLevel <= 9
+                    ? stage.gameLevel : -1;
+                if (stageIndex >= 0) {
+                    gameEnvironment.insert(QStringLiteral("RR_TMNT4_TARGET_STAGE"),
+                                           QString::number(stageIndex));
+                    writeDiagnosticMessage(QStringLiteral(
+                        "TMNT IV random stage: %1 (%2/10, index %3, gauntlet %4/%5)")
+                                               .arg(QString::fromLatin1(kTmnt4Stages[stageIndex]))
+                                               .arg(stageIndex + 1)
+                                               .arg(stageIndex)
+                                               .arg(stage_ + 1)
+                                               .arg(stages_.size()));
+                } else {
+                    writeDiagnosticMessage(QStringLiteral(
+                        "TMNT IV stage: none drawn; the game's own start is used"));
+                }
             }
         }
         process_.setProcessEnvironment(gameEnvironment);

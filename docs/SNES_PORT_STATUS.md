@@ -1982,6 +1982,50 @@ section* that turns interrupts off around a vblank wait and re-arms them
 afterwards, so any bug that unwinds an interrupt handler from the wrong place
 leaves the machine halted rather than merely wrong.
 
+### Hosted TMNT IV: one stage per stage
+
+The roulette draws a stage for this title like it does for the NES ones, and the
+framework's hosted module puts it where the game reads it. The hook is the game's
+own stage index, `$7E:1782`, and every address below was read out of the exact
+catalogued ROM:
+
+```
+$84:AE00  AD 82 17      LDA $1782        the index the game dispatches on
+          C9 04 00      CMP #$0004
+          90 06         BCC  +6
+          48            PHA              stages 4 and up get a setup call
+          22 70 98 02   JSL $029870      first, with the index still in A
+          68            PLA
+          DA 0A AA      PHX / ASL / TAX
+          BF 1B AE 04   LDA $04AE1B,X    a ten-entry table, one per stage
+          FA 85 00      PLX / STA $00
+          6C 00 00      JMP ($0000)
+$84:AE1B                ten 16-bit handlers ($ACEA, $AD0A, $AD83, $AE2F, $AE3D,
+                        $AE94, $AEA3, $AEB8, $AEE2, $AEF9)
+$84:A402  9C 82 17      STZ $1782        "new game": the store that puts the
+          9C 88 17      STZ $1788        index at stage 1 with sub-state 0
+$84:A249  CE 82 17      DEC $1782        a death walks the index back
+```
+
+So the index is zero-based and ten stages long, and the guest writes that zero
+itself when a game starts. `RR_TMNT4_TARGET_STAGE` carries the run's stage, and
+the module stores it over the zero for as long as the guest still reads zero —
+that is the one thing the guest cannot be asked to do for itself.
+
+The store cannot happen earlier than it does: the guest's own store runs in the
+middle of a field and a host hook runs between fields, so the stage-0 handler
+gets exactly one field before the run's stage takes over. From the field after
+that, the dispatcher above reads the run's stage — the `$029870` setup call for
+stages 4 and up included, because it reads the index itself rather than a copy.
+The module settles, and stops writing, the first time it reads its stage back
+out of `$1782`; that line (`[tmnt4] stage N settled …`) is the confirmation a
+run owes.
+
+Index 0 is the start the game gives anyway, so the drawn pool is 1..9 and a
+`gameLevel` outside it leaves the game's own start alone. This title still has
+no verified completion signal, so its clear stays manual — the stage is drawn and
+applied, and the player acknowledges it.
+
 ## Qualification still required
 
 For each exact ROM revision, verify a clean generation and build, cold boot,
