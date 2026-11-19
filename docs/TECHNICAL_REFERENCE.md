@@ -241,6 +241,22 @@ that named it: `[apu_hs] totals` showed 517 CPU writes against 518 SPC reads (so
 nothing was lost) while the guest polled `$2140` for a driver reply that could
 never arrive and both sides waited on `$2143`.
 
+### A store that survives one field proves nothing (0.14.105)
+
+A host hook runs between fields; the guest writes in the middle of one. Substituting
+a guest variable from the host therefore has to be a standing rule, not a one-shot
+store. Revision `rr-tmnt4-stage-22` wrote the drawn TMNT IV stage over `$7E:1782`
+and stopped as soon as it read its own value back — and the title screen holds
+zero, so that happened at field 3, a twentieth of a second after boot and long
+before the player pressed Start. The guest's own new-game `STZ` then ran, put the
+index back to zero, and nothing replaced it: the run played stage 1 while its log
+said the stage was settled at field 3.
+
+The rule now: re-apply every field the variable reads the value the guest's start
+writes, for the whole run, and report the variable's life (`change` lines) instead
+of success. A substitution is confirmed by the value holding for two seconds with
+no change *after* the guest's own store, never by a single read-back.
+
 Every native stage writes the same `[triage]` block to the log when the game
 exits, so a support log answers the question without anyone reading 7,000
 register lines.

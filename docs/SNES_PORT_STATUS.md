@@ -2017,9 +2017,30 @@ middle of a field and a host hook runs between fields, so the stage-0 handler
 gets exactly one field before the run's stage takes over. From the field after
 that, the dispatcher above reads the run's stage — the `$029870` setup call for
 stages 4 and up included, because it reads the index itself rather than a copy.
-The module settles, and stops writing, the first time it reads its stage back
-out of `$1782`; that line (`[tmnt4] stage N settled …`) is the confirmation a
-run owes.
+
+**A store that survives one field proves nothing.** Revision `rr-tmnt4-stage-22`
+stopped writing the first time it read its stage back out of `$1782`, and a run
+played stage 1 with this in its log:
+
+```
+[tmnt4] TMNT IV random stage: Starbase: Where No Turtle Has Gone Before (7/10, index 6, gauntlet 1/53)
+[tmnt4] field=3 stage=$00 sub=$0000 sub2=$0000 target=6 wrote=2
+[tmnt4] stage 6 settled: the guest read it back at field 3 after 2 store(s)
+```
+
+Field 3 is a twentieth of a second after the ROM loaded, while the title screen
+was still up: the title holds zero, the module's own writes held for a couple of
+fields, and "settled" latched there. The guest's real "new game" store then ran,
+put the index back to zero, and the module — which had decided it was finished —
+never replaced it again. The run started at stage 1 with nothing else wrong.
+
+From `rr-tmnt4-stage-23` the substitution is permanent: the index is replaced
+every field it reads zero, for the whole run, and the trace reports the index's
+life instead of the module's hopes — `[tmnt4] change field=… stage=$… from=$…`
+for each change, capped at 24, and `[tmnt4] stage N held for 120 fields …` the
+first time the run's stage survives two seconds. Those two lines are what a run
+owes: a change back to `$00` after the title screen (the guest's store), and then
+128 consecutive fields of the run's stage with no further change.
 
 Index 0 is the start the game gives anyway, so the drawn pool is 1..9 and a
 `gameLevel` outside it leaves the game's own start alone. This title still has

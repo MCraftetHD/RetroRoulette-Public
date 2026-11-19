@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-22"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-stage-23"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6856,11 +6856,13 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
   bool enabled;                /* a stage was asked for                     */
-  bool settled;                /* the guest read the run's stage back       */
+  bool in_place_reported;      /* the held line has been printed            */
   int target;                  /* zero-based stage, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
   unsigned written;            /* stores it has made                        */
-  unsigned notes;              /* trace lines already printed               */
+  unsigned changes;            /* index changes already reported            */
+  unsigned last_stage;         /* the index as of the previous field        */
+  unsigned held;               /* consecutive fields holding the target     */
 } RrTmnt4;
 
 static RrTmnt4 s_rr_tmnt4;
@@ -6891,6 +6893,9 @@ static void rr_tmnt4_load(void) {
               env, RR_TMNT4_STAGE_LAST);
   }
   s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
+  /* No value yet: the first observation is a change like any other, so the
+   * trace starts with the index as the guest's boot left it. */
+  s_rr_tmnt4.last_stage = 0xFFu;
   if (s_rr_tmnt4.enabled)
     fprintf(stderr, "[tmnt4] stage index %d requested\n", s_rr_tmnt4.target);
 }
@@ -6898,7 +6903,7 @@ static void rr_tmnt4_load(void) {
 static void rr_tmnt4_step(void) {
   unsigned stage, sub, sub2;
   rr_tmnt4_load();
-  if (!s_rr_tmnt4.enabled || s_rr_tmnt4.settled) return;
+  if (!s_rr_tmnt4.enabled) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
   stage = g_snes->ram[RR_TMNT4_STAGE];
@@ -6906,25 +6911,38 @@ static void rr_tmnt4_step(void) {
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
   sub2 = (unsigned)g_snes->ram[RR_TMNT4_SUB2] |
          ((unsigned)g_snes->ram[RR_TMNT4_SUB2 + 1u] << 8);
-  if ((int)stage == s_rr_tmnt4.target) {
-    s_rr_tmnt4.settled = true;
+  /* The index's life, reported. The first version of this module stopped at
+   * the first field that read the run's stage back and called that "settled" --
+   * but the title screen holds zero, so that was field 3, before the player had
+   * pressed Start, and the guest's own new-game store then wiped the value with
+   * nothing left to put it back. A run played stage 1 with `[tmnt4] stage 6
+   * settled at field 3` in its log. The substitution is permanent now, and this
+   * trace says what the index did rather than what we hoped it did. */
+  if (stage != s_rr_tmnt4.last_stage) {
+    if (s_rr_tmnt4.changes < 24u) {
+      fprintf(stderr,
+              "[tmnt4] change field=%llu stage=$%02X from=$%02X sub=$%04X "
+              "sub2=$%04X target=%d wrote=%u\n",
+              s_rr_tmnt4.field, stage, s_rr_tmnt4.last_stage, sub, sub2,
+              s_rr_tmnt4.target, s_rr_tmnt4.written);
+      s_rr_tmnt4.changes++;
+    }
+    s_rr_tmnt4.last_stage = stage;
+    s_rr_tmnt4.held = 0;
+  } else if ((int)stage == s_rr_tmnt4.target &&
+             ++s_rr_tmnt4.held == 120u && !s_rr_tmnt4.in_place_reported) {
+    s_rr_tmnt4.in_place_reported = true;
     fprintf(stderr,
-            "[tmnt4] stage %d settled: the guest read it back at field %llu "
-            "after %u store(s)\n",
+            "[tmnt4] stage %d held for 120 fields at field %llu (%u store(s))\n",
             s_rr_tmnt4.target, s_rr_tmnt4.field, s_rr_tmnt4.written);
-    return;
   }
-  if (rr_tmnt4_diag() && s_rr_tmnt4.notes < 8u) {
-    fprintf(stderr,
-            "[tmnt4] field=%llu stage=$%02X sub=$%04X sub2=$%04X target=%d "
-            "wrote=%u\n",
-            s_rr_tmnt4.field, stage, sub, sub2, s_rr_tmnt4.target,
-            s_rr_tmnt4.written);
-    s_rr_tmnt4.notes++;
-  }
-  /* Only the guest's own fresh start: stage 1 with no sub-state and no
-   * countdown. Anything else is a game in progress and is not ours to move. */
-  if (stage != 0u || sub != 0u || sub2 != 0u) return;
+  /* The one value this module replaces is the one the guest's own new-game
+   * path writes: zero. It is replaced wherever it is found, because the guest
+   * stores it in the middle of a field and the field's script handler reads it
+   * afterwards -- a guard on the sub-state too cost a whole run when the
+   * countdown beside it happened to be live at that moment. Nothing else in the
+   * index is touched, and an index the guest has moved on from is left alone. */
+  if (stage != 0u) return;
   g_snes->ram[RR_TMNT4_STAGE] = (uint8_t)s_rr_tmnt4.target;
   s_rr_tmnt4.written++;
 }
