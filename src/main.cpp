@@ -3608,12 +3608,20 @@ private:
                     gameEnvironment.insert(QStringLiteral("RR_TMNT4_TARGET_STAGE"),
                                            QString::number(stageIndex));
                     writeDiagnosticMessage(QStringLiteral(
-                        "TMNT IV random scene: %1 (%2/10, index %3, gauntlet %4/%5)")
+                        "TMNT IV random scene: %1 (%2/10, index %3, gauntlet %4/%5)%6")
                                                .arg(QString::fromLatin1(kTmnt4Stages[stageIndex]))
                                                .arg(stageIndex + 1)
                                                .arg(stageIndex)
                                                .arg(stage_ + 1)
-                                               .arg(stages_.size()));
+                                               .arg(stages_.size())
+                                               // Scene 1 is the start the game
+                                               // gives anyway, so a draw of
+                                               // index 0 has nothing to change
+                                               // and says so, instead of looking
+                                               // like the feature failed.
+                                               .arg(stageIndex == 0
+                                                        ? QStringLiteral(" — the game's own start")
+                                                        : QString()));
                 } else {
                     writeDiagnosticMessage(QStringLiteral(
                         "TMNT IV stage: none drawn; the game's own start is used"));

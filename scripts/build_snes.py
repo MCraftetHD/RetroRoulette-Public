@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-store-filter-28"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-trace-29"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6934,12 +6934,16 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_AREA        0x0070u  /* the id beside it                      */
 #define RR_TMNT4_PAIRS       0xFACEu  /* WRAM table of (scene, sub) pairs      */
 #define RR_TMNT4_SCENE_LAST  9
+#define RR_TMNT4_TRACE_FROM  60ull   /* fields before a scene store is "real"  */
+#define RR_TMNT4_TRACE_MAX   420u    /* stores recorded from the scene start   */
 #define RR_TMNT4_HOLD        120u
 
 typedef struct {
   bool loaded;                 /* the environment has been read once        */
   bool enabled;                /* a scene was asked for                     */
   bool filter_set;             /* the store filter has been installed       */
+  bool tracing;                /* recording the guest's own scene start     */
+  unsigned trace_n;            /* stores recorded so far                    */
   bool hook_reported;          /* the first in-store substitution is logged */
   int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
@@ -7073,7 +7077,35 @@ static void rr_tmnt4_watch(void) {
  */
 extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
 
+/* Which stores are worth recording when a scene starts. Direct page $60-$9F is
+ * where this engine keeps its current-mode words, $1780-$1793 is the state
+ * block, and $1BE0-$1BFF is the progress block the checkpoint code reads. The
+ * scene setup happens in the same frame as the store that starts it, so the
+ * first few hundred stores after that store are the whole decision. */
+static int rr_tmnt4_traced(int off) {
+  return (off >= 0x0060 && off <= 0x009F) ||
+         (off >= 0x1780 && off <= 0x1793) ||
+         (off >= 0x1BE0 && off <= 0x1BFF);
+}
+
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
+  if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
+      rr_tmnt4_traced(off)) {
+    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X\n", s_rr_tmnt4.trace_n, off,
+            value);
+    s_rr_tmnt4.trace_n++;
+    if (s_rr_tmnt4.trace_n == RR_TMNT4_TRACE_MAX)
+      fprintf(stderr, "[tmnt4] store trace finished at field=%llu\n",
+              s_rr_tmnt4.field);
+  }
+  if (!s_rr_tmnt4.tracing && s_rr_tmnt4.field > RR_TMNT4_TRACE_FROM &&
+      off == (int)RR_TMNT4_SCENE && value == 0u) {
+    s_rr_tmnt4.tracing = true;
+    fprintf(stderr,
+            "[tmnt4] scene start at field=%llu: recording the next %u stores "
+            "to DP $60-$9F, $1780-$1793 and $1BE0-$1BFF\n",
+            s_rr_tmnt4.field, RR_TMNT4_TRACE_MAX);
+  }
   if (off != (int)RR_TMNT4_SCENE || value != 0u) return value;
   if (!s_rr_tmnt4.enabled) return value;
   s_rr_tmnt4.hook_stores++;
@@ -7093,7 +7125,7 @@ static void rr_tmnt4_step(void) {
   rr_tmnt4_load();
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
-  if (s_rr_tmnt4.enabled && !s_rr_tmnt4.filter_set) {
+  if (!s_rr_tmnt4.filter_set) {
     s_rr_tmnt4.filter_set = true;
     g_rr_host_store_filter = rr_tmnt4_store_filter;
   }

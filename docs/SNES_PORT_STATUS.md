@@ -2111,6 +2111,33 @@ pays a single predictable branch per WRAM store and nothing else. The scene
 draw now covers all ten scenes (index 0 is the game's own start, which is what a
 run gets anyway, so nothing is written for it).
 
+### Recording the guest's own scene start (`rr-tmnt4-trace-29`)
+
+The run on `rr-tmnt4-store-filter-28` drew index 0 — scene 1, the game's own
+start — so the module had nothing to substitute and did nothing: a valid draw,
+an empty test. The launcher now says so in the status line rather than leaving
+it to look like a failure.
+
+What the store filter makes possible is better than another guess: it is called
+**from inside every guest store, in order**, so it can record the RAM the game
+writes when it starts a scene — the tables that a between-fields hook can only
+ever see the end of. This revision records the first 420 stores to DP `$60-$9F`,
+`$1780-$1793` and `$1BE0-$1BFF` from the moment the guest stores zero into
+`$7E:1786`, which is where the scene setup happens:
+
+```
+[tmnt4] scene start at field=…: recording the next 420 stores to DP $60-$9F,
+        $1780-$1793 and $1BE0-$1BFF
+[tmnt4] store +000 $0072=06
+[tmnt4] store +001 $0082=00
+…
+```
+
+That sequence is the answer either way: it contains the scene number the guest
+commits, in the game's own numbers, in the order it commits it — including
+values that live for less than a frame and which every per-field sample so far
+has missed.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 
