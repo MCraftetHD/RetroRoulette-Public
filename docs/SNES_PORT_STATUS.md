@@ -1945,6 +1945,43 @@ chance to run again, so the earlier "the guest waits for a sound-driver reply"
 reading had the dependency backwards. The APU is past its IPL upload
 (`apu_hs` shows 33,146 bytes taken) and its driver sits in `$05AF`, polling.
 
+### The nested return, and the mask the guest left cleared
+
+0.14.102 removed the stripes and the handler now completes — `guest: 10 windows,
+NMI delivered in 10, suspended handler in 0` — but the picture still stopped.
+That run shows two further defects, both in the nesting support.
+
+**The nested return went to mainline.** `rr_nested_restore()` took the older
+handler's continuation from `interp_bridge_lle_resume_pc()`, which is the
+*mainline* continuation, not the interrupt's return address. The log has it
+plain: `[interrupt_nest] return resume=$009E1D` on a record that had been
+suspended at `$008334`. The next field therefore ran mainline code as if it were
+the handler; when that code hit its own RTS the driver saw `completed` and
+unwound an interrupt frame nobody had pushed — sp fell six bytes, the pc came
+back as `$E39FE4`, and the guest executed unmapped addresses (`$6B0097`,
+`$540001`) and BRK-stormed through `$00:0097` before limping into its idle loop.
+The saved resume pc is the only correct source: the nested frame is pushed *at*
+it, so the inner RTI provably returns there.
+
+**Then the guest sat with NMITIMEN clear.** Its main loop is
+`JSL $009D16 / LDA $94 / ADC $3A / STA $94 / BRA` at `$008154`; `$009D16` only
+queues work when `$1E2C` is set, and the vblank handler is what sets it. The NMI
+bit is enabled once, before the loop, by `JSL $008256` (`$1E7A = $81`,
+`$4200 = $81`), and the only code that clears it is the critical-section pair
+`JSL $0082F5` (`$4200 = $00`, wait on `$4212`, force blank) / `JSL $008311`
+(restore from `$1E7A`, 28 call sites). Being thrown out of the handler between
+those two left `$4200 = $00` with nothing left that could set it again: nine
+heartbeats at `pc=$00815E nmi_en=0 nmi=0`, twelve rendered fields, ten seconds.
+The dead-park kick that already exists for a `WAI` with an empty mask has to
+recognise this shape too — a mainline pc that has not left a 64-byte window for
+four fields, with no interrupt delivered, is the same dead end.
+
+0.14.103 (`rr-nest-return-21`) carries both. The shape of the guest's demand is
+worth keeping in mind, because it is the general one: this title has a *critical
+section* that turns interrupts off around a vblank wait and re-arms them
+afterwards, so any bug that unwinds an interrupt handler from the wrong place
+leaves the machine halted rather than merely wrong.
+
 ## Qualification still required
 
 For each exact ROM revision, verify a clean generation and build, cold boot,

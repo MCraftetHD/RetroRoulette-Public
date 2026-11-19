@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-vblank-nest-20"
+_FRAMEWORK_PATCH_REVISION = "rr-nest-return-21"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -5603,6 +5603,8 @@ static unsigned s_rr_beat_mask;          /* abandoned records' mask restored */
 static unsigned s_rr_beat_park;          /* dead WAI parks woken by force    */
 static unsigned s_rr_dead_park;          /* fields parked with nothing armed */
 static unsigned s_rr_field_interrupts;   /* interrupts delivered this field  */
+static unsigned s_rr_park_still;         /* fields in one 64-byte pc window  */
+static uint32_t s_rr_park_pc;            /* mainline pc at the field's start */
 ''',
     )
 
@@ -5717,19 +5719,34 @@ static unsigned s_rr_field_interrupts;   /* interrupts delivered this field  */
         '''  rr_beat_frame();
 }
 ''',
-        '''  /* Retro Roulette: a WAI park with no interrupt left to wake it.
+        '''  /* Retro Roulette: a park with no interrupt left to wake it.
    *
-   * Clearing NMITIMEN's NMI bit and then executing WAI is a permanent halt on
-   * hardware: nothing is left running that could set the bit again. The driver
-   * only ever gets there after ending a handler out from under the guest, and
-   * honouring the mask costs the whole run -- DKC sat at `pc=$00C224 wai=1
-   * nmi_en=0` for two thousand fields with one frozen picture. Four fields with
-   * not one interrupt delivered also rules out a raster match, a cart IRQ or a
-   * coprocessor stop, so the field gets its own vblank back and the guest's
-   * handler runs again. That is not free either, but it is bounded and it draws.
-   */
-  if (!booting && s_wai_halted && !g_snes->nmiEnabled &&
-      !s_rr_field_interrupts) {
+   * Clearing NMITIMEN's NMI bit and then waiting for an NMI is a permanent halt
+   * on hardware: nothing is left running that could set the bit again. The
+   * driver only ever gets there after ending a handler out from under the
+   * guest, and honouring the mask costs the whole run -- DKC sat at
+   * `pc=$00C224 wai=1 nmi_en=0` for two thousand fields with one frozen
+   * picture. Four fields with not one interrupt delivered also rules out a
+   * raster match, a cart IRQ or a coprocessor stop, so the field gets its own
+   * vblank back and the guest's handler runs again. That is not free either,
+   * but it is bounded and it draws.
+   *
+   * The spin need not be a WAI. TMNT IV's main loop is
+   * `JSL $009D16 / LDA $94 / ADC $3A / STA $94 / BRA` at $008154, and it only
+   * ever queues work for the vblank handler, so with $4200 left at $00 it spins
+   * in eight bytes for as long as the window is open -- ten seconds and six
+   * hundred fields in the 0.14.102 run, at `pc=$00815E nmi_en=0 nmi=0`, with
+   * the picture frozen on twelve fields. A mainline pc that has not left a
+   * 64-byte window for four fields, with no interrupt delivered, is the same
+   * dead end and takes the same kick. */
+  if (!s_rr_field_interrupts && s_resume_pc &&
+      (s_resume_pc >> 6) == (s_rr_park_pc >> 6))
+    s_rr_park_still++;
+  else
+    s_rr_park_still = 0;
+  s_rr_park_pc = s_resume_pc;
+  if (!booting && !g_snes->nmiEnabled && !s_rr_field_interrupts &&
+      (s_wai_halted || s_rr_park_still >= 4u)) {
     if (++s_rr_dead_park >= 4u) {
       s_rr_dead_park = 0;
       g_snes->nmiEnabled = true;
@@ -6163,14 +6180,24 @@ static int rr_nested_save(void) {
 }
 
 /* Retro Roulette: the nested delivery is over and its frame is gone, so the
- * older handler is the suspension again. Its continuation is where the inner
- * RTI left the CPU -- the instruction the older handler had not executed. */
+ * older handler is the suspension again -- at the pc IT was suspended at.
+ *
+ * This used to take the continuation from interp_bridge_lle_resume_pc(), on the
+ * reading that the inner RTI leaves the CPU on the older handler's next
+ * instruction. That accessor is the MAINLINE continuation, not the interrupt's
+ * return address, so the record came back pointing at mainline code. The next
+ * field then ran the mainline as if it were the handler, reported `completed`
+ * when that code hit its own RTS/RTL, and unwound an interrupt frame nobody had
+ * pushed: sp fell 6 bytes, the pc came back as $E39FE4, and TMNT IV executed
+ * unmapped addresses ($6B0097, $540001) and BRK-stormed through $00:0097 before
+ * limping into its idle loop with NMITIMEN still clear. The saved resume pc is
+ * the only correct answer -- the nested frame is pushed AT it (see
+ * run_interrupt), so the inner RTI provably returns there. */
 static int rr_nested_restore(void) {
   if (!s_rr_irq_nested) return 0;
   const rr_irq_outer outer = s_rr_irq_outer[--s_rr_irq_nested];
-  const uint32_t back = interp_bridge_lle_resume_pc();
   s_interrupt_suspended = true;
-  s_interrupt_resume_pc = back ? back : outer.resume_pc;
+  s_interrupt_resume_pc = outer.resume_pc;
   s_interrupt_entry_s = outer.entry_s;
   s_interrupt_mask_at_entry = outer.mask_at_entry;
   s_interrupt_age = outer.age;
