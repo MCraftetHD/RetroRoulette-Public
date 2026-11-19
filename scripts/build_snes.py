@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-token-18"
+_FRAMEWORK_PATCH_REVISION = "rr-off-rails-19"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6635,6 +6635,68 @@ def patch_framework_apu_write_lockstep(framework: pathlib.Path) -> None:
     path.write_text(source.replace(old, new), encoding="utf-8")
 
 
+def patch_framework_off_rails(framework: pathlib.Path) -> None:
+    """Name the instruction that takes the guest out of mapped memory.
+
+    A guest that jumps into an unmapped bank reads open bus, which is $00, which
+    is BRK: the existing [brk] line reports that consequence and nothing about
+    the cause. TMNT IV reaches $84:5406 that way twenty seconds into a run and
+    the picture it leaves on screen looks exactly like a hang, so the report has
+    to say which instruction jumped there. The check runs per interpreted
+    instruction, costs one comparison, and reports the landing site plus the
+    instruction that made the jump.
+    """
+
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/interp816.c",
+        "  g_interp816_cur_pc = _pcb;\n",
+        r"""  g_interp816_cur_pc = _pcb;
+  /* Retro Roulette: report the first instructions executed where no memory is
+   * mapped, with the instruction that jumped there. Open bus reads $00, so the
+   * next thing the guest does is BRK and [brk] can only report the symptom. */
+  { static int s_rr_off = -2;
+    static unsigned s_rr_off_n;
+    static uint32_t s_rr_from;
+    if (s_rr_off == -2)
+      s_rr_off = (getenv("RR_VERBOSE") || getenv("RR_OFF_RAILS")) ? 1 : 0;
+    if (s_rr_off && s_rr_off_n < 16u) {
+      const unsigned rr_b = (unsigned)((_pcb >> 16) & 0xFFu);
+      const unsigned rr_a = (unsigned)(_pcb & 0xFFFFu);
+      int rr_mapped = 0;
+      if (rr_b == 0x7E || rr_b == 0x7F)
+        rr_mapped = 1;                                  /* work RAM            */
+      else if (rr_a < 0x2000)
+        rr_mapped = rr_b < 0x40 || (rr_b >= 0x80 && rr_b < 0xC0);
+      else if (rr_a >= 0x8000)
+        rr_mapped = 1;                                  /* cartridge           */
+      else if (rr_a >= 0x2100 && rr_a < 0x2200)
+        rr_mapped = 1;                                  /* B-bus               */
+      else if (rr_a >= 0x4200 && rr_a < 0x4400)
+        rr_mapped = 1;                                  /* CPU registers, DMA  */
+      if (!rr_mapped) {
+        s_rr_off_n++;
+        fprintf(stderr,
+                "[off_rails] executing at $%06X (byte $%02X, sp=$%04X) after "
+                "$%06X\n",
+                (unsigned)_pcb, (unsigned)opcode, (unsigned)cpu->sp,
+                (unsigned)s_rr_from);
+      }
+    }
+    s_rr_from = _pcb; }
+"""
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -6665,6 +6727,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_nested_nmi(temporary)
     patch_framework_apu_handshake(temporary)
     patch_framework_apu_write_lockstep(temporary)
+    patch_framework_off_rails(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")

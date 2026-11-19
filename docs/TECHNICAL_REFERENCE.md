@@ -148,6 +148,16 @@ A and the loop still spins, the guest is not comparing A, and the 64-byte code
 window (with the poll marked `*`) is the only thing that can say what it does
 compare.
 
+### A crash and a hang look the same on a screenshot
+
+TMNT IV's frozen bars are not a wait. The guest executes at `$84:5406` — bank
+`$84`, address `$5406`, which on a LoROM cartridge is not memory at all — reads
+open bus (`$00`, BRK) and is gone. Every subsequent trace is a record of the
+wreckage, so the off-rails check runs before every other reading and the verdict
+says `GUEST WENT OFF THE RAILS` first. The check is one comparison per
+interpreted instruction; `s_rr_from` keeps the preceding instruction so the
+landing site and the jump that made it appear on one line.
+
 ### A moving counter is not a stuck handshake
 
 The verdict distinguishes two faults that used to read the same. `[apu_spin]`
@@ -178,6 +188,8 @@ turned on per case.
 | `[spc_jmp] from=… target=…` | Every indirect jump, since that is the only way the boot ROM's entry comes back. |
 | `[apu_ring] …` | The last 256 port events before a stall, oldest first. |
 | `[apu_spin] … a=$… a_seen=…` | The guest's own registers at the poll. A is the byte `CMP $2140` actually compares, so it names the token; `a_seen` says whether the poll has already returned A (0 means the token never arrived, 1 means it did and the guest is comparing something else). |
+| `[brk] architectural BRK at $84:5406` | The guest executed a BRK. In an unmapped bank every fetch reads open bus, which is `$00`, so this line is usually the *consequence* of a bad jump rather than a real BRK. |
+| `[off_rails] executing at $… after $…` | The first instructions executed where no memory is mapped, with the instruction that jumped there. This is the line that names a crash site instead of its symptom. |
 | `[apu_loader] src=$… len=$… idx=$… left=$…` | The uploader's own words: source bank/address, block length, read index, bytes left, the counter it sends on port 0 and the base it will send next. `left` reaching zero is a block that ends; a length that is never reached while `idx` keeps marching is one huge block. |
 | `[apu_spin_code] from=$… poll_at=+$20` | 64 bytes of the guest's code with the polled instruction marked `*`, 32 bytes of run-up included, so the loop that feeds the poll is in the same window. Followed by 16 bytes of its direct page. |
 | `hnested=… hnestret=… depth=…` | How many fields pushed a second interrupt frame above a suspended handler, how many of those returned into the older handler, and how many outer records are still held. |

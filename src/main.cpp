@@ -532,6 +532,15 @@ struct NativeRunTriage {
      * handshake itself is stuck. Those are different faults. */
     QString firstSpcY;
     QString lastSpcY;
+    /* Where the guest left mapped memory, and the first BRK it reached
+     * afterwards. A guest executing in an unmapped bank reads open bus,
+     * which is $00, which is BRK -- so the BRK is the symptom and the
+     * landing site is the fault. */
+    int offRailsHits = 0;
+    QString offRailsAt;
+    QString offRailsFrom;
+    int brkCount = 0;
+    QString firstBrk;
     QString offRailsPc;
     bool sawHeartbeat = false;
     bool offRails = false;
@@ -587,6 +596,16 @@ struct NativeRunTriage {
             lastSpcPc = field(line, "spc_pc=$");
             lastSpcY = field(line, "spc_y=");  // printed without a $ sign
             if (firstSpcY.isEmpty()) firstSpcY = lastSpcY;
+        } else if (line.contains(QStringLiteral("[off_rails] executing at $"))) {
+            // "[off_rails] executing at $845406 (byte $00, sp=$1DE5) after $009F21"
+            ++offRailsHits;
+            if (offRailsAt.isEmpty()) {
+                offRailsAt = field(line, "at $");
+                offRailsFrom = field(line, "after $");
+            }
+        } else if (line.contains(QStringLiteral("[brk] architectural BRK at $"))) {
+            ++brkCount;
+            if (firstBrk.isEmpty()) firstBrk = field(line, "at $");
         } else if (line.contains(QStringLiteral("[apu_spin] reads saw $"))) {
             // "reads saw $AA x29": what the guest actually got back.
             lastApuSeenByte = field(line, "reads saw $");
@@ -620,6 +639,18 @@ struct NativeRunTriage {
             return QStringLiteral("STUCK - no NMI was delivered in any of %1 windows").arg(heartbeats);
         if (framesSeen > 20 && frameHashes.size() <= 1)
             return QStringLiteral("FROZEN PICTURE - %1 fields presented, all with the same hash").arg(framesSeen);
+        if (offRailsHits > 0 || brkCount > 0) {
+            /* This outranks every handshake reading: a guest executing outside
+             * mapped memory is not waiting for anything, it is running
+             * garbage, and the report has to say so before it says "stalled". */
+            if (offRailsHits > 0)
+                return QStringLiteral("GUEST WENT OFF THE RAILS - it executed at $%1 (reached from $%2) and %3 BRK(s) followed, the first at $%4; everything after that is garbage, so this, not the sound handshake, is why the picture stops")
+                    .arg(offRailsAt, offRailsFrom.isEmpty() ? QStringLiteral("?") : offRailsFrom)
+                    .arg(brkCount)
+                    .arg(firstBrk.isEmpty() ? QStringLiteral("?") : firstBrk);
+            return QStringLiteral("GUEST EXECUTED A BRK at $%1 (%2 of them) - on hardware this is off-rails execution, not a wait")
+                .arg(firstBrk, QString::number(brkCount));
+        }
         if (apuSpins > 0) {
             /* A is the byte `CMP $2140` actually compares; the direct-page
              * token is only what the loader keeps beside it. When A is printed,
@@ -667,6 +698,12 @@ struct NativeRunTriage {
                        .arg(nestedDeliveries).arg(nestedReturns).arg(nestedDepthMax);
         if (!lastHandlerPc.isEmpty() && suspended > 0)
             out << QStringLiteral("[triage] handler: still at pc=$%1 after %2 windows").arg(lastHandlerPc).arg(suspended);
+        if (offRailsHits > 0)
+            out << QStringLiteral("[triage] off the rails: executed at $%1, reached from $%2, %3 report(s)")
+                       .arg(offRailsAt, offRailsFrom.isEmpty() ? QStringLiteral("?") : offRailsFrom)
+                       .arg(offRailsHits);
+        if (brkCount > 0)
+            out << QStringLiteral("[triage] brk: %1 architectural BRK(s), first at $%2").arg(brkCount).arg(firstBrk);
         out << QStringLiteral("[triage] audio: %1 spin report(s)").arg(apuSpins);
         if (apuSpins > 0 && !lastSpcY.isEmpty())
             out << QStringLiteral("[triage] audio: SPC transfer index y=$%1 -> $%2 over %3 report(s); the guest compares $%4 at pc=$%5")
