@@ -506,6 +506,13 @@ struct NativeRunTriage {
     int heartbeats = 0;
     int withoutNmi = 0;
     int suspended = 0;
+    /* Retro Roulette: nested interrupt deliveries (0.14.98). A suspended
+     * handler is interrupted by the next vblank's NMI the way the console does
+     * it; TMNT IV only leaves its $008324 wait if that second delivery
+     * happens, so the counts belong in the verdict. */
+    int nestedDeliveries = 0;
+    int nestedReturns = 0;
+    int nestedDepthMax = 0;
     int apuSpins = 0;
     int framesSeen = 0;
     QSet<QString> frameHashes;
@@ -546,6 +553,12 @@ struct NativeRunTriage {
             lastHandlerPc = field(line, "hpc=$");
             if (field(line, "nmi=").toInt() == 0 && field(line, "nmi_en=").toInt() == 1)
                 ++withoutNmi;
+            nestedDeliveries += field(line, "hnested=").toInt();
+            nestedReturns += field(line, "hnestret=").toInt();
+            {
+                const int depth = field(line, "depth=").toInt();
+                if (depth > nestedDepthMax) nestedDepthMax = depth;
+            }
             if (field(line, "handler=").toInt() == 1) {
                 ++suspended;
                 if (isWram(lastHandlerPc)) noteOffRails(lastHandlerPc);
@@ -583,8 +596,12 @@ struct NativeRunTriage {
         if (offRails)
             return QStringLiteral("OFF THE RAILS - the guest executed from $%1, which is WRAM, not program text")
                 .arg(offRailsPc);
-        if (suspended > 0 && suspended == heartbeats)
-            return QStringLiteral("STUCK - an interrupt handler has not returned in any of %1 windows").arg(heartbeats);
+        if (suspended > 0 && suspended == heartbeats) {
+            if (nestedDeliveries > 0)
+                return QStringLiteral("STUCK - a handler never returned in %1 windows even with %2 nested delivery(ies), %3 of which returned into the older handler")
+                    .arg(heartbeats).arg(nestedDeliveries).arg(nestedReturns);
+            return QStringLiteral("STUCK - an interrupt handler has not returned in any of %1 windows, and no field nested into it (nmi_en was 0 while it ran)").arg(heartbeats);
+        }
         if (withoutNmi == heartbeats)
             return QStringLiteral("STUCK - no NMI was delivered in any of %1 windows").arg(heartbeats);
         if (framesSeen > 20 && frameHashes.size() <= 1)
@@ -603,6 +620,9 @@ struct NativeRunTriage {
         if (!sawHeartbeat) return out.join(QLatin1Char('\n'));
         out << QStringLiteral("[triage] guest: %1 windows, NMI delivered in %2, suspended handler in %3, last pc=$%4")
                    .arg(heartbeats).arg(heartbeats - withoutNmi).arg(suspended).arg(lastPc);
+        if (nestedDeliveries > 0 || nestedReturns > 0 || nestedDepthMax > 0)
+            out << QStringLiteral("[triage] nested: %1 delivery(ies), %2 returned into the older handler, deepest stack %3")
+                       .arg(nestedDeliveries).arg(nestedReturns).arg(nestedDepthMax);
         if (!lastHandlerPc.isEmpty() && suspended > 0)
             out << QStringLiteral("[triage] handler: still at pc=$%1 after %2 windows").arg(lastHandlerPc).arg(suspended);
         out << QStringLiteral("[triage] audio: %1 spin report(s)").arg(apuSpins);

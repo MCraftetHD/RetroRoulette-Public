@@ -87,6 +87,30 @@ a title that uploads a sound driver and then waits forever for a byte the SPC
 has already written looks identical to one whose driver never started, and three
 passes separate them in one action.
 
+### Interrupts nest, and TMNT IV needs them to
+
+The frame driver keeps one record per suspended interrupt handler, and a
+handler paused at its field slice no longer blocks the next vblank: the NMI is
+delivered on top of it, as the console does, because the I flag does not mask
+NMI (only NMITIMEN does). This is not a special case for one game. TMNT IV at
+`$008174` writes `$01` to `$003C` and takes its long NMI path; that path reaches
+`$008324`, writes `$80` to the same word and spins:
+
+```
+$008331 AD 3C 00  LDA $003C
+$008334 30 FB     BMI $008331
+```
+
+The word is only cleared by the *next* vblank's NMI, which finds it busy, runs
+the short service path and RTIs into the older handler. A driver with a single
+record can only continue the spin, which is why a run could sit in that handler
+with `nmi=0`, `hresume=60 hslice=60`, and a frozen picture.
+
+`hnested` counts the second deliveries in the window, `hnestret` the ones that
+returned into the older handler, and `depth` how many outer records are held
+(capped at four). A run that still freezes with `hnested=60 hnestret=60` is
+waiting on something that is not the vblank NMI.
+
 ### Reading a sound-handshake log
 
 Everything below is written automatically in a verbose run; nothing has to be
@@ -103,6 +127,8 @@ turned on per case.
 | `[spc_pc] apu_spin …` | The 16 program counters before a stall, with both latches and the boot ROM's transfer base pointer. |
 | `[spc_jmp] from=… target=…` | Every indirect jump, since that is the only way the boot ROM's entry comes back. |
 | `[apu_ring] …` | The last 256 port events before a stall, oldest first. |
+| `hnested=… hnestret=… depth=…` | How many fields pushed a second interrupt frame above a suspended handler, how many of those returned into the older handler, and how many outer records are still held. |
+| `[interrupt_nest] return resume=… depth=…` | A nested delivery reached its RTI and control went back into the older handler. |
 
 The framework also writes the handshake itself to the log, in order, from
 power-on: `[apu_hs]` lines record one line per change on either side — the IPL

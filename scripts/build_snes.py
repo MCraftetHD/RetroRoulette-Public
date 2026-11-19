@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-hist-15"
+_FRAMEWORK_PATCH_REVISION = "rr-nested-nmi-16"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -5991,6 +5991,279 @@ static uint8_t rr_hs_mem(const Apu* apu, uint16_t adr) {
 """
 
 
+def patch_framework_nested_nmi(framework: pathlib.Path) -> None:
+    r"""Deliver the vblank NMI while a handler is suspended, as hardware does.
+
+    The driver had exactly one interrupt record: a handler that outlived its
+    field was continued from where it stopped, and no field could deliver
+    another NMI until it returned. That is not what the console does -- I does
+    not mask NMI, only NMITIMEN does -- and TMNT IV depends on the difference.
+    Its NMI at $008174 writes $01 to $003C and takes the long path; the long
+    path reaches $008324, writes $80 there and spins on it:
+
+        $008331 AD 3C 00  LDA $003C
+        $008334 30 FB     BMI $008331
+
+    The release is the NEXT vblank's NMI, which finds the flag busy, takes the
+    short service path, clears $003C and RTIs into the older handler. With one
+    record the spin can only run to the field cap, which is why the run sat in
+    the handler at $008331 with nmi=0 and a frozen picture.
+
+    So a slice-paused handler holds its frame on the guest stack and the next
+    field may push one more frame above it. The records nest: an inner run that
+    reaches its RTI puts the CPU back into the older handler, and the older
+    record becomes the suspension again, continuing at the instruction the RTI
+    returned to. Nothing is unwound and no guest state is invented -- the stack
+    the handler sees is the one hardware would build.
+
+    Nesting is limited to slice-paused handlers (a WAI-suspended one is waiting
+    for the very interrupt the field would deliver, and is woken by the idle
+    path), starts one field after the pause so a handler that finishes right
+    away is never cut into, and is capped in depth so a pathological guest
+    cannot grow the guest stack without bound.
+
+    The heartbeat names the result: hnested is the second deliveries, hnestret
+    the ones that returned into the older handler, depth how many outer records
+    are held. A log that shows hnested=0 while handler=1 says the field never
+    nested; one that shows hnested=60 hnestret=60 with the picture still frozen
+    says the game is waiting for something else.
+    """
+    def replace_once(relative: str, old: str, new_text: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new_text), encoding="utf-8")
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static unsigned s_rr_beat_park;          /* dead WAI parks woken by force    */
+""",
+        r"""static unsigned s_rr_beat_park;          /* dead WAI parks woken by force    */
+/* Retro Roulette: nested interrupt frames. Hardware takes the next vblank's
+ * NMI even while a handler is running (I does not mask NMI, NMITIMEN does), so
+ * the older handler's frame stays on the guest stack and a second frame is
+ * pushed above it. One record per suspended handler keeps the inner run's RTI
+ * pointing back into the older one. */
+#define RR_IRQ_NEST_MAX 4
+typedef struct {
+  uint32_t resume_pc;      /* the older handler's continuation             */
+  uint16_t entry_s;        /* its S before its own frame was pushed        */
+  int      mask_at_entry;  /* its NMITIMEN NMI bit                         */
+  unsigned age;            /* fields it had been continued for             */
+} rr_irq_outer;
+static rr_irq_outer s_rr_irq_outer[RR_IRQ_NEST_MAX];
+static unsigned s_rr_irq_nested;      /* outer records saved                    */
+static bool s_rr_deliver_nested;      /* the run in flight is a nested delivery */
+static unsigned s_rr_beat_nested;     /* nested deliveries this window          */
+static unsigned s_rr_beat_nest_ret;   /* nested runs that RTI'd into the outer  */
+""",
+    )
+
+    # One place ends a suspension, so one place clears the nesting with it.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  s_interrupt_age = 0;
+  s_interrupt_mask_at_entry = 0;
+}
+""",
+        r"""  s_interrupt_age = 0;
+  s_interrupt_mask_at_entry = 0;
+  /* Retro Roulette: nothing is left to return into. The frames of any saved
+   * outer records are abandoned with the record that held them. */
+  s_rr_irq_nested = 0;
+  s_rr_deliver_nested = false;
+}
+""",
+    )
+
+    # The nesting helpers, next to the record they save and restore.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """/* Retro Roulette: are the interrupt diagnostics on? This is asked once per
+""",
+        r"""/* Retro Roulette: save the record of the handler a nested delivery is about
+ * to interrupt, so its RTI has somewhere to return to. Called before the run,
+ * while the older record is still the current one. */
+static int rr_nested_save(void) {
+  if (s_rr_irq_nested >= (unsigned)RR_IRQ_NEST_MAX) return 0;
+  rr_irq_outer *outer = &s_rr_irq_outer[s_rr_irq_nested++];
+  outer->resume_pc = s_interrupt_resume_pc;
+  outer->entry_s = s_interrupt_entry_s;
+  outer->mask_at_entry = s_interrupt_mask_at_entry;
+  outer->age = s_interrupt_age;
+  return 1;
+}
+
+/* Retro Roulette: the nested delivery is over and its frame is gone, so the
+ * older handler is the suspension again. Its continuation is where the inner
+ * RTI left the CPU -- the instruction the older handler had not executed. */
+static int rr_nested_restore(void) {
+  if (!s_rr_irq_nested) return 0;
+  const rr_irq_outer outer = s_rr_irq_outer[--s_rr_irq_nested];
+  const uint32_t back = interp_bridge_lle_resume_pc();
+  s_interrupt_suspended = true;
+  s_interrupt_resume_pc = back ? back : outer.resume_pc;
+  s_interrupt_entry_s = outer.entry_s;
+  s_interrupt_mask_at_entry = outer.mask_at_entry;
+  s_interrupt_age = outer.age;
+  s_interrupt_slice_pause = true;
+  s_interrupt_wake_armed = false;
+  s_interrupt_last_pc = s_interrupt_resume_pc;
+  s_interrupt_stalled_fields = 0;
+  s_rr_beat_nest_ret++;
+  return 1;
+}
+
+/* Retro Roulette: are the interrupt diagnostics on? This is asked once per
+""",
+    )
+
+    # A nested run delivers a fresh vector instead of continuing the record.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "  const bool resuming = s_interrupt_suspended;\n",
+        r"""  /* A nested delivery is not a continuation: it enters the vector afresh on
+   * top of the suspended handler's frame. */
+  const bool resuming = s_interrupt_suspended && !s_rr_deliver_nested;
+""",
+    )
+
+    # Its return address is the older handler, not the mainline.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "    cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);\n",
+        r"""    /* Nested: the frame returns into the handler that is already running.
+     * Otherwise it returns to the mainline. */
+    cpu_push_interrupt_frame_at(&g_cpu,
+                                s_rr_deliver_nested ? s_interrupt_resume_pc
+                                                    : s_resume_pc);
+""",
+    )
+
+    # A nested run that ends returns control to the older handler, whatever
+    # ended it: an RTI, a WAI inside the inner handler, or an outcome the
+    # driver has no branch for. The branches below then only ever see the
+    # outermost record, which is what they were written for.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        "  if (took_wai && frame_gone) {\n",
+        r"""  /* Retro Roulette: an inner delivery that is over returns into the older
+   * handler. Its frame says so: an RTI already popped it, while a WAI or an
+   * unknown outcome left it behind and it is popped here, because the older
+   * frame is the one that must survive. */
+  if (s_rr_deliver_nested && s_rr_irq_nested &&
+      (completed || took_wai || !stop_pc)) {
+    if (!completed && g_cpu.S < entry_s) {
+      g_cpu.S = entry_s;
+      g_cpu._flag_I = 1;
+      g_cpu._flag_D = 0;
+    }
+    if (rr_nested_restore()) {
+      if (trace)
+        fprintf(stderr,
+                "[interrupt_nest] return resume=$%06X sp=$%04X depth=%u "
+                "ran=%llu cycles=%llu\n",
+                (unsigned)s_interrupt_resume_pc, (unsigned)g_cpu.S,
+                s_rr_irq_nested, (unsigned long long)ran,
+                (unsigned long long)g_cpu.master_cycles);
+      return;
+    }
+  }
+  if (took_wai && frame_gone) {
+""",
+    )
+
+    # The field start: a slice-paused handler is interrupted by this field's
+    # NMI, exactly as the latch does on hardware.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  } else if (s_interrupt_suspended) {
+    g_snes->inNmi = true;
+    s_wai_halted = false;
+    s_rr_beat_nmi_skipped++;
+    run_interrupt(0, frame_end);
+    g_snes->inNmi = false;
+""",
+        r"""  } else if (s_interrupt_suspended) {
+    g_snes->inNmi = true;
+    s_wai_halted = false;
+    /* Retro Roulette: hardware latches this field's NMI and takes it even
+     * though a handler is still running, pushing a second frame above the
+     * suspended one. TMNT IV's NMI waits at $008324 for exactly that delivery:
+     * the short path clears $003C and RTIs into the older handler, which then
+     * continues. Only a slice pause nests -- a WAI-suspended handler is waiting
+     * for this very interrupt and is woken by the idle path -- and only from
+     * the second field, so a handler that finishes at once is never cut into. */
+    if (s_interrupt_slice_pause && g_snes->nmiEnabled && s_interrupt_age >= 1u &&
+        rr_nested_save()) {
+      s_rr_beat_nested++;
+      s_rr_deliver_nested = true;
+      run_interrupt(nmi_vector(), frame_end);
+      s_rr_deliver_nested = false;
+      /* The inner delivery returned into the older handler, which then owns
+       * the rest of this field -- on hardware it keeps running until the next
+       * vblank. Without this the older handler would never advance again: the
+       * next field would nest into it a second time. */
+      if (s_interrupt_suspended) {
+        s_rr_beat_nmi_skipped++;
+        run_interrupt(0, frame_end);
+      }
+    } else {
+      s_rr_beat_nmi_skipped++;
+      run_interrupt(0, frame_end);
+    }
+    g_snes->inNmi = false;
+""",
+    )
+
+    # The heartbeat names the nesting, so a log says whether the second
+    # delivery happened and whether it returned into the older handler.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        '"hage=%u hmask=%u hpark=%u\\n",',
+        '"hage=%u hmask=%u hpark=%u hnested=%u hnestret=%u depth=%u\\n",',
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """          s_rr_beat_idle, s_rr_beat_age, s_rr_beat_mask, s_rr_beat_park);
+""",
+        """          s_rr_beat_idle, s_rr_beat_age, s_rr_beat_mask, s_rr_beat_park,
+          s_rr_beat_nested, s_rr_beat_nest_ret, s_rr_irq_nested);
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  s_rr_beat_park = 0;
+}
+""",
+        """  s_rr_beat_park = 0;
+  s_rr_beat_nested = 0;
+  s_rr_beat_nest_ret = 0;
+}
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  s_interrupt_last_pc = 0;
+  s_interrupt_stalled_fields = 0;
+  s_interrupt_age = 0;
+}
+""",
+        """  s_interrupt_last_pc = 0;
+  s_interrupt_stalled_fields = 0;
+  s_interrupt_age = 0;
+  s_rr_irq_nested = 0;
+  s_rr_deliver_nested = false;
+}
+""",
+    )
+
+
 def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
     """Record the CPU/SPC port handshake in order, and read the IPL ROM in dumps.
 
@@ -6307,6 +6580,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_dkc_host(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
+    patch_framework_nested_nmi(temporary)
     patch_framework_apu_handshake(temporary)
     patch_framework_apu_write_lockstep(temporary)
     patch_framework_frame_cycle_trace(temporary)
