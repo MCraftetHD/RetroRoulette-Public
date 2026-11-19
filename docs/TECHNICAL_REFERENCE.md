@@ -92,9 +92,17 @@ power-on: `[apu_hs]` lines record one line per change on either side — the IPL
 boot count, CPU→SPC writes, SPC→CPU writes with the SPC program counter that
 made them, and the SPC reading the CPU's latch. Consecutive repeats are folded
 and the trace is capped at 600 lines, so a latch polled 32,000 times costs one
-line. A second `[apu_hs] spc wrote $AA again` means the SPC booted again and
-every handshake before it was lost. `[spc_pc]` dumps now read the IPL ROM
-instead of the zeroed work RAM under it, and print both latches.
+line. A second `[apu_hs] spc wrote $AA again` means the boot ROM ran from its
+entry again — not a reset, since the boot count is on the first line — and the
+`[spc_pc]` block that follows names the programme counters that led there, with
+the transfer base pointer (`base=$____`) the boot ROM jumps through. `[spc_pc]`
+read the boot ROM instead of the zeroed work RAM under it since 0.14.93, and
+`[spc_jmp]` names every `JMP [$abs+X]` with its pointer, index and target, since
+that instruction is the only way the boot ROM's entry comes back.
+
+The transfer address ports take effect where the CPU writes them: the boot ROM
+samples `$F6`/`$F7` once, at `$FFF1`, so a write still queued at that instant was
+lost and the upload landed wherever the previous pointer said.
 
 The verdict is computed from the framework's own traces — the
 `[heartbeat]` window the runner prints every 60 fields, `[apu_spin]` when the
