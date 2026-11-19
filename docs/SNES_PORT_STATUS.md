@@ -1901,26 +1901,49 @@ title `T.M.N.T. 4`, LoROM, cartridge type `$00`, no coprocessor, valid
 checksum. It generates and builds through the same generic path as Super
 Metroid and needs no coprocessor work.
 
-It boots to the Mirage/Konami copyright screen and then stays black, and the
-first log says exactly where. Its main loop is parked on `$2140`
-(`apu_spin pc=$009F21 … expected=$47`, 4096 reads without the byte), while the
-NMI handler at `$00:8174` sits in `LDA $003C / BMI` at `$00:8331` — a wait on a
-flag the stalled main loop would have cleared. So it is one deadlock, not two:
-the guest waits for a sound-driver reply that never arrives. Our interrupt slice
-is what keeps that visible rather than fatal — the handler is continued at
-`$008334` every field (`hresume=60 hslice=60`, `completed=0 suspended=1`)
-instead of being discarded with its interrupt frame still on the stack, which is
-why the window stays black instead of dying. The driver itself is alive and past
-the IPL upload: the sampled SPC pc sits at `$05AF` in its polling loop.
+It boots to the Mirage/Konami copyright screen and then freezes with vertical
+stripes. The deadlock is entirely in the CPU half; nothing in the APU is
+involved.
 
-Nothing in this repository writes to that game, so the remaining suspects are
-the framework's SPC handshake timing and the patches that change behaviour for
-every SNES title. Both are one run away:
+The NMI entry at `$00:8174` uses `$003C` as a "vblank work already done"
+flag. It reads the flag into `Y` (`$018A LDY $003C`), writes `$01` over it
+(`$018C STA $003C`) and branches on the *oldvalue* (`$018E BEQ $019F`): zero
+means do the full vblank update at `$019F`, non-zero means skip it and take the
+short path at `$0190`. A routine at `$00:8324` sets `$003C = $80` (`$032E`) and
+then spins in `LDA $003C / BMI` (`$0331`/`$0334`) until that NMI entry overwrites
+it — the guest's way of waiting for the next vblank. It only takes that path
+when its own shadow of NMITIMEN (`$1E7A`, `$0327`) says NMI is enabled; the
+sibling routine at `$00:82F8` clears `$4200` outright and waits on `$4212`
+instead.
 
-* `SNESRECOMP_APU_MASTER_CLOCK=0` (now the default for this title, see "SPC
-  timeline") against `=1`, which costs nothing but an environment variable.
-* `python3 scripts/snes_stock_build.py --rom "<the image>"`, which builds the same game through
-  the same framework with none of our patches.
+Two framework behaviours turned that wait into a permanent wedge, both visible
+in one `RR_INTERRUPT_DIAG` run:
+
+1. The slice-suspended handler is interrupted by the next field's NMI only when
+   `g_snes->nmiEnabled` is set *at that moment*, and the guest's own critical
+   section had just cleared it (`$02F8`: `STA $4200` with A=$00). The heartbeat
+   says it plainly: `nmi_en=0`, `hnested=1`, `nmi=2`. The one delivery that can
+   release the spin could never happen, so the log shows `resume=$008334`
+   paused at every field boundary for the rest of the run.
+2. The stall net needed `ran < 1024u` guest clocks, i.e. it only recognised a
+   handler that consumed *no* time. A handler spinning on an unclearable flag
+   burns a whole field of guest clocks per resume, so it looked healthy. The
+   mainline was never scheduled again, `sp` collapsed from `$1DF6` to `$017C`,
+   and by ~3 s the CPU was executing at `$84:5406` — an unmapped address, byte
+   `$00`, a BRK storm. That is where the sixteen `[brk]` reports come from.
+
+0.14.102 (`rr-vblank-nest-20`) fixes both: the nesting gate now reads the
+NMITIMEN bit as "at handler entry **or** now", so a handler that cleared the
+mask itself for a critical section still receives the edge that its own code is
+waiting for; and the stall net measures progress by stop PC instead of by
+elapsed clocks, abandoning a record after three fields at the same PC. Either
+one alone would end the wedge — the first makes the guest's wait succeed, the
+second bounds it if some other title reaches a similar spin.
+
+Note what this is *not*: the main loop at `$009F21` polling `$2140` never got a
+chance to run again, so the earlier "the guest waits for a sound-driver reply"
+reading had the dependency backwards. The APU is past its IPL upload
+(`apu_hs` shows 33,146 bytes taken) and its driver sits in `$05AF`, polling.
 
 ## Qualification still required
 

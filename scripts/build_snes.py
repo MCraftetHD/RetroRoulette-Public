@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-off-rails-19"
+_FRAMEWORK_PATCH_REVISION = "rr-vblank-nest-20"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -4434,15 +4434,21 @@ static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
     s_interrupt_wake_armed = false;
     s_interrupt_slice_pause = false;
   }
-  /* A handler resumed at the same PC that consumes no guest time is not going
-   * to make progress on the next field either; a field of parked time is not
-   * progress, so the measure is the run's own clock, not the field's. */
+  /* A handler resumed at the same PC is not going to make progress on the next
+   * field either -- and the measure of progress is the stop PC, nothing else.
+   * This used to also require `ran < 1024u`, i.e. that the handler consumed no
+   * guest time; a handler spinning on a flag that no delivered interrupt can
+   * clear burns a WHOLE FIELD of guest time at every resume, so it looked
+   * busier than a healthy one and the net never fired. TMNT IV's `LDA $003C /
+   * BMI` at $008334 spun for the remaining 300 fields of the run with the
+   * mainline never scheduled, sp collapsing to $017C and the CPU executing
+   * $84:5406. Three fields is well past the one field a vblank wait needs. */
   if (s_interrupt_suspended) {
-    if (resuming && vector == s_interrupt_last_pc && ran < 1024u)
+    if (resuming && vector == s_interrupt_last_pc)
       s_interrupt_stalled_fields++;
     else
       s_interrupt_stalled_fields = 0;
-    if (s_interrupt_stalled_fields >= 8u) {
+    if (s_interrupt_stalled_fields >= 3u) {
       s_rr_beat_abandoned++;
       if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
       g_cpu._flag_I = 0;
@@ -4457,7 +4463,7 @@ static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
       if (trace)
         fprintf(stderr,
                 "[interrupt_slice] stalled resume=$%06X ran=%llu clocks "
-                "over 8 fields - abandoned\\n",
+                "over 3 fields - abandoned\\n",
                 (unsigned)vector, (unsigned long long)ran);
     } else {
       s_interrupt_last_pc = vector;
@@ -6255,9 +6261,25 @@ static int rr_nested_restore(void) {
      * the short path clears $003C and RTIs into the older handler, which then
      * continues. Only a slice pause nests -- a WAI-suspended handler is waiting
      * for this very interrupt and is woken by the idle path -- and only from
-     * the second field, so a handler that finishes at once is never cut into. */
-    if (s_interrupt_slice_pause && g_snes->nmiEnabled && s_interrupt_age >= 1u &&
-        rr_nested_save()) {
+     * the second field, so a handler that finishes at once is never cut into.
+     *
+     * The mask is read as "NMITIMEN at entry OR now". A handler is free to
+     * clear the NMI bit for a critical section and put it back itself, and
+     * hardware latches the edge from whatever the mask says at V=225 -- but a
+     * handler still running when the edge arrives is one this driver has
+     * stretched across a whole field, so the only field that can carry that
+     * latch is a resumed one. TMNT IV is exactly that shape: $0082F8 clears
+     * $4200 and waits for the vblank edge on $4212, and its sibling at $008324
+     * sets $003C=$80 and spins until the NMI entry's STA $003C clears it.
+     * Gating the nesting on the mask the handler itself just cleared made that
+     * spin unbreakable: the log shows resume=$008334 paused at every field
+     * boundary, a whole field of guest time burned in `LDA $3C / BMI`, the
+     * mainline never scheduled again, and the CPU ending up at $84:5406. The
+     * guest reaches that spin only when its own shadow of NMITIMEN says
+     * enabled, so honouring the entry mask is the faithful reading. */
+    if (s_interrupt_slice_pause &&
+        (g_snes->nmiEnabled || s_interrupt_mask_at_entry) &&
+        s_interrupt_age >= 1u && rr_nested_save()) {
       s_rr_beat_nested++;
       s_rr_deliver_nested = true;
       run_interrupt(nmi_vector(), frame_end);
