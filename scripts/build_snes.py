@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-apu-handshake-13"
+_FRAMEWORK_PATCH_REVISION = "rr-apu-lockstep-14"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6170,6 +6170,55 @@ void apu_cycle(Apu* apu) {
     )
 
 
+def patch_framework_apu_write_lockstep(framework: pathlib.Path) -> None:
+    """Let a CPU port write land only once the SPC has run to that guest cycle.
+
+    Reads already do this (rtl_sync_apu_for_access_locked on every $2140-$217f
+    read); writes did not: on the frame timeline they were queued for later and
+    on the maser-clock timeline they were enqueued at a target cycle. Either way
+    the SPC can be a field behind the CPU while the CPU streams a sound driver
+    through the port latch -- and the latch holds one byte. The CPU writes byte
+    100, the SPC eventually consumes it; meanwhile the CPU has written 101..300
+    into the same latch, so the boot ROM's transfer loop sees an index it never
+    echoed, the two sides step out of phase, and the upload never completes.
+
+    That is exactly TMNT's signature: [apu_hs] counts 517 CPU writes against 518
+    SPC reads -- nothing is lost -- yet the guest polls $2140 for a driver reply
+    that can never come, with both sides waiting on $2143. Syncing first makes
+    the write land at the point the CPU made it, which is the only model in
+    which a per-byte handshake can work.
+    """
+    path = framework / "runner/src/common_rtl.c"
+    source = path.read_text(encoding="utf-8")
+    old = (
+        "  if (!g_apu_frame_time_valid) {\n"
+        "    /* Reset/IPL handshakes actively advance the SPC through their poll loops;\n"
+        "     * there is no host frame timeline yet, so current-cycle visibility is the\n"
+        "     * faithful model. */\n"
+        "    apu_writePortNow(g_snes->apu, port, val);\n"
+        "  } else {\n"
+        "    uint64_t guest_cycle = rtl_apu_guest_cycle();\n"
+        "    while (!apu_schedulePortWrite(g_snes->apu, port, val, guest_cycle))\n"
+        "      apu_cycle(g_snes->apu);\n"
+        "  }"
+    )
+    new = (
+        "  /* Retro Roulette: the latch is visible to the SPC only once the SPC has\n"
+        "   * run to the guest cycle that wrote it. Queueing it for later lets the CPU\n"
+        "   * stream the next bytes of a driver upload into a one-byte latch the SPC\n"
+        "   * has not sampled, which desyncs a per-byte handshake permanently. */\n"
+        "  { void rtl_sync_apu_to_cpu_locked(void);\n"
+        "    rtl_sync_apu_to_cpu_locked(); }\n"
+        "  apu_writePortNow(g_snes->apu, port, val);"
+    )
+    count = source.count(old)
+    if count != 1:
+        raise RuntimeError(
+            f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+        )
+    path.write_text(source.replace(old, new), encoding="utf-8")
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -6198,6 +6247,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
     patch_framework_apu_handshake(temporary)
+    patch_framework_apu_write_lockstep(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")

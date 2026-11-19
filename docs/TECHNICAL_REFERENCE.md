@@ -121,6 +121,18 @@ field is presented:
 | `NO HEARTBEAT` | The runner produced no field window at all: it did not boot, or the run was too short. |
 | `HEALTHY` | Own code, interrupts delivered, new fields presented. |
 
+### APU port writes are lock-stepped (0.14.96)
+
+A port write takes effect only once the sound CPU has run to the guest cycle
+that wrote it: the runner syncs the APU forward, then applies the byte. Reads
+already worked this way. Without it the CPU can stream a sound driver through a
+one-byte latch faster than the SPC samples it, so the boot ROM's transfer loop
+sees an index it never echoed and a per-byte handshake desyncs permanently —
+which looks exactly like "the game shows some text and freezes". The evidence
+that named it: `[apu_hs] totals` showed 517 CPU writes against 518 SPC reads (so
+nothing was lost) while the guest polled `$2140` for a driver reply that could
+never arrive and both sides waited on `$2143`.
+
 Every native stage writes the same `[triage]` block to the log when the game
 exits, so a support log answers the question without anyone reading 7,000
 register lines.
