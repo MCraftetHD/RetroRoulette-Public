@@ -2346,6 +2346,29 @@ when the value was substituted at the store.
 [tmnt4] read of $1786 at field=171 answers 6 (memory holds 1)
 ```
 
+### `$1786` is zero-based, and index 0 must still be tested (`rr-scene-zero-based-37`)
+
+A plain stage-1 run settles the numbering: `$1786` reads **0** at every dump —
+field 2, 423 and 1020 — while the area climbs 1 → 4 and the card reads SCENE 1.
+So the word is the scene's own number, zero-based, and `rr-read-filter-36`'s
+`+1` (taken from one run that happened to read 1) was wrong by one.
+
+The same run also showed a launcher problem: it drew index 0, the module treated
+index 0 as "nothing drawn", and no read was ever answered — one run in ten tested
+nothing at all. Index 0 is scene 1, a real draw, so the module now runs for it
+too: it answers reads with 0, which changes nothing, and the read counter still
+proves the seam is live.
+
+Every answer now names its reader, which is the whole point of this revision:
+
+```
+[tmnt4] read of $1786 at field=171 by <routine> answers 5 (memory holds 0)
+```
+
+If those readers are the card's own (`$84:ADF3` → `$0082` → `$81:F429`) and not
+the level loader, then the stage number is decoration and the level's data is
+chosen elsewhere — and the routine names say which.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

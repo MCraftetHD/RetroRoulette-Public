@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-read-filter-36"
+_FRAMEWORK_PATCH_REVISION = "rr-scene-zero-based-37"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7064,21 +7064,24 @@ static void rr_tmnt4_load(void) {
   if (env && *env) {
     char *end = NULL;
     const long value = strtol(env, &end, 10);
-    if (end != env && value >= 1 && value <= RR_TMNT4_SCENE_LAST)
+    if (end != env && value >= 0 && value <= RR_TMNT4_SCENE_LAST)
       s_rr_tmnt4.target = (int)value;
-    else if (value != 0)
+    else
       fprintf(stderr,
-              "[tmnt4] RR_TMNT4_TARGET_STAGE=%s is not a scene index 1..%d; "
+              "[tmnt4] RR_TMNT4_TARGET_STAGE=%s is not a scene index 0..%d; "
               "the game's own start is left alone\n",
               env, RR_TMNT4_SCENE_LAST);
   }
-  s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
+  /* Index 0 is a real draw -- it is scene 1, the game's own start -- so the
+   * module still runs and still answers reads, which is the only way a run of
+   * index 0 proves anything. */
+  s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 0;
   s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
     fprintf(stderr,
-            "[tmnt4] scene index %d requested: the game's own stage word is "
-            "1-based, so $1786 will be set to %d of %d\n",
-            s_rr_tmnt4.target, s_rr_tmnt4.target + 1, RR_TMNT4_SCENE_LAST + 1);
+            "[tmnt4] scene index %d of %d requested: readers of $1786 will see "
+            "%d\n",
+            s_rr_tmnt4.target, RR_TMNT4_SCENE_LAST + 1, s_rr_tmnt4.target);
 }
 
 /* The engine keeps its own table of (scene, sub-scene) pairs in WRAM at
@@ -7378,18 +7381,21 @@ static int rr_tmnt4_traced(int off) {
  * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
  * which is what stopped the game starting when the store was substituted. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
-  if (!s_rr_tmnt4.enabled) return value;
+  if (off != (int)RR_TMNT4_SCENE) return value;
   /* Boot owns this word: the reset clears it and spreads it. Leave that alone. */
   if (s_rr_tmnt4.field <= 60ull) return value;
-  if (off != (int)RR_TMNT4_SCENE) return value;
-  if (value == (uint8)(s_rr_tmnt4.target + 1)) return value;
   s_rr_tmnt4.load_hits++;
-  if (s_rr_tmnt4.load_hits <= 4u)
+  if (s_rr_tmnt4.load_hits <= 6u)
     fprintf(stderr,
-            "[tmnt4] read of $%04X at field=%llu answers %d (memory holds %d)\n",
+            "[tmnt4] read of $%04X at field=%llu by %s answers %d (memory holds "
+            "%d)\n",
             RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
-            s_rr_tmnt4.target + 1, value);
-  return (uint8)(s_rr_tmnt4.target + 1);
+            g_last_recomp_func ? g_last_recomp_func : "(none)",
+            s_rr_tmnt4.target, value);
+  if (!s_rr_tmnt4.enabled) return value;
+  /* $1786 is the scene's own number, zero-based: a whole stage of normal play
+   * leaves it at 0 while the card reads SCENE 1. */
+  return (uint8)s_rr_tmnt4.target;
 }
 
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
@@ -7422,17 +7428,12 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * write a zero are left alone, which is what keeps the game starting. */
   if (off == (int)RR_TMNT4_SCENE && value == 1u) {
     s_rr_tmnt4.hook_stores++;
-    if (s_rr_tmnt4.enabled && s_rr_tmnt4.hook_writes == 0u &&
-        s_rr_tmnt4.field > 30ull) {
-      s_rr_tmnt4.hook_writes++;
+    if (!s_rr_tmnt4.hook_reported) {
+      s_rr_tmnt4.hook_reported = true;
       fprintf(stderr,
-              "[tmnt4] new game at field=%llu by %s: the game is about to "
-              "start stage 1, it starts stage %d instead\n",
-              s_rr_tmnt4.field, g_last_recomp_func ? g_last_recomp_func : "(none)",
-              s_rr_tmnt4.target + 1);
-      /* $84:A2D6 loads 1 for the first stage, so the word is 1-based while the
-       * roulette's index is not. */
-      return (uint8)(s_rr_tmnt4.target + 1);
+              "[tmnt4] the game stored 1 to $%04X at field=%llu by %s\n",
+              RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
+              g_last_recomp_func ? g_last_recomp_func : "(none)");
     }
   }
   return value;
@@ -7475,10 +7476,10 @@ static void rr_tmnt4_step(void) {
     s_rr_tmnt4.level_reported = true;
     fprintf(stderr,
             "[tmnt4] field=%llu in play: $1786=%02X $1870=%02X $1794=%02X "
-            "$82=%02X $72=%02X $70=%02X (%d substitution(s))\n",
+            "$82=%02X $72=%02X $70=%02X (%u read(s) answered)\n",
             (unsigned long long)s_rr_tmnt4.field, g_snes->ram[0x1786],
             g_snes->ram[0x1870], g_snes->ram[0x1794], g_snes->ram[0x0082],
-            g_snes->ram[0x0072], g_snes->ram[0x0070], s_rr_tmnt4.hook_writes);
+            g_snes->ram[0x0072], g_snes->ram[0x0070], s_rr_tmnt4.load_hits);
   }
   if (!s_rr_tmnt4.enabled) return;
   if (s_rr_tmnt4.field == 900ull && s_rr_tmnt4.load_hits == 0u)
