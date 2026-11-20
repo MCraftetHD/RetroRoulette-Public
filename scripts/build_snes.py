@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-watch-31"
+_FRAMEWORK_PATCH_REVISION = "rr-mem-dump-32"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6936,6 +6936,8 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_SCENE_LAST  9
 #define RR_TMNT4_TRACE_FROM  60ull   /* fields before a scene store is "real"  */
 #define RR_TMNT4_TRACE_MAX   150u    /* stores recorded over the whole run      */
+#define RR_TMNT4_DUMP_POLL   20u     /* fields between request-file checks      */
+#define RR_TMNT4_DUMP_BYTES  0x20000u /* $7E:0000-$7F:FFFF, the whole 128 KiB    */
 #define RR_TMNT4_HOLD        120u
 
 typedef struct {
@@ -6944,6 +6946,10 @@ typedef struct {
   bool filter_set;             /* the store filter has been installed       */
   bool tracing;                /* recording the guest's own scene start     */
   unsigned trace_n;            /* stores recorded so far                    */
+  unsigned dumps;               /* memory dumps written this run            */
+  unsigned dump_poll;           /* fields since the last request-file check */
+  bool auto_dumped;             /* boot dump taken                          */
+  bool level_dumped;            /* first in-level dump taken                */
   bool hook_reported;          /* the first in-store substitution is logged */
   int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
@@ -7077,6 +7083,77 @@ static void rr_tmnt4_watch(void) {
  */
 extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
 
+/* ── Whole-memory dump ───────────────────────────────────────────────────
+ * The overlay's DUMP MEMORY button drops a `request` file into the directory
+ * the launcher passes in RR_MEM_DUMP_DIR; the next frame that sees it writes
+ * the whole machine state and deletes the request. Two dumps are also taken
+ * automatically -- one at boot and one the first time the area changes, i.e.
+ * once the level is really running -- because a comparison between those two
+ * is what tells a variable apart from a constant. */
+
+static const char *rr_tmnt4_dump_dir(void) {
+  const char *d = getenv("RR_MEM_DUMP_DIR");
+  return (d && d[0]) ? d : NULL;
+}
+
+static void rr_tmnt4_dump(const char *why) {
+  const char *dir = rr_tmnt4_dump_dir();
+  if (!dir || !g_snes || !g_snes->ram) return;
+  char path[1024];
+  char stem[1024];
+  snprintf(stem, sizeof stem, "%s/dump-%02u-field-%04llu", dir, s_rr_tmnt4.dumps,
+           (unsigned long long)s_rr_tmnt4.field);
+  snprintf(path, sizeof path, "%s.bin", stem);
+  FILE *f = fopen(path, "wb");
+  if (!f) {
+    fprintf(stderr, "[tmnt4] memory dump: cannot write %s\n", path);
+    return;
+  }
+  fwrite(g_snes->ram, 1u, RR_TMNT4_DUMP_BYTES, f);
+  fclose(f);
+  snprintf(path, sizeof path, "%s.txt", stem);
+  if ((f = fopen(path, "w")) != NULL) {
+    fprintf(f,
+            "why: %s\nfield: %llu\n"
+            "cpu: A=%04X X=%04X Y=%04X S=%04X D=%04X DB=%02X PB=%02X P=%02X "
+            "m=%d x=%d\n"
+            "mode: $70=%02X $72=%02X $82=%02X $8A=%02X "
+            "$1786=%02X $1788=%02X $1BE2=%02X $1BEA=%02X $1BEC=%02X\n"
+            "wram: %u bytes in the .bin, $7E:0000 first\n",
+            why, (unsigned long long)s_rr_tmnt4.field,
+            g_cpu.A, g_cpu.X, g_cpu.Y, g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB,
+            g_cpu.P, g_cpu.m_flag & 1, g_cpu.x_flag & 1,
+            g_snes->ram[0x0070], g_snes->ram[0x0072], g_snes->ram[0x0082],
+            g_snes->ram[0x008A], g_snes->ram[0x1786], g_snes->ram[0x1788],
+            g_snes->ram[0x1BE2], g_snes->ram[0x1BEA], g_snes->ram[0x1BEC],
+            RR_TMNT4_DUMP_BYTES);
+    fclose(f);
+  }
+  snprintf(path, sizeof path, "%s/manifest.txt", dir);
+  if ((f = fopen(path, "a")) != NULL) {
+    fprintf(f, "dump-%02u field=%llu why=%s\n", s_rr_tmnt4.dumps,
+            (unsigned long long)s_rr_tmnt4.field, why);
+    fclose(f);
+  }
+  fprintf(stderr, "[tmnt4] memory dump %02u at field=%llu (%s): %s.bin, %s.txt\n",
+          s_rr_tmnt4.dumps, (unsigned long long)s_rr_tmnt4.field, why, stem, stem);
+  s_rr_tmnt4.dumps++;
+}
+
+/* Never blocks on the request file: one stat-equivalent every 20 fields. */
+static void rr_tmnt4_dump_poll(void) {
+  const char *dir = rr_tmnt4_dump_dir();
+  if (!dir) return;
+  if ((++s_rr_tmnt4.dump_poll % RR_TMNT4_DUMP_POLL) != 0u) return;
+  char req[1024];
+  snprintf(req, sizeof req, "%s/request", dir);
+  FILE *f = fopen(req, "rb");
+  if (!f) return;
+  fclose(f);
+  remove(req);
+  rr_tmnt4_dump("requested from the overlay");
+}
+
 /* Which stores are worth recording when a scene starts. Direct page $60-$9F is
  * where this engine keeps its current-mode words, $1780-$1793 is the state
  * block, and $1BE0-$1BFF is the progress block the checkpoint code reads. The
@@ -7161,6 +7238,20 @@ static void rr_tmnt4_step(void) {
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
   if (rr_tmnt4_diag()) rr_tmnt4_watch();
+  rr_tmnt4_dump_poll();
+  if (rr_tmnt4_dump_dir() != NULL) {
+    if (!s_rr_tmnt4.auto_dumped && s_rr_tmnt4.field == 2ull) {
+      s_rr_tmnt4.auto_dumped = true;
+      rr_tmnt4_dump("boot");
+    }
+    /* The area word turning non-zero is the first proof the level is real;
+     * a dump taken there is what a boot dump gets compared against. */
+    if (!s_rr_tmnt4.level_dumped && s_rr_tmnt4.field > 60ull &&
+        g_snes->ram[RR_TMNT4_AREA] != 0u) {
+      s_rr_tmnt4.level_dumped = true;
+      rr_tmnt4_dump("level running");
+    }
+  }
   if (!s_rr_tmnt4.enabled) return;
   if (s_rr_tmnt4.field == 900ull && !s_rr_tmnt4.hook_reported)
     fprintf(stderr,

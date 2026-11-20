@@ -2200,6 +2200,29 @@ whole run, so the level start names itself off the one table that matters:
 [tmnt4] $0082<=00 by <routine>      the index the title record is read with
 ```
 
+### Memory dumps (`rr-mem-dump-32`)
+
+Watching nine addresses was the wrong shape of instrument: the trace proved the
+engine writes the stage words from a script interpreter (`$80:8174` sets `$72`
+through 0..7, `$0E`, `$0F`, `$17`; `$80:975A` sets `$82` to `$0B`), so the
+interesting state is whatever that script touched, not a fixed list.
+
+The overlay now has **DUMP MEMORY**. It drops a `request` file into the folder
+the launcher created for this run and passes as `RR_MEM_DUMP_DIR`; the game
+notices within twenty fields and writes, without pausing:
+
+```
+<appdata>/memory-dumps/dump-00-field-0002.bin     $7E:0000-$7F:FFFF, 128 KiB
+<appdata>/memory-dumps/dump-00-field-0002.txt     registers + the stage words
+<appdata>/memory-dumps/manifest.txt               one line per dump
+```
+
+Two dumps are taken automatically as well — at boot, and the first time the area
+word becomes non-zero, which is the first proof the level is real. A comparison
+between those two, byte for byte, is what tells a variable apart from a constant,
+and it needs no hypothesis about which address to watch. The folder belongs to
+the launch, so the previous run's dumps are removed when the game starts.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

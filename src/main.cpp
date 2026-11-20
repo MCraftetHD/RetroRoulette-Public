@@ -1678,8 +1678,17 @@ public:
         pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
         quitButton_ = new QPushButton("QUIT");
+        // Dumps the whole machine state of the running game -- 128 KiB of WRAM
+        // plus the CPU registers -- so a stage that misbehaves can be examined
+        // afterwards instead of guessed at. The game polls for the request
+        // every 20 fields, so it works mid-level without pausing anything.
+        dumpButton_ = new QPushButton("⤓  DUMP MEMORY");
+        dumpButton_->setObjectName("reopen");
+        dumpButton_->setToolTip("Write the running game's whole RAM and registers "
+                                "to the dump folder, with no pause.");
         actions->addWidget(clearButton_, 2);
         actions->addWidget(reopenButton_);
+        actions->addWidget(dumpButton_);
         actions->addWidget(pauseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -1707,6 +1716,7 @@ public:
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
+        connect(dumpButton_, &QPushButton::clicked, this, [this] { requestMemoryDump(); });
         connect(&clearSoundPlayer_, &QMediaPlayer::errorOccurred, this,
             [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom level-clear sound failed: " + text); });
         connect(&lostLifeSoundPlayer_, &QMediaPlayer::errorOccurred, this,
@@ -3260,6 +3270,15 @@ private:
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
         QProcessEnvironment gameEnvironment = QProcessEnvironment::systemEnvironment();
+        // Where the overlay's DUMP MEMORY button will have the game write. The
+        // folder belongs to this launch, so the previous run's dumps go; the
+        // game is told the path and polls it once every twenty fields.
+        const QString dumpDir = memoryDumpDirectory();
+        for (const QFileInfo& stale : QDir(dumpDir).entryInfoList(QStringList() << QStringLiteral("dump-*"),
+                                                                 QDir::Files))
+            QFile::remove(stale.absoluteFilePath());
+        QFile::remove(dumpDir + QStringLiteral("/request"));
+        gameEnvironment.insert(QStringLiteral("RR_MEM_DUMP_DIR"), dumpDir);
         if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
             // The runtime traces stop after RR_FRAME_TRACE frames, default 240
@@ -3590,10 +3609,10 @@ private:
                 // module: RR_TMNT4_TARGET_STAGE is the game's own scene number
                 // ($7E:1786), zero-based over the ten scene records the game
                 // selects out of the table at $81:F429. Index 0 is the game's
-                // own start, so the pool is 1..9 and a scene that is not drawn
-                // leaves the game's start alone -- which is why an out-of-range
-                // value is never turned into an index here. The names are the
-                // records' own text, in table order.
+                // own start, and it is in the pool with the others: drawing it
+                // simply leaves the game's start alone, which is why an
+                // out-of-range value is never turned into an index here. The
+                // names are the records' own text, in table order.
                 static const char* const kTmnt4Stages[] = {
                     "Big Apple, 3 A.M.", "Alleycat Blues", "Sewer Surfin'",
                     "Technodrome: Let's Kick Shell!",
@@ -3934,6 +3953,31 @@ private:
     QPushButton* clearButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
+    QPushButton* dumpButton_ = nullptr;
+
+    // Folder the running game writes memory dumps into; the game is told where
+    // through RR_MEM_DUMP_DIR and the button drops a request file in it.
+    static QString memoryDumpDirectory() {
+        const QString path = appDataRoot() + QStringLiteral("/memory-dumps");
+        QDir().mkpath(path);
+        return path;
+    }
+
+    void requestMemoryDump() {
+        const QString dir = memoryDumpDirectory();
+        QFile request(dir + QStringLiteral("/request"));
+        if (!request.open(QIODevice::WriteOnly)) {
+            writeDiagnosticMessage(QStringLiteral("Memory dump: cannot write %1: %2")
+                                       .arg(request.fileName(), request.errorString()));
+            if (statusLabel_) statusLabel_->setText(QStringLiteral("Could not request a memory dump"));
+            return;
+        }
+        request.write("dump\n");
+        request.close();
+        writeDiagnosticMessage(QStringLiteral("Memory dump requested; the game writes it to %1")
+                                   .arg(dir));
+        if (statusLabel_) statusLabel_->setText(QStringLiteral("Memory dump requested"));
+    }
 };
 
 class SoundboardDialog final : public QDialog {
