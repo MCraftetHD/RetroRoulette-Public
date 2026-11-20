@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-mem-diff-33"
+_FRAMEWORK_PATCH_REVISION = "rr-mem-log-34"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7154,47 +7154,73 @@ static void rr_tmnt4_dump_diff(FILE *f) {
   }
 }
 
+/* A whole-memory dump as text. It used to be 128 KiB of raw bytes plus a small
+ * sidecar, but a binary that size cannot be sent anywhere useful, so the dump is
+ * one log: the header, the windows worth reading first, the diff against boot,
+ * and then every byte of WRAM as hex. Text survives being attached. */
 static void rr_tmnt4_dump(const char *why) {
   const char *dir = rr_tmnt4_dump_dir();
-  if (!dir || !g_snes || !g_snes->ram) return;
   char path[1024];
   char stem[1024];
+  unsigned at;
+  if (!dir || !g_snes || !g_snes->ram) return;
   snprintf(stem, sizeof stem, "%s/dump-%02u-field-%04llu", dir, s_rr_tmnt4.dumps,
            (unsigned long long)s_rr_tmnt4.field);
-  snprintf(path, sizeof path, "%s.bin", stem);
-  FILE *f = fopen(path, "wb");
+  snprintf(path, sizeof path, "%s.log", stem);
+  FILE *f = fopen(path, "w");
   if (!f) {
     fprintf(stderr, "[tmnt4] memory dump: cannot write %s\n", path);
     return;
   }
-  fwrite(g_snes->ram, 1u, RR_TMNT4_DUMP_BYTES, f);
-  fclose(f);
-  snprintf(path, sizeof path, "%s.txt", stem);
-  if ((f = fopen(path, "w")) != NULL) {
-    fprintf(f,
-            "why: %s\nfield: %llu\n"
-            "cpu: A=%04X X=%04X Y=%04X S=%04X D=%04X DB=%02X PB=%02X P=%02X "
-            "m=%d x=%d\n"
-            "mode: $70=%02X $72=%02X $82=%02X $8A=%02X "
-            "$1786=%02X $1788=%02X $1BE2=%02X $1BEA=%02X $1BEC=%02X\n"
-            "wram: %u bytes in the .bin, $7E:0000 first\n",
-            why, (unsigned long long)s_rr_tmnt4.field,
-            g_cpu.A, g_cpu.X, g_cpu.Y, g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB,
-            g_cpu.P, g_cpu.m_flag & 1, g_cpu.x_flag & 1,
-            g_snes->ram[0x0070], g_snes->ram[0x0072], g_snes->ram[0x0082],
-            g_snes->ram[0x008A], g_snes->ram[0x1786], g_snes->ram[0x1788],
-            g_snes->ram[0x1BE2], g_snes->ram[0x1BEA], g_snes->ram[0x1BEC],
-            RR_TMNT4_DUMP_BYTES);
-    /* The stage tables: DP, the section arrays the $84:9AB0 code indexes
-     * ($1786/$1790/$17B4/$17C8/$17D4/$17D8), the progress block, and the
-     * runtime table the RAM-resident engine reads at $D95A. */
-    rr_tmnt4_dump_hex(f, "direct page", 0x0000, 0x0100);
-    rr_tmnt4_dump_hex(f, "section arrays", 0x1780, 0x1800);
-    rr_tmnt4_dump_hex(f, "progress block", 0x1BE0, 0x1C00);
-    rr_tmnt4_dump_hex(f, "engine table", 0xD900, 0xDA80);
-    rr_tmnt4_dump_diff(f);
-    fclose(f);
+  fprintf(f,
+          "why: %s\nfield: %llu\n"
+          "cpu: A=%04X X=%04X Y=%04X S=%04X D=%04X DB=%02X PB=%02X P=%02X "
+          "m=%d x=%d\n"
+          "mode: $70=%02X $72=%02X $82=%02X $8A=%02X "
+          "$1786=%02X $1788=%02X $1BE2=%02X $1BEA=%02X $1BEC=%02X\n"
+          "wram: %u bytes below, $7E:0000 first, then $7F:0000\n",
+          why, (unsigned long long)s_rr_tmnt4.field,
+          g_cpu.A, g_cpu.X, g_cpu.Y, g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB,
+          g_cpu.P, g_cpu.m_flag & 1, g_cpu.x_flag & 1,
+          g_snes->ram[0x0070], g_snes->ram[0x0072], g_snes->ram[0x0082],
+          g_snes->ram[0x008A], g_snes->ram[0x1786], g_snes->ram[0x1788],
+          g_snes->ram[0x1BE2], g_snes->ram[0x1BEA], g_snes->ram[0x1BEC],
+          RR_TMNT4_DUMP_BYTES);
+  /* The stage tables first: DP, the section arrays the $84:9AB0 code indexes
+   * ($1786/$1790/$17B4/$17C8/$17D4/$17D8), the progress block, and the runtime
+   * table the RAM-resident engine reads at $D95A. */
+  rr_tmnt4_dump_hex(f, "direct page", 0x0000, 0x0100);
+  rr_tmnt4_dump_hex(f, "section arrays", 0x1780, 0x1800);
+  rr_tmnt4_dump_hex(f, "progress block", 0x1BE0, 0x1C00);
+  rr_tmnt4_dump_hex(f, "engine table", 0xD900, 0xDA80);
+  rr_tmnt4_dump_diff(f);
+  fprintf(f, "\n-- every byte of WRAM: 32 per line, $7E then $7F\n");
+  {
+    unsigned skipped = 0;
+    for (at = 0; at < RR_TMNT4_DUMP_BYTES; at += 32u) {
+      unsigned i, zero = 1;
+      /* $7E is the half the game keeps its state in, so it goes out whole. A
+       * row of the $7F half that is still all zero says nothing and would
+       * double the file for nothing. */
+      if (at >= 0x10000u) {
+        for (i = 0; i < 32u; i++)
+          if (g_snes->ram[at + i] != 0u) { zero = 0; break; }
+        if (zero) { skipped++; continue; }
+      }
+      if (skipped) {
+        fprintf(f, "   (%u zero row(s) skipped)\n", skipped);
+        skipped = 0;
+      }
+      if ((at & 0xFFFFu) == 0u)
+        fprintf(f, "\n$%s:0000:", at < 0x10000u ? "7E" : "7F");
+      else
+        fprintf(f, "   $%04X:", at & 0xFFFFu);
+      for (i = 0; i < 32u; i++) fprintf(f, " %02X", g_snes->ram[at + i]);
+      fprintf(f, "\n");
+    }
+    if (skipped) fprintf(f, "   (%u zero row(s) skipped to the end)\n", skipped);
   }
+  fclose(f);
   if (!rr_tmnt4_have_boot && g_snes->ram) {
     memcpy(rr_tmnt4_boot, g_snes->ram, RR_TMNT4_DUMP_BYTES);
     rr_tmnt4_have_boot = true;
@@ -7205,8 +7231,8 @@ static void rr_tmnt4_dump(const char *why) {
             (unsigned long long)s_rr_tmnt4.field, why);
     fclose(f);
   }
-  fprintf(stderr, "[tmnt4] memory dump %02u at field=%llu (%s): %s.bin, %s.txt\n",
-          s_rr_tmnt4.dumps, (unsigned long long)s_rr_tmnt4.field, why, stem, stem);
+  fprintf(stderr, "[tmnt4] memory dump %02u at field=%llu (%s): %s.log\n",
+          s_rr_tmnt4.dumps, (unsigned long long)s_rr_tmnt4.field, why, stem);
   s_rr_tmnt4.dumps++;
 }
 

@@ -2212,10 +2212,14 @@ the launcher created for this run and passes as `RR_MEM_DUMP_DIR`; the game
 notices within twenty fields and writes, without pausing:
 
 ```
-<appdata>/memory-dumps/dump-00-field-0002.bin     $7E:0000-$7F:FFFF, 128 KiB
-<appdata>/memory-dumps/dump-00-field-0002.txt     registers + the stage words
+<appdata>/memory-dumps/dump-00-field-0002.log     registers, stage windows, diff, every byte
 <appdata>/memory-dumps/manifest.txt               one line per dump
 ```
+
+The dump is **text**, not raw bytes: 128 KiB of `.bin` cannot be attached to
+anything, and an unattachable dump is a dump nobody reads. `$7E` — where the game
+keeps its state — goes out whole, 32 bytes to a line; rows of `$7F` that are
+still all zero are counted and skipped rather than doubling the file for nothing.
 
 Two dumps are taken automatically as well — at boot, and the first time the area
 word becomes non-zero, which is the first proof the level is real. A comparison
