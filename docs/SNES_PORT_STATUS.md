@@ -2314,6 +2314,38 @@ One line records what the game kept, so a single run settles it:
 [tmnt4] field=201 in play: $1786=09 $1870=01 $1794=01 $82=09 $72=0C $70=13
 ```
 
+### The stage word is read, never stored (`rr-read-filter-36`)
+
+`rr-newgame-store-35`'s substitution never fired, and the recorder says why
+without ambiguity: in a whole run there is exactly **one** store to `$7E:1786` —
+the boot clear — and no stage assignment at all.
+
+```
+[tmnt4] store +000 $1786=00 by interp@$008032      and nothing else, ever
+[tmnt4] scene index 5 requested … (0 substitution(s))
+```
+
+The words the module had been writing into that address between fields were its
+own, which is why the watch read `scene=5` at field 3 of a run that drew scene 6.
+A dead mechanism, still making noise.
+
+So the engine never *stores* the stage; it **reads** it, and `$84:9AD8 INC $1786`
+advances it — a read-modify-write, not a store. Stores were the wrong half of the
+CPU's bus. `rr-read-filter-36` answers on the other half: `cpu_read8`/`cpu_read16`
+call `g_rr_host_load_filter(off, value)` for WRAM, a module can return what the
+guest sees, and `$84:ADF3`'s `LDA $1786 / STA $0082` — the title record and
+everything derived from the stage — gets the drawn stage.
+
+Keeping memory untouched is not tidiness, it is the fix: `MVN` copies *memory*
+rather than reading through `cpu_read8`, so the engine's own clear-and-spread
+still copies the game's bytes and the `$1BE0` block is never seeded with a stage
+whose data was not loaded. That seeding is exactly what stopped the game starting
+when the value was substituted at the store.
+
+```
+[tmnt4] read of $1786 at field=171 answers 6 (memory holds 1)
+```
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

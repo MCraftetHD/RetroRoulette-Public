@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-newgame-store-35"
+_FRAMEWORK_PATCH_REVISION = "rr-read-filter-36"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6772,6 +6772,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_smw_host(temporary)
     patch_framework_dkc_host(temporary)
     patch_framework_tmnt4_store_filter(temporary)
+    patch_framework_tmnt4_load_filter(temporary)
     patch_framework_tmnt4_stage(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
@@ -6856,6 +6857,82 @@ uint8 (*g_rr_host_store_filter)(int off, uint8 value);
                    | ((uint16)cpu->ram[off + 1] << 8);
         cpu->ram[off]     = (uint8)(v & 0xFF);
         cpu->ram[off + 1] = (uint8)(v >> 8);""",
+    )
+
+
+def patch_framework_tmnt4_load_filter(framework: pathlib.Path) -> None:
+    """Let a title substitute a WRAM *read*.
+
+    A title whose stage number is only ever read -- never stored, because the
+    engine increments it and everything downstream derives from it -- cannot be
+    steered by a store filter at all: three releases of one saw nothing, and the
+    recorder showed why (a whole run contained a single store to the address,
+    the boot clear, and no stage assignment). Reads are the other half of the
+    same seam, and they are where the value actually decides something.
+
+    g_rr_host_load_filter is called with the WRAM offset and the byte in memory
+    and returns what the guest will see, so a module can make every reader of a
+    word observe its value while memory keeps the game's own. That matters here:
+    block moves (MVN) copy memory rather than reading through cpu_read8, so the
+    engine's own clear-and-spread still copies the game's bytes and the state
+    block is never seeded with a stage whose data was not loaded.
+
+    NULL unless a host module installs one: one predictable branch per WRAM read
+    for every other title.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+    replace_once(
+        "runner/src/cpu_state.c",
+        """uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+""",
+        """uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+
+/* Retro Roulette: a host module may substitute what a WRAM read returns, so a
+ * word the engine only ever reads can still be steered. Called with the WRAM
+ * offset and the byte in memory; returns the value the guest will see. NULL for
+ * every title that does not install one. */
+uint8 (*g_rr_host_load_filter)(int off, uint8 value);
+""",
+    )
+    replace_once(
+        "runner/src/cpu_state.c",
+        """    int off = cpu_wram_offset(bank, addr);
+    if (off >= 0) return cpu_latch_read8(cpu, cpu->ram[off]);
+    if (is_hw_reg(bank, addr)) {""",
+        """    int off = cpu_wram_offset(bank, addr);
+    if (off >= 0) {
+        uint8 v = cpu->ram[off];
+        if (g_rr_host_load_filter) v = g_rr_host_load_filter(off, v);
+        return cpu_latch_read8(cpu, v);
+    }
+    if (is_hw_reg(bank, addr)) {""",
+    )
+    replace_once(
+        "runner/src/cpu_state.c",
+        """        uint8 lo = cpu->ram[off];
+        cpu->open_bus = lo;
+        uint8 hi = (hi_off >= 0)
+            ? cpu->ram[hi_off]
+            : cpu_read8(cpu, bank, hi_addr);""",
+        """        uint8 lo = cpu->ram[off];
+        if (g_rr_host_load_filter) lo = g_rr_host_load_filter(off, lo);
+        cpu->open_bus = lo;
+        uint8 hi;
+        if (hi_off >= 0) {
+            hi = cpu->ram[hi_off];
+            if (g_rr_host_load_filter) hi = g_rr_host_load_filter(hi_off, hi);
+        } else {
+            hi = cpu_read8(cpu, bank, hi_addr);
+        }""",
     )
 
 
@@ -6945,6 +7022,8 @@ typedef struct {
   bool loaded;                 /* the environment has been read once        */
   bool enabled;                /* a scene was asked for                     */
   bool filter_set;             /* the store filter has been installed       */
+  bool load_set;               /* the read filter has been installed         */
+  unsigned load_hits;          /* reads answered with the drawn stage        */
   bool tracing;                /* recording the guest's own scene start     */
   unsigned trace_n;            /* stores recorded so far                    */
   unsigned dumps;               /* memory dumps written this run            */
@@ -7087,6 +7166,7 @@ static void rr_tmnt4_watch(void) {
  * live at all instead of leaving it to be guessed.
  */
 extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
 
 /* ── Whole-memory dump ───────────────────────────────────────────────────
  * The overlay's DUMP MEMORY button drops a `request` file into the directory
@@ -7289,6 +7369,29 @@ static int rr_tmnt4_traced(int off) {
   }
 }
 
+/* The stage word is read, not stored. $84:ADF3 is `LDA $1786 / STA $0082`, the
+ * title record and everything derived from the stage hang off reads like it, and
+ * a whole run contains a single store to the address -- the boot clear. So the
+ * drawn stage is delivered on the read side, where it decides something, and
+ * memory keeps the game's own value. Block moves copy memory rather than reading
+ * through cpu_read8, so the engine's own clear-and-spread still copies the game's
+ * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
+ * which is what stopped the game starting when the store was substituted. */
+static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
+  if (!s_rr_tmnt4.enabled) return value;
+  /* Boot owns this word: the reset clears it and spreads it. Leave that alone. */
+  if (s_rr_tmnt4.field <= 60ull) return value;
+  if (off != (int)RR_TMNT4_SCENE) return value;
+  if (value == (uint8)(s_rr_tmnt4.target + 1)) return value;
+  s_rr_tmnt4.load_hits++;
+  if (s_rr_tmnt4.load_hits <= 4u)
+    fprintf(stderr,
+            "[tmnt4] read of $%04X at field=%llu answers %d (memory holds %d)\n",
+            RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
+            s_rr_tmnt4.target + 1, value);
+  return (uint8)(s_rr_tmnt4.target + 1);
+}
+
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
@@ -7344,6 +7447,10 @@ static void rr_tmnt4_step(void) {
     s_rr_tmnt4.filter_set = true;
     g_rr_host_store_filter = rr_tmnt4_store_filter;
   }
+  if (!s_rr_tmnt4.load_set) {
+    s_rr_tmnt4.load_set = true;
+    g_rr_host_load_filter = rr_tmnt4_load_filter;
+  }
   scene = g_snes->ram[RR_TMNT4_SCENE];
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
@@ -7374,11 +7481,11 @@ static void rr_tmnt4_step(void) {
             g_snes->ram[0x0072], g_snes->ram[0x0070], s_rr_tmnt4.hook_writes);
   }
   if (!s_rr_tmnt4.enabled) return;
-  if (s_rr_tmnt4.field == 900ull && !s_rr_tmnt4.hook_reported)
+  if (s_rr_tmnt4.field == 900ull && s_rr_tmnt4.load_hits == 0u)
     fprintf(stderr,
-            "[tmnt4] store filter saw no scene store in 900 fields "
-            "(%u substitution(s) so far)\n",
-            s_rr_tmnt4.hook_writes);
+            "[tmnt4] 900 fields in and nothing has read $%04X yet: the stage "
+            "is not being taken from the word this build answers reads on\n",
+            RR_TMNT4_SCENE);
   if (scene != s_rr_tmnt4.last_scene) {
     if (s_rr_tmnt4.changes < 40u) {
       fprintf(stderr,
@@ -7390,16 +7497,10 @@ static void rr_tmnt4_step(void) {
     }
     s_rr_tmnt4.last_scene = scene;
   }
-  /* The per-field store stays as the fallback for a build whose CPU path does
-   * not route WRAM stores through the hook. It is unconditional now: there is
-   * no count of fields that makes a substitution "confirmed", because every
-   * earlier attempt to decide that from the title screen was wrong. The guard
-   * below -- only the guest's own start value is ever replaced -- is what keeps
-   * the module out of the way once the scene is running, and it costs nothing
-   * while the value is anything but zero. */
-  if (scene != 0u) return;
-  g_snes->ram[RR_TMNT4_SCENE] = (uint8_t)s_rr_tmnt4.target;
-  s_rr_tmnt4.written++;
+  /* Nothing is written into guest memory. The read filter above is the whole
+   * mechanism: memory keeps the game's own bytes, so its clear-and-spread, its
+   * comparisons and its checkpoints all stay self-consistent, while every reader
+   * of the stage word sees the stage the roulette drew. */
 }
 
 '''
