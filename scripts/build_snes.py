@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-select-38"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-select-39"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7382,8 +7382,14 @@ static int rr_tmnt4_traced(int off) {
  * which is what stopped the game starting when the store was substituted. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
   if (off != (int)RR_TMNT4_SCENE) return value;
-  /* Boot owns this word: the reset clears it and spreads it. Leave that alone. */
-  if (s_rr_tmnt4.field <= 60ull) return value;
+  /* A read filter never touches memory: the boot clear and its MVN spread write
+   * ram[0x1786] directly, and block moves copy memory rather than reading
+   * through cpu_read8, so the engine's own clear-and-spread still copies the
+   * game's bytes and can never seed the state block with a scene whose data
+   * was not loaded (the 0.14.109 freeze). Answering reads with the drawn scene
+   * is therefore safe from field 1, which matters because the scene-select
+   * loader enabled by the runtime ROM patch may read $7E:1786 during the title
+   * flow, well before field 60. */
   s_rr_tmnt4.load_hits++;
   if (s_rr_tmnt4.load_hits <= 6u)
     fprintf(stderr,
@@ -7522,6 +7528,27 @@ static void rr_tmnt4_step(void) {
     )
 
 
+def rr_tmnt4_scene_select_patch_bytes(data: bytearray) -> bool:
+    """Apply the Game Genie scene-select enable (26C4-640F) to TMNT IV image bytes.
+
+    Decodes to CPU $00:$A629 = $D8, i.e. file offset 0x2629, the operand byte
+    of the mode-dispatcher JSL at $00:$A628 ($22 D4 D2 04 = JSL $04:D2D4).
+    Replacing $D4 with $D8 retargets the call to JSL $04:D2D8, the game's own
+    hidden scene-select entry, so the loader starts an arbitrary scene through
+    its own code. Returns False if the expected byte is absent, which means the
+    image is not the exact catalogued US dump and must not be patched.
+    The original cartridge image passed by the caller is never touched; the
+    caller works on a copy.
+    """
+    offset = 0x2629
+    if len(data) <= offset:
+        return False
+    if data[offset] != 0xD4:
+        return False
+    data[offset] = 0xD8
+    return True
+
+
 def expected_project_hash(identity: pathlib.Path) -> str:
     for line in identity.read_text(encoding="utf-8").splitlines():
         match = re.match(r"\s*expected_sha256\s*=\s*[\"']?([0-9a-fA-F]{64})", line)
@@ -7567,10 +7594,27 @@ def main() -> int:
     if not (framework / "runner" / "runner.cmake").is_file():
         raise RuntimeError(f"Writable SNESRecomp build cache is incomplete: {framework}")
     projects_root.mkdir(parents=True, exist_ok=True)
+    _tmnt4_patched_rom = None
+    if args.display_name == "Teenage Mutant Ninja Turtles IV: Turtles in Time":
+        # The Game Genie scene-select enable is a single ROM-byte patch that
+        # must be present in the image the recompiler codegens from, so the
+        # retargeted JSL is baked into the native binary and rom_identity.txt
+        # records the patched hash. The launcher then ships the same
+        # deterministically-patched image as the runtime ROM and the host's
+        # identity check passes. The original cartridge image is never touched.
+        import tempfile
+
+        data = bytearray(rom.read_bytes())
+        if rr_tmnt4_scene_select_patch_bytes(data):
+            patched = tempfile.NamedTemporaryFile(delete=False, suffix=".sfc")
+            patched.write(data)
+            patched.close()
+            _tmnt4_patched_rom = pathlib.Path(patched.name)
+            rom = _tmnt4_patched_rom
     rom_digest = sha256(rom)
     marker = project / ".retro-roulette-rom-sha256"
 
-    if not (project / "CMakeLists.txt").is_file():
+    def scaffold_project() -> None:
         if project.exists():
             raise RuntimeError(f"Refusing to overwrite an incomplete project directory: {project}")
         run([
@@ -7592,10 +7636,19 @@ def main() -> int:
         ], projects_root)
         marker.write_text(rom_digest + "\n", encoding="ascii")
 
+    if not marker.is_file() or marker.read_text(encoding="ascii").strip().lower() != rom_digest:
+        # The ROM image this project was generated from changed (for TMNT IV the
+        # compiler now codegens from the scene-select-patched image). Retire the
+        # stale project and regenerate from the current ROM so rom_identity.txt
+        # and the compiled binary agree.
+        if project.exists():
+            shutil.rmtree(project)
+        scaffold_project()
+    elif not (project / "CMakeLists.txt").is_file():
+        scaffold_project()
+
     if not (project / "CMakeLists.txt").is_file():
         raise RuntimeError(f"The SNES project scaffold did not create {project}")
-    if not marker.is_file() or marker.read_text(encoding="ascii").strip().lower() != rom_digest:
-        raise RuntimeError("This build directory is already associated with a different ROM image.")
     if expected_project_hash(project / "rom_identity.txt") != rom_digest:
         raise RuntimeError("The generated project identity does not match the imported ROM; refusing to build stale output.")
 
@@ -7641,6 +7694,11 @@ def main() -> int:
     result_path.parent.mkdir(parents=True, exist_ok=True)
     result_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     emit("Retro Roulette SNES result: " + json.dumps(payload, sort_keys=True))
+    if _tmnt4_patched_rom is not None:
+        try:
+            _tmnt4_patched_rom.unlink()
+        except OSError:
+            pass
     return 0
 
 
