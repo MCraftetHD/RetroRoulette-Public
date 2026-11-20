@@ -111,4 +111,28 @@ bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
     rom[6] = 0x30; // mapper 3 (CNROM): required for the game's four CHR banks
     return true;
 }
+
+bool applyTmnt4SceneSelectPatch(std::vector<std::uint8_t>& rom) {
+    // Game Genie code 26C4-640F for the US TMNT IV image decodes (GG->normal
+    // hex alphabet, then the SNES address bit-descrambling) to CPU address
+    // $00:$A629 with data byte $D8. In LoROM that is file offset 0x2629, which
+    // sits inside the mode-dispatcher instruction at $00:$A628:
+    //
+    //   $00:A628  22 D4 D2 04   JSL $04:D2D4     normal: JML $00:A603 (advance area)
+    //                                   ^ patched byte
+    //   $04:D2D8  ...           scene-select path entered instead
+    //
+    // Replacing the operand byte $D4 with $D8 retargets the JSL to $04:D2D8,
+    // which is the hidden scene-select entry: the game's own loader then
+    // starts an arbitrary scene. The drawn scene (0..9) is delivered through
+    // $7E:1786 by the hosted module's read filter, so the scene the card and
+    // the level both agree on is the one the roulette drew.
+    constexpr std::size_t offset = 0x2629;
+    constexpr std::uint8_t expected = 0xD4;
+    constexpr std::uint8_t replacement = 0xD8;
+    if (rom.size() <= offset) return false;
+    if (rom[offset] != expected) return false;
+    rom[offset] = replacement;
+    return true;
+}
 } // namespace rr

@@ -773,7 +773,8 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool metroid = game.title == "Metroid";
     const bool ghostsNgUs = game.title == "Ghosts’n Goblins (USA)";
     const bool punchOut = game.title == "Mike Tyson’s Punch-Out!!";
-    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut) {
+    const bool tmnt4 = game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
@@ -784,7 +785,8 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : smb ? rr::applySuperMarioBrosStartupPatch(patched)
         : metroid ? rr::applyMetroidAreaStartupPatch(patched)
         : ghostsNgUs ? rr::applyGhostsNGoblinsStageStartupPatch(patched)
-        : rr::applyPunchOutOpponentStartupPatch(patched);
+        : punchOut ? rr::applyPunchOutOpponentStartupPatch(patched)
+        : rr::applyTmnt4SceneSelectPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
             .arg(qs(game.title));
@@ -796,8 +798,10 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : smb ? QStringLiteral("smb-start")
         : metroid ? QStringLiteral("metroid-area-select")
         : ghostsNgUs ? QStringLiteral("ghosts-stage-select")
-        : QStringLiteral("punchout-opponent-select");
-    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName + ".nes";
+        : punchOut ? QStringLiteral("punchout-opponent-select")
+        : QStringLiteral("tmnt4-scene-select");
+    const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName +
+        (tmnt4 ? QStringLiteral(".sfc") : QStringLiteral(".nes"));
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
         error = "Could not create the private runtime-ROM directory.";
         return false;
