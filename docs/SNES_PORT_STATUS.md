@@ -2223,6 +2223,57 @@ between those two, byte for byte, is what tells a variable apart from a constant
 and it needs no hypothesis about which address to watch. The folder belongs to
 the launch, so the previous run's dumps are removed when the game starts.
 
+### The stage tables are in WRAM, and the dump describes itself (`rr-mem-diff-33`)
+
+The first dumps came back as sidecars only — 128 KiB of `.bin` does not travel —
+but the sidecars were enough to kill one assumption and find the real code.
+
+`$7E:1786` **is** the stage index, and the dumps prove it: it reads `01`
+throughout the first stage while `$70` climbs `01 → 04 → 0A`. `$84:9AD8`
+`INC $1786` and the write at `$84:A9D5` is the only place a stage number is ever
+loaded from data:
+
+```
+$84:A9C3  A5 82        LDA $82            scene / section
+$84:A9C5  0A           ASL A
+$84:A9C6  A8           TAY
+$84:A9C7  18           CLC
+$84:A9C8  B9 5A D9     LDA $D95A,Y        ← offsets, indexed by $82
+$84:A9CB  65 00        ADC $00            (+ $8A * 2, the sub-scene)
+$84:A9CD  A8           TAY
+$84:A9CE  B9 00 00     LDA $0000,Y        ← base patched at runtime: WRAM
+$84:A9D2  29 FF 00     AND #$00FF
+$84:A9D5  8D 86 17     STA $1786          the stage
+$84:A9D8  EB / 29 0F   XBA + AND #$000F → $1788   the sub-scene
+$84:A9E2  4A 4A 4A 4A   LSR x4 + AND #$000F → $1784
+```
+
+`$84:D95A` reads as *code* in the ROM (`5C 0D DA 04` is `JML $04DA0D`), so this
+routine is a **RAM-resident copy of engine code** whose tables are built at
+runtime: the scene numbers come out of a table in WRAM that simply does not
+exist in the ROM image. `$84:9AB0-$84:9AD0` reads more of the same structure —
+`$1790,X`, `$17B4,X`, `$17C8,X`, `$17D4,X`, `$17D8,X` all feed `$72` and its
+neighbours, i.e. the section arrays are indexed by a section number and carry
+the screen per section.
+
+That also explains why every ROM scan for a scene table came back empty, and why
+writing `$1786` by hand poisoned the `$1BE0` block: the number is a *derived*
+value, produced from a section index, and everything downstream was built from
+the section that was actually loaded.
+
+So the dump now carries its own analysis, because a 128 KiB attachment does not
+survive a chat window:
+
+- a byte-for-byte **diff against the boot image** (first 700 differing bytes, long
+  runs summarised) — this is the listing that names every variable the game
+  built, with no hypothesis about which address to watch;
+- hex windows for DP `$0000-$00FF`, the section arrays `$1780-$17FF`, the
+  progress block `$1BE0-$1BFF` and the runtime engine table `$D900-$DA7F`.
+
+Reading the scene table out of one of those is the next step, and then the
+roulette can pick a **section** — the value the game itself derives the stage
+from — instead of overwriting the stage number it derived.
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 

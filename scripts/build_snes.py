@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-mem-dump-32"
+_FRAMEWORK_PATCH_REVISION = "rr-mem-diff-33"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6938,6 +6938,7 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
 #define RR_TMNT4_TRACE_MAX   150u    /* stores recorded over the whole run      */
 #define RR_TMNT4_DUMP_POLL   20u     /* fields between request-file checks      */
 #define RR_TMNT4_DUMP_BYTES  0x20000u /* $7E:0000-$7F:FFFF, the whole 128 KiB    */
+#define RR_TMNT4_DIFF_MAX    700u     /* differing bytes reported per dump       */
 #define RR_TMNT4_HOLD        120u
 
 typedef struct {
@@ -7096,6 +7097,63 @@ static const char *rr_tmnt4_dump_dir(void) {
   return (d && d[0]) ? d : NULL;
 }
 
+/* The .bin is 128 KiB and does not survive being sent anywhere useful, so the
+ * dump also describes itself: a byte-for-byte diff against the boot image,
+ * which is the one listing that names every variable the game built, plus the
+ * windows the engine keeps its stage tables in. */
+static uint8 rr_tmnt4_boot[RR_TMNT4_DUMP_BYTES];
+static bool rr_tmnt4_have_boot;
+
+static void rr_tmnt4_dump_hex(FILE *f, const char *what, unsigned from,
+                              unsigned to) {
+  unsigned at;
+  fprintf(f, "-- %s $%04X-$%04X\n", what, from, to - 1u);
+  for (at = from; at < to; at += 16u) {
+    unsigned i;
+    fprintf(f, "   $%04X:", at);
+    for (i = 0; i < 16u && at + i < to; i++)
+      fprintf(f, " %02X", g_snes->ram[at + i]);
+    fprintf(f, "\n");
+  }
+}
+
+static void rr_tmnt4_dump_diff(FILE *f) {
+  unsigned at = 0, reported = 0, total = 0;
+  if (!rr_tmnt4_have_boot) {
+    fprintf(f, "-- no boot image to compare against\n");
+    return;
+  }
+  for (at = 0; at < RR_TMNT4_DUMP_BYTES; at++)
+    if (g_snes->ram[at] != rr_tmnt4_boot[at]) total++;
+  fprintf(f, "-- %u byte(s) differ from the boot image\n", total);
+  for (at = 0; at < RR_TMNT4_DUMP_BYTES; at++) {
+    unsigned run = 0;
+    if (g_snes->ram[at] == rr_tmnt4_boot[at]) continue;
+    /* A run of consecutive differing bytes is reported as one line per byte
+     * while it is short, and summarised once it is long: sprite buffers and
+     * name tables change wholesale and say nothing about the stage. */
+    while (at + run < RR_TMNT4_DUMP_BYTES &&
+           g_snes->ram[at + run] != rr_tmnt4_boot[at + run])
+      run++;
+    if (run > 24u) {
+      fprintf(f, "   $%05X-$%05X changed (%u bytes, first %02X->%02X)\n", at,
+              at + run - 1u, run, rr_tmnt4_boot[at], g_snes->ram[at]);
+    } else {
+      unsigned i;
+      for (i = 0; i < run; i++) {
+        if (reported >= RR_TMNT4_DIFF_MAX) {
+          fprintf(f, "   (stopped after %u of %u)\n", reported, total);
+          return;
+        }
+        fprintf(f, "   $%05X %02X -> %02X\n", at + i, rr_tmnt4_boot[at + i],
+                g_snes->ram[at + i]);
+        reported++;
+      }
+    }
+    at += run - 1u;
+  }
+}
+
 static void rr_tmnt4_dump(const char *why) {
   const char *dir = rr_tmnt4_dump_dir();
   if (!dir || !g_snes || !g_snes->ram) return;
@@ -7127,7 +7185,19 @@ static void rr_tmnt4_dump(const char *why) {
             g_snes->ram[0x008A], g_snes->ram[0x1786], g_snes->ram[0x1788],
             g_snes->ram[0x1BE2], g_snes->ram[0x1BEA], g_snes->ram[0x1BEC],
             RR_TMNT4_DUMP_BYTES);
+    /* The stage tables: DP, the section arrays the $84:9AB0 code indexes
+     * ($1786/$1790/$17B4/$17C8/$17D4/$17D8), the progress block, and the
+     * runtime table the RAM-resident engine reads at $D95A. */
+    rr_tmnt4_dump_hex(f, "direct page", 0x0000, 0x0100);
+    rr_tmnt4_dump_hex(f, "section arrays", 0x1780, 0x1800);
+    rr_tmnt4_dump_hex(f, "progress block", 0x1BE0, 0x1C00);
+    rr_tmnt4_dump_hex(f, "engine table", 0xD900, 0xDA80);
+    rr_tmnt4_dump_diff(f);
     fclose(f);
+  }
+  if (!rr_tmnt4_have_boot && g_snes->ram) {
+    memcpy(rr_tmnt4_boot, g_snes->ram, RR_TMNT4_DUMP_BYTES);
+    rr_tmnt4_have_boot = true;
   }
   snprintf(path, sizeof path, "%s/manifest.txt", dir);
   if ((f = fopen(path, "a")) != NULL) {
