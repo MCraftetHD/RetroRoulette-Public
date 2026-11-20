@@ -23,10 +23,10 @@ bool applyPunchOutOpponentStartupPatch(std::vector<std::uint8_t>& rom);
 // On the exact supported US Ghosts'n Goblins image, source the normal stage
 // selector immediate from $00FC so one native build can enter any stage.
 bool applyGhostsNGoblinsStageStartupPatch(std::vector<std::uint8_t>& rom);
-// On the exact supported US Teenage Mutant Ninja Turtles IV image, apply the
-// Game Genie scene-select enable (26C4-640F): the patched byte is the operand
-// of the mode-dispatcher JSL at $00:$A628, retargeting it to the scene-select
-// entry so the game's own loader starts an arbitrary scene. The drawn scene is
-// delivered through $7E:1786 by the hosted module's read filter.
-bool applyTmnt4SceneSelectPatch(std::vector<std::uint8_t>& rom);
+// On the exact supported US Teenage Mutant Ninja Turtles IV image, patch the
+// startup path at $00:A603 so the initial area is derived from $7E:1786 (the
+// drawn scene) instead of always incrementing area from 0. The hosted read
+// filter answers $1786 reads with the drawn scene index, so area = scene + 1
+// and the game loads the drawn scene through its own startup code.
+bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

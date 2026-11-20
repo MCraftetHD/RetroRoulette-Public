@@ -112,27 +112,27 @@ bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
     return true;
 }
 
-bool applyTmnt4SceneSelectPatch(std::vector<std::uint8_t>& rom) {
-    // Game Genie code 26C4-640F for the US TMNT IV image decodes (GG->normal
-    // hex alphabet, then the SNES address bit-descrambling) to CPU address
-    // $00:$A629 with data byte $D8. In LoROM that is file offset 0x2629, which
-    // sits inside the mode-dispatcher instruction at $00:$A628:
+bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom) {
+    // Patch the TMNT IV startup path at $00:A603 so the initial area is derived
+    // from $7E:1786 (the drawn scene) instead of always incrementing area from
+    // 0. The hosted read filter answers $1786 reads with the drawn scene index,
+    // so area = scene + 1 and the game loads the drawn scene through its own
+    // startup code:
     //
-    //   $00:A628  22 D4 D2 04   JSL $04:D2D4     normal: JML $00:A603 (advance area)
-    //                                   ^ patched byte
-    //   $04:D2D8  ...           scene-select path entered instead
+    //   $00:A603  A5 70 1A 85 70   LDA $70 / INC A / STA $70   (area++)
+    //   $00:A603  AD 86 17 1A 85 70   LDA $1786 / INC A / STA $70  (area = scene+1)
     //
-    // Replacing the operand byte $D4 with $D8 retargets the JSL to $04:D2D8,
-    // which is the hidden scene-select entry: the game's own loader then
-    // starts an arbitrary scene. The drawn scene (0..9) is delivered through
-    // $7E:1786 by the hosted module's read filter, so the scene the card and
-    // the level both agree on is the one the roulette drew.
-    constexpr std::size_t offset = 0x2629;
-    constexpr std::uint8_t expected = 0xD4;
-    constexpr std::uint8_t replacement = 0xD8;
-    if (rom.size() <= offset) return false;
-    if (rom[offset] != expected) return false;
-    rom[offset] = replacement;
+    // SEI at the end is dropped (RTL follows immediately) to keep the patch
+    // the same length; interrupts are re-enabled by the caller's RTL path.
+    constexpr std::size_t offset = 0x2603;
+    constexpr std::uint8_t expected[] = {0xA5, 0x70, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x64, 0x78};
+    constexpr std::uint8_t replacement[] = {0xAD, 0x86, 0x17, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x6B};
+    if (rom.size() < offset + sizeof(expected)) return false;
+    for (std::size_t i = 0; i < sizeof(expected); ++i)
+        if (rom[offset + i] != expected[i]) return false;
+    for (std::size_t i = 0; i < sizeof(replacement); ++i)
+        rom[offset + i] = replacement[i];
     return true;
 }
+
 } // namespace rr

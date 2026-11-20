@@ -786,7 +786,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : metroid ? rr::applyMetroidAreaStartupPatch(patched)
         : ghostsNgUs ? rr::applyGhostsNGoblinsStageStartupPatch(patched)
         : punchOut ? rr::applyPunchOutOpponentStartupPatch(patched)
-        : rr::applyTmnt4SceneSelectPatch(patched);
+        : rr::applyTmnt4AreaPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
             .arg(qs(game.title));
@@ -799,7 +799,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : metroid ? QStringLiteral("metroid-area-select")
         : ghostsNgUs ? QStringLiteral("ghosts-stage-select")
         : punchOut ? QStringLiteral("punchout-opponent-select")
-        : QStringLiteral("tmnt4-scene-select");
+        : QStringLiteral("tmnt4-area");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName +
         (tmnt4 ? QStringLiteral(".sfc") : QStringLiteral(".nes"));
     if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-select-39"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-40"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7528,24 +7528,31 @@ static void rr_tmnt4_step(void) {
     )
 
 
-def rr_tmnt4_scene_select_patch_bytes(data: bytearray) -> bool:
-    """Apply the Game Genie scene-select enable (26C4-640F) to TMNT IV image bytes.
+def rr_tmnt4_area_patch_bytes(data: bytearray) -> bool:
+    """Patch the TMNT IV startup path at $00:A603 so the initial area is derived
+    from $7E:1786 (the drawn scene) instead of always incrementing area from 0.
 
-    Decodes to CPU $00:$A629 = $D8, i.e. file offset 0x2629, the operand byte
-    of the mode-dispatcher JSL at $00:$A628 ($22 D4 D2 04 = JSL $04:D2D4).
-    Replacing $D4 with $D8 retargets the call to JSL $04:D2D8, the game's own
-    hidden scene-select entry, so the loader starts an arbitrary scene through
-    its own code. Returns False if the expected byte is absent, which means the
-    image is not the exact catalogued US dump and must not be patched.
-    The original cartridge image passed by the caller is never touched; the
-    caller works on a copy.
+    Replaces:
+      $00:A603  A5 70 1A 85 70   LDA $70 / INC A / STA $70   (area++)
+    with:
+      $00:A603  AD 86 17 1A 85 70   LDA $1786 / INC A / STA $70  (area = scene+1)
+
+    The hosted read filter answers $1786 reads with the drawn scene index, so
+    area = scene + 1 and the game loads the drawn scene through its own startup
+    code. SEI at the end is dropped (RTL follows immediately) to keep the patch
+    the same length. Returns False if the expected bytes are absent, which means
+    the image is not the exact catalogued US dump and must not be patched.
+    The original bytearray passed by the caller is mutated in place.
     """
-    offset = 0x2629
-    if len(data) <= offset:
+    offset = 0x2603
+    expected = bytes([0xA5, 0x70, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x64, 0x78])
+    replacement = bytes([0xAD, 0x86, 0x17, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x6B])
+    if len(data) < offset + len(expected):
         return False
-    if data[offset] != 0xD4:
+    if bytes(data[offset:offset + len(expected)]) != expected:
         return False
-    data[offset] = 0xD8
+    for i in range(len(replacement)):
+        data[offset + i] = replacement[i]
     return True
 
 
@@ -7596,16 +7603,15 @@ def main() -> int:
     projects_root.mkdir(parents=True, exist_ok=True)
     _tmnt4_patched_rom = None
     if args.display_name == "Teenage Mutant Ninja Turtles IV: Turtles in Time":
-        # The Game Genie scene-select enable is a single ROM-byte patch that
-        # must be present in the image the recompiler codegens from, so the
-        # retargeted JSL is baked into the native binary and rom_identity.txt
-        # records the patched hash. The launcher then ships the same
-        # deterministically-patched image as the runtime ROM and the host's
-        # identity check passes. The original cartridge image is never touched.
+        # Patch the startup path at $00:A603 so the initial area is derived from
+        # $7E:1786 (the drawn scene) instead of always incrementing area from
+        # 0. The launcher ships the same deterministically-patched image as the
+        # runtime ROM so the host's identity check passes. The original
+        # cartridge image is never touched.
         import tempfile
 
         data = bytearray(rom.read_bytes())
-        if rr_tmnt4_scene_select_patch_bytes(data):
+        if rr_tmnt4_area_patch_bytes(data):
             patched = tempfile.NamedTemporaryFile(delete=False, suffix=".sfc")
             patched.write(data)
             patched.close()
@@ -7638,9 +7644,9 @@ def main() -> int:
 
     if not marker.is_file() or marker.read_text(encoding="ascii").strip().lower() != rom_digest:
         # The ROM image this project was generated from changed (for TMNT IV the
-        # compiler now codegens from the scene-select-patched image). Retire the
-        # stale project and regenerate from the current ROM so rom_identity.txt
-        # and the compiled binary agree.
+        # compiler now codegens from the area-patched image). Retire the stale
+        # project and regenerate from the current ROM so rom_identity.txt and
+        # the compiled binary agree.
         if project.exists():
             shutil.rmtree(project)
         scaffold_project()
