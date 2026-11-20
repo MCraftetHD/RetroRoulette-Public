@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-mem-log-34"
+_FRAMEWORK_PATCH_REVISION = "rr-newgame-store-35"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6951,6 +6951,7 @@ typedef struct {
   unsigned dump_poll;           /* fields since the last request-file check */
   bool auto_dumped;             /* boot dump taken                          */
   bool level_dumped;            /* first in-level dump taken                */
+  bool level_reported;          /* the in-level state has been reported      */
   bool hook_reported;          /* the first in-store substitution is logged */
   int target;                  /* zero-based scene, or -1 for the game's own */
   unsigned long long field;    /* fields this module has run in             */
@@ -6995,7 +6996,10 @@ static void rr_tmnt4_load(void) {
   s_rr_tmnt4.enabled = s_rr_tmnt4.target >= 1;
   s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
-    fprintf(stderr, "[tmnt4] scene index %d requested\n", s_rr_tmnt4.target);
+    fprintf(stderr,
+            "[tmnt4] scene index %d requested: the game's own stage word is "
+            "1-based, so $1786 will be set to %d of %d\n",
+            s_rr_tmnt4.target, s_rr_tmnt4.target + 1, RR_TMNT4_SCENE_LAST + 1);
 }
 
 /* The engine keeps its own table of (scene, sub-scene) pairs in WRAM at
@@ -7303,21 +7307,31 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
             "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\n",
             RR_TMNT4_TRACE_MAX);
   }
-  if (off == (int)RR_TMNT4_SCENE && value == 0u) {
+  /* A store of *one* to $1786 is the game's own decision to start at stage 1:
+   * $84:A2D6 is LDA #$0001 / STA $1786 / STA $1870 in the new-game path, before
+   * anything derived from the stage is loaded. Replacing that value leaves every
+   * later step -- the title record at $84:ADF3, the section tables, the level
+   * data -- reading the stage the roulette drew, because the game derives all of
+   * them from this word itself.
+   *
+   * Exactly one intervention per run: the boot clear of zero (which the guest
+   * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
+   * write a zero are left alone, which is what keeps the game starting. */
+  if (off == (int)RR_TMNT4_SCENE && value == 1u) {
     s_rr_tmnt4.hook_stores++;
-    if (!s_rr_tmnt4.hook_reported) {
-      s_rr_tmnt4.hook_reported = true;
+    if (s_rr_tmnt4.enabled && s_rr_tmnt4.hook_writes == 0u &&
+        s_rr_tmnt4.field > 30ull) {
+      s_rr_tmnt4.hook_writes++;
       fprintf(stderr,
-              "[tmnt4] the guest cleared $%04X at field=%llu by %s; scene %d "
-              "is drawn but NOT substituted -- writing it here also fills "
-              "$1787-$1793 and $1BE0-$1BFF with it (the guest spreads it) and "
-              "the game then does not start\n",
-              RR_TMNT4_SCENE, s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)",
-              s_rr_tmnt4.target);
+              "[tmnt4] new game at field=%llu by %s: the game is about to "
+              "start stage 1, it starts stage %d instead\n",
+              s_rr_tmnt4.field, g_last_recomp_func ? g_last_recomp_func : "(none)",
+              s_rr_tmnt4.target + 1);
+      /* $84:A2D6 loads 1 for the first stage, so the word is 1-based while the
+       * roulette's index is not. */
+      return (uint8)(s_rr_tmnt4.target + 1);
     }
   }
-  /* Never alter the store: this revision observes. */
   return value;
 }
 
@@ -7347,6 +7361,17 @@ static void rr_tmnt4_step(void) {
       s_rr_tmnt4.level_dumped = true;
       rr_tmnt4_dump("level running");
     }
+  }
+  /* What the game actually ended up with, once it is playing: the stage word
+   * it kept, next to the ones the new-game path also touches. */
+  if (!s_rr_tmnt4.level_reported && s_rr_tmnt4.field > 200ull) {
+    s_rr_tmnt4.level_reported = true;
+    fprintf(stderr,
+            "[tmnt4] field=%llu in play: $1786=%02X $1870=%02X $1794=%02X "
+            "$82=%02X $72=%02X $70=%02X (%d substitution(s))\n",
+            (unsigned long long)s_rr_tmnt4.field, g_snes->ram[0x1786],
+            g_snes->ram[0x1870], g_snes->ram[0x1794], g_snes->ram[0x0082],
+            g_snes->ram[0x0072], g_snes->ram[0x0070], s_rr_tmnt4.hook_writes);
   }
   if (!s_rr_tmnt4.enabled) return;
   if (s_rr_tmnt4.field == 900ull && !s_rr_tmnt4.hook_reported)

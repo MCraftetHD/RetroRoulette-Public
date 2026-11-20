@@ -2278,6 +2278,42 @@ Reading the scene table out of one of those is the next step, and then the
 roulette can pick a **section** — the value the game itself derives the stage
 from — instead of overwriting the stage number it derived.
 
+### The stage word is 1-based, and the store worth replacing (`rr-newgame-store-35`)
+
+The dumps answered three things at once.
+
+**`$1786` is the stage, 1-based.** It reads `01` throughout the first stage while
+`$70` climbs `01 → 04 → 0A`, and the ROM says so directly at `$84:A2D5`:
+
+```
+$84:A2D5  A9 01 00     LDA #$0001
+$84:A2D8  8D 86 17     STA $1786      start stage 1
+$84:A2DB  8D 70 18     STA $1870      first-time flag, not a copy of the stage
+$84:A2DE  A9 00 01     LDA #$0100
+$84:A2E1  8D 82 17     STA $1782
+```
+
+`$1870` is a boolean — `$84:A254` is literally `LDA $1870 / BEQ` — so overriding it
+would have been wrong; `$1786` is the only stage word in that block.
+
+**The table at `$84:D95A` was the wrong lead.** It reads `A5 10 / LDA $D95A,Y`
+inside *another* routine, and `$7E:D95A` is zero in every dump; the RAM-resident
+copy it seemed to imply does not exist. What does exist is the plain assignment
+above, in the new-game path, *before* anything derived from the stage is loaded.
+
+**So the substitution moved there.** Replace the game's own `1` with the drawn
+stage, exactly once per run, and everything downstream — the title record at
+`$84:ADF3` (`LDA $1786 / STA $0082`), the section tables, the level data — is
+derived from the value the roulette chose, by the game itself. The boot clear of
+zero, which the guest spreads over `$1787-$1793` and `$1BE0-$1BFF`, is untouched:
+that is what kept the title from starting before.
+
+One line records what the game kept, so a single run settles it:
+
+```
+[tmnt4] field=201 in play: $1786=09 $1870=01 $1794=01 $82=09 $72=0C $70=13
+```
+
 This title still has no verified completion signal, so its clear stays manual —
 the scene is drawn and applied, and the player acknowledges it.
 
