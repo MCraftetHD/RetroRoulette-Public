@@ -7047,6 +7047,30 @@ typedef struct {
 
 static RrTmnt4 s_rr_tmnt4;
 
+/* Install both hosted filters before the guest's first instruction runs.
+ * The startup path at $00:A603 reads $7E:0070 during boot to derive the
+ * initial area, well before rr_tmnt4_step() (and thus the flag-based install)
+ * runs at field 1. Installing early means $00:A603 sees the drawn scene
+ * instead of the boot-cleared zero, so area = scene + 1 from the very first
+ * frame. A read filter never touches memory, so this cannot repeat the
+ * 0.14.109 boot-poisoning freeze. */
+#if defined(__GNUC__)
+__attribute__((constructor))
+#endif
+static void rr_tmnt4_ctor(void) {
+  const char *env = getenv("RR_TMNT4_TARGET_STAGE");
+  if (env && *env) {
+    char *end = NULL;
+    const long value = strtol(env, &end, 10);
+    if (end != env && value >= 0 && value <= RR_TMNT4_SCENE_LAST) {
+      s_rr_tmnt4.target = (int)value;
+      s_rr_tmnt4.enabled = true;
+      g_rr_host_load_filter = rr_tmnt4_load_filter;
+      g_rr_host_store_filter = rr_tmnt4_store_filter;
+    }
+  }
+}
+
 static int rr_tmnt4_diag(void) {
   static int on = -1;
   if (on < 0)
@@ -7432,27 +7456,6 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
    * Exactly one intervention per run: the boot clear of zero (which the guest
    * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
    * write a zero are left alone, which is what keeps the game starting. */
-    /* During boot, keep $70 (area) at scene + 1: $00:A603 stores 1 (incrementing
-     * from 0), $00:9756 stores 0 (new-game re-init), and $00:975A stores 1
-     * (level start). All are substituted to scene + 1 during boot so the game
-     * starts at the drawn scene. After boot (field >= 200), gameplay
-     * progression works normally. A store filter substitutes the value in the
-     * same instruction -- memory never holds the wrong scene, so this cannot
-     * repeat the 0.14.109 boot-poisoning freeze. */
-    if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.field < 200ull &&
-        s_rr_tmnt4.enabled) {
-      s_rr_tmnt4.hook_writes++;
-      if (!s_rr_tmnt4.hook_reported) {
-        s_rr_tmnt4.hook_reported = true;
-        fprintf(stderr,
-                "[tmnt4] substituted store to $%04X with scene + 1 = %d at "
-                "field=%llu by %s\\n",
-                RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
-                g_last_recomp_func ? g_last_recomp_func : "(none)");
-      }
-      return (uint8)(s_rr_tmnt4.target + 1u);
-    }
-    
     if (off == (int)RR_TMNT4_SCENE && value == 0u && s_rr_tmnt4.field > 0ull &&
       s_rr_tmnt4.enabled) {
       s_rr_tmnt4.hook_writes++;
