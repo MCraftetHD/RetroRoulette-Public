@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-41"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-42"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7047,13 +7047,18 @@ typedef struct {
 
 static RrTmnt4 s_rr_tmnt4;
 
+/* Forward declarations: the constructor below installs the load filter before
+ * rr_tmnt4_load_filter is defined and before g_rr_host_load_filter's extern
+ * declaration appears later in the module. A read filter never touches memory,
+ * so this cannot repeat the 0.14.109 boot-poisoning freeze. */
+extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
+static uint8 rr_tmnt4_load_filter(int off, uint8 value);
+
 /* Install the load filter before the guest's first instruction runs. The
  * startup path at $00:A603 reads $7E:1786 during boot to derive the initial
  * area, well before rr_tmnt4_step() (and thus the filter install) runs at
  * field 1. Answering reads early means $00:A603 sees the drawn scene instead
- * of the boot-cleared zero, so area = scene + 1 from the very first frame.
- * A read filter never touches memory, so this cannot repeat the 0.14.109
- * boot-poisoning freeze. */
+ * of the boot-cleared zero, so area = scene + 1 from the very first frame. */
 #if defined(__GNUC__)
 __attribute__((constructor))
 #endif
