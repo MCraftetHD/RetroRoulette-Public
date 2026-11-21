@@ -113,25 +113,13 @@ bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
 }
 
 bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom) {
-    // Patch the TMNT IV startup path at $00:A603 so the initial area is derived
-    // from $7E:1786 (the drawn scene) instead of always incrementing area from
-    // 0. The hosted read filter answers $1786 reads with the drawn scene index,
-    // so area = scene + 1 and the game loads the drawn scene through its own
-    // startup code:
-    //
-    //   $00:A603  A5 70 1A 85 70   LDA $70 / INC A / STA $70   (area++)
-    //   $00:A603  AD 86 17 1A 85 70   LDA $1786 / INC A / STA $70  (area = scene+1)
-    //
-    // SEI at the end is dropped (RTL follows immediately) to keep the patch
-    // the same length; interrupts are re-enabled by the caller's RTL path.
-    constexpr std::size_t offset = 0x2603;
-    constexpr std::uint8_t expected[] = {0xA5, 0x70, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x64, 0x78};
-    constexpr std::uint8_t replacement[] = {0xAD, 0x86, 0x17, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x6B};
-    if (rom.size() < offset + sizeof(expected)) return false;
-    for (std::size_t i = 0; i < sizeof(expected); ++i)
-        if (rom[offset + i] != expected[i]) return false;
-    for (std::size_t i = 0; i < sizeof(replacement); ++i)
-        rom[offset + i] = replacement[i];
+    // No ROM patch is needed for TMNT IV area selection. The hosted read filter
+    // answers $7E:1786 reads with the drawn scene index (for the card), and
+    // answers $7E:0070 reads of 0 (boot state) with the drawn scene index so
+    // that $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1. The
+    // store filter keeps $7E:1786 and $7E:0070 at the drawn scene during boot.
+    // No ROM bytes need to change.
+    (void)rom;
     return true;
 }
 

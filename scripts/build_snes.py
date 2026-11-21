@@ -7047,34 +7047,6 @@ typedef struct {
 
 static RrTmnt4 s_rr_tmnt4;
 
-/* Forward declarations: the constructor below installs the load filter before
- * rr_tmnt4_load_filter is defined and before g_rr_host_load_filter's extern
- * declaration appears later in the module. A read filter never touches memory,
- * so this cannot repeat the 0.14.109 boot-poisoning freeze. */
-extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
-static uint8 rr_tmnt4_load_filter(int off, uint8 value);
-
-/* Install the load filter before the guest's first instruction runs. The
- * startup path at $00:A603 reads $7E:1786 during boot to derive the initial
- * area, well before rr_tmnt4_step() (and thus the filter install) runs at
- * field 1. Answering reads early means $00:A603 sees the drawn scene instead
- * of the boot-cleared zero, so area = scene + 1 from the very first frame. */
-#if defined(__GNUC__)
-__attribute__((constructor))
-#endif
-static void rr_tmnt4_ctor(void) {
-  const char *env = getenv("RR_TMNT4_TARGET_STAGE");
-  if (env && *env) {
-    char *end = NULL;
-    const long value = strtol(env, &end, 10);
-    if (end != env && value >= 0 && value <= RR_TMNT4_SCENE_LAST) {
-      s_rr_tmnt4.target = (int)value;
-      s_rr_tmnt4.enabled = true;
-      g_rr_host_load_filter = rr_tmnt4_load_filter;
-    }
-  }
-}
-
 static int rr_tmnt4_diag(void) {
   static int on = -1;
   if (on < 0)
@@ -7409,30 +7381,30 @@ static int rr_tmnt4_traced(int off) {
  * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
  * which is what stopped the game starting when the store was substituted. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
-  if (off != (int)RR_TMNT4_SCENE) return value;
-  /* A read filter never touches memory: the boot clear and its MVN spread write
-   * ram[0x1786] directly, and block moves copy memory rather than reading
-   * through cpu_read8, so the engine's own clear-and-spread still copies the
-   * game's bytes and can never seed the state block with a scene whose data
-   * was not loaded (the 0.14.109 freeze). Answering reads with the drawn scene
-   * is therefore safe from field 1, which matters because the scene-select
-   * loader enabled by the runtime ROM patch may read $7E:1786 during the title
-   * flow, well before field 60. */
-  s_rr_tmnt4.load_hits++;
-  if (s_rr_tmnt4.load_hits <= 6u)
-    fprintf(stderr,
-            "[tmnt4] read of $%04X at field=%llu by %s answers %d (memory holds "
-            "%d)\n",
-            RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
-            g_last_recomp_func ? g_last_recomp_func : "(none)",
-            s_rr_tmnt4.target, value);
-  if (!s_rr_tmnt4.enabled) return value;
-  /* $1786 is the scene's own number, zero-based: a whole stage of normal play
-   * leaves it at 0 while the card reads SCENE 1. */
-  return (uint8)s_rr_tmnt4.target;
+  if (off == (int)RR_TMNT4_SCENE) {
+    s_rr_tmnt4.load_hits++;
+    if (s_rr_tmnt4.load_hits <= 6u)
+      fprintf(stderr,
+              "[tmnt4] read of $%04X at field=%llu by %s answers %d (memory holds "
+              "%d)\\n",
+              RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
+              g_last_recomp_func ? g_last_recomp_func : "(none)",
+              s_rr_tmnt4.target, value);
+    if (!s_rr_tmnt4.enabled) return value;
+    /* $1786 is the scene's own number, zero-based: a whole stage of normal play
+     * leaves it at 0 while the card reads SCENE 1. */
+    return (uint8)s_rr_tmnt4.target;
+  }
+  /* During boot, $70 (area) is 0 before $00:A603 sets it. Answering reads with
+   * the drawn scene index means $00:A603 (LDA $70 / INC A / STA $70) derives
+   * area = scene + 1. Once $70 is non-zero, answer with the real value so
+   * gameplay progression works normally. A read filter never touches memory, so
+   * this cannot repeat the 0.14.109 boot-poisoning freeze. */
+  if (off == (int)RR_TMNT4_AREA && value == 0u && s_rr_tmnt4.enabled) {
+    return (uint8)s_rr_tmnt4.target;
+  }
+  return value;
 }
-
-static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
     fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\n",
@@ -7460,33 +7432,52 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * Exactly one intervention per run: the boot clear of zero (which the guest
    * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
    * write a zero are left alone, which is what keeps the game starting. */
+    /* During boot, keep $70 (area) at scene + 1: $00:A603 stores 1 (incrementing
+     * from 0), $00:9756 stores 0 (new-game re-init), and $00:975A stores 1
+     * (level start). All are substituted to scene + 1 during boot so the game
+     * starts at the drawn scene. After boot (field >= 200), gameplay
+     * progression works normally. A store filter substitutes the value in the
+     * same instruction -- memory never holds the wrong scene, so this cannot
+     * repeat the 0.14.109 boot-poisoning freeze. */
+    if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.field < 200ull &&
+        s_rr_tmnt4.enabled) {
+      s_rr_tmnt4.hook_writes++;
+      if (!s_rr_tmnt4.hook_reported) {
+        s_rr_tmnt4.hook_reported = true;
+        fprintf(stderr,
+                "[tmnt4] substituted store to $%04X with scene + 1 = %d at "
+                "field=%llu by %s\\n",
+                RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
+                g_last_recomp_func ? g_last_recomp_func : "(none)");
+      }
+      return (uint8)(s_rr_tmnt4.target + 1u);
+    }
+    
     if (off == (int)RR_TMNT4_SCENE && value == 0u && s_rr_tmnt4.field > 0ull &&
       s_rr_tmnt4.enabled) {
-    s_rr_tmnt4.hook_writes++;
-    if (!s_rr_tmnt4.hook_reported) {
-      s_rr_tmnt4.hook_reported = true;
-      fprintf(stderr,
-              "[tmnt4] substituted store of 0 to $%04X with drawn scene %d at "
-              "field=%llu by %s\\n",
-              RR_TMNT4_SCENE, s_rr_tmnt4.target, (unsigned long long)s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)");
+      s_rr_tmnt4.hook_writes++;
+      if (!s_rr_tmnt4.hook_reported) {
+        s_rr_tmnt4.hook_reported = true;
+        fprintf(stderr,
+                "[tmnt4] substituted store of 0 to $%04X with drawn scene %d at "
+                "field=%llu by %s\\n",
+                RR_TMNT4_SCENE, s_rr_tmnt4.target, (unsigned long long)s_rr_tmnt4.field,
+                g_last_recomp_func ? g_last_recomp_func : "(none)");
+      }
+      return (uint8)s_rr_tmnt4.target;
     }
-    return (uint8)s_rr_tmnt4.target;
-  }
-  if (off == (int)RR_TMNT4_SCENE && value == 1u) {
-    s_rr_tmnt4.hook_stores++;
-    if (!s_rr_tmnt4.hook_reported) {
-      s_rr_tmnt4.hook_reported = true;
-      fprintf(stderr,
-              "[tmnt4] the game stored 1 to $%04X at field=%llu by %s\n",
-              RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)");
+    if (off == (int)RR_TMNT4_SCENE && value == 1u) {
+      s_rr_tmnt4.hook_stores++;
+      if (!s_rr_tmnt4.hook_reported) {
+        s_rr_tmnt4.hook_reported = true;
+        fprintf(stderr,
+                "[tmnt4] the game stored 1 to $%04X at field=%llu by %s\n",
+                RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
+                g_last_recomp_func ? g_last_recomp_func : "(none)");
+      }
     }
-  }
-  return value;
+    return value;
 }
-
-static void rr_tmnt4_step(void) {
   unsigned scene, sub;
   rr_tmnt4_load();
   if (!g_snes || !g_snes->ram) return;
@@ -7570,30 +7561,12 @@ static void rr_tmnt4_step(void) {
 
 
 def rr_tmnt4_area_patch_bytes(data: bytearray) -> bool:
-    """Patch the TMNT IV startup path at $00:A603 so the initial area is derived
-    from $7E:1786 (the drawn scene) instead of always incrementing area from 0.
-
-    Replaces:
-      $00:A603  A5 70 1A 85 70   LDA $70 / INC A / STA $70   (area++)
-    with:
-      $00:A603  AD 86 17 1A 85 70   LDA $1786 / INC A / STA $70  (area = scene+1)
-
-    The hosted read filter answers $1786 reads with the drawn scene index, so
-    area = scene + 1 and the game loads the drawn scene through its own startup
-    code. SEI at the end is dropped (RTL follows immediately) to keep the patch
-    the same length. Returns False if the expected bytes are absent, which means
-    the image is not the exact catalogued US dump and must not be patched.
-    The original bytearray passed by the caller is mutated in place.
-    """
-    offset = 0x2603
-    expected = bytes([0xA5, 0x70, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x64, 0x78])
-    replacement = bytes([0xAD, 0x86, 0x17, 0x1A, 0x85, 0x70, 0xA9, 0x01, 0x00, 0x85, 0x68, 0x64, 0x72, 0x64, 0x74, 0x64, 0x76, 0x6B])
-    if len(data) < offset + len(expected):
-        return False
-    if bytes(data[offset:offset + len(expected)]) != expected:
-        return False
-    for i in range(len(replacement)):
-        data[offset + i] = replacement[i]
+    # No ROM patch is needed for TMNT IV area selection. The hosted read filter
+    # answers $7E:1786 reads with the drawn scene index (for the card), and
+    # answers $7E:0070 reads of 0 (boot state) with the drawn scene index so
+    # that $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1. The
+    # store filter keeps $7E:1786 and $7E:0070 at the drawn scene during boot.
+    # No ROM bytes need to change.
     return True
 
 
