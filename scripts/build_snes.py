@@ -7433,21 +7433,44 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
-    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\n",
+    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\\n",
             s_rr_tmnt4.trace_n, off, value,
             g_last_recomp_func ? g_last_recomp_func : "(none)");
     s_rr_tmnt4.trace_n++;
     if (s_rr_tmnt4.trace_n == RR_TMNT4_TRACE_MAX)
-      fprintf(stderr, "[tmnt4] store trace finished at field=%llu\n",
+      fprintf(stderr, "[tmnt4] store trace finished at field=%llu\\n",
               s_rr_tmnt4.field);
   }
   if (!s_rr_tmnt4.tracing) {
     s_rr_tmnt4.tracing = true;
     fprintf(stderr,
             "[tmnt4] recording every store to $70/$72/$82/$8A/$1786/$1788/"
-            "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\n",
+            "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\\n",
             RR_TMNT4_TRACE_MAX);
   }
+
+  /* During boot, keep $70 (area) at scene + 1: $00:A603 stores 1 (incrementing
+   * from 0), $00:9756 stores 0 (new-game re-init), and $00:975A stores 1
+   * (level start). Substituting stores of 0 or 1 to $70 with scene + 1
+   * ensures $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1
+   * even when $70 reads bypass the read filter in recompiled code. Only
+   * values 0 and 1 are substituted -- any other $70 store passes through,
+   * so temporary boot variables are not corrupted (no flickering). After
+   * boot (field >= 200), gameplay progression works normally. */
+  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.field < 200ull &&
+      s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
+    s_rr_tmnt4.hook_writes++;
+    if (!s_rr_tmnt4.hook_reported) {
+      s_rr_tmnt4.hook_reported = true;
+      fprintf(stderr,
+              "[tmnt4] substituted store to $%04X with scene + 1 = %d at "
+              "field=%llu by %s\\\\n",
+              RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
+              g_last_recomp_func ? g_last_recomp_func : "(none)");
+    }
+    return (uint8)(s_rr_tmnt4.target + 1u);
+  }
+
   /* A store of *one* to $1786 is the game's own decision to start at stage 1:
    * $84:A2D6 is LDA #$0001 / STA $1786 / STA $1870 in the new-game path, before
    * anything derived from the stage is loaded. Replacing that value leaves every
@@ -7458,54 +7481,23 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * Exactly one intervention per run: the boot clear of zero (which the guest
    * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
    * write a zero are left alone, which is what keeps the game starting. */
-    /* During boot, keep $70 (area) at scene + 1: $00:A603 stores 1 (incrementing
-     * from 0), $00:9756 stores 0 (new-game re-init), and $00:975A stores 1
-     * (level start). Substituting stores of 0 or 1 to $70 with scene + 1
-     * ensures $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1
-     * even when $70 reads bypass the read filter in recompiled code. Only
-     * values 0 and 1 are substituted -- any other $70 store passes through,
-     * so temporary boot variables are not corrupted (no flickering). After
-     * boot (field >= 200), gameplay progression works normally. */
-    if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.field < 200ull &&
-        s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
-      s_rr_tmnt4.hook_writes++;
-      if (!s_rr_tmnt4.hook_reported) {
-        s_rr_tmnt4.hook_reported = true;
-        fprintf(stderr,
-                "[tmnt4] substituted store to $%04X with scene + 1 = %d at "
-                "field=%llu by %s\\n",
-                RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
-                g_last_recomp_func ? g_last_recomp_func : "(none)");
-      }
-      return (uint8)(s_rr_tmnt4.target + 1u);
+  if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.field < 200ull &&
+      s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
+    s_rr_tmnt4.hook_writes++;
+    if (!s_rr_tmnt4.hook_reported) {
+      s_rr_tmnt4.hook_reported = true;
+      fprintf(stderr,
+              "[tmnt4] substituted store of %d to $%04X with drawn scene %d at "
+              "field=%llu by %s\\\\n",
+              value, RR_TMNT4_SCENE, s_rr_tmnt4.target,
+              (unsigned long long)s_rr_tmnt4.field,
+              g_last_recomp_func ? g_last_recomp_func : "(none)");
     }
-
-    if (off == (int)RR_TMNT4_SCENE && value == 0u && s_rr_tmnt4.field > 0ull &&
-      s_rr_tmnt4.enabled) {
-      s_rr_tmnt4.hook_writes++;
-      if (!s_rr_tmnt4.hook_reported) {
-        s_rr_tmnt4.hook_reported = true;
-        fprintf(stderr,
-                "[tmnt4] substituted store of 0 to $%04X with drawn scene %d at "
-                "field=%llu by %s\\n",
-                RR_TMNT4_SCENE, s_rr_tmnt4.target, (unsigned long long)s_rr_tmnt4.field,
-                g_last_recomp_func ? g_last_recomp_func : "(none)");
-      }
-      return (uint8)s_rr_tmnt4.target;
-    }
-    if (off == (int)RR_TMNT4_SCENE && value == 1u) {
-      s_rr_tmnt4.hook_stores++;
-      if (!s_rr_tmnt4.hook_reported) {
-        s_rr_tmnt4.hook_reported = true;
-        fprintf(stderr,
-                "[tmnt4] the game stored 1 to $%04X at field=%llu by %s\n",
-                RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
-                g_last_recomp_func ? g_last_recomp_func : "(none)");
-      }
-    }
-    return value;
+    return (uint8)s_rr_tmnt4.target;
+  }
+  return value;
 }
-  unsigned scene, sub;
+unsigned scene, sub;
   rr_tmnt4_load();
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
