@@ -7429,6 +7429,8 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
   }
   return value;
 }
+
+static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
     fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\n",
