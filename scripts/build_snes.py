@@ -7449,26 +7449,25 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
             RR_TMNT4_TRACE_MAX);
   }
 
-  /* During boot, keep $70 (area) at scene + 1: $00:A603 stores 1 (incrementing
-   * from 0), $00:9756 stores 0 (new-game re-init), and $00:975A stores 1
-   * (level start). Substituting stores of 0 or 1 to $70 with scene + 1
-   * ensures $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1
-   * even when $70 reads bypass the read filter in recompiled code. Only
-   * values 0 and 1 are substituted -- any other $70 store passes through,
-   * so temporary boot variables are not corrupted (no flickering). After
-   * boot (field >= 200), gameplay progression works normally. */
-  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.field < 200ull &&
+/*
+ * A store of 0 to $70 becomes `target` (scene index) so that $00:A603
+   * (LDA $70 / INC A / STA $70) derives area = target + 1. A store of 1
+   * becomes `target + 1` directly. Only values 0 and 1 are substituted;
+   * any other $70 store passes through. The field cutoff is removed
+   * because `enabled` is set from the constructor and the value check
+   * already limits intervention to boot-time re-init stores. */
+  if (off == (int)RR_TMNT4_AREA && 
       s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
     s_rr_tmnt4.hook_writes++;
     if (!s_rr_tmnt4.hook_reported) {
       s_rr_tmnt4.hook_reported = true;
       fprintf(stderr,
-              "[tmnt4] substituted store to $%04X with scene + 1 = %d at "
-              "field=%llu by %s\\\\n",
-              RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
+              "[tmnt4] substituted store to $%04X with %d at field=%llu "
+              "by %s\\\\n",
+              RR_TMNT4_AREA, value == 0u ? s_rr_tmnt4.target : s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
               g_last_recomp_func ? g_last_recomp_func : "(none)");
     }
-    return (uint8)(s_rr_tmnt4.target + 1u);
+    return (uint8)(value == 0u ? s_rr_tmnt4.target : s_rr_tmnt4.target + 1u);
   }
 
   /* A store of *one* to $1786 is the game's own decision to start at stage 1:
