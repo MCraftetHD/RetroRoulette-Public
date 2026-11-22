@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-startup-46"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-trace-47"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7307,6 +7307,7 @@ static void rr_tmnt4_dump(const char *why) {
    * table the RAM-resident engine reads at $D95A. */
   rr_tmnt4_dump_hex(f, "direct page", 0x0000, 0x0100);
   rr_tmnt4_dump_hex(f, "section arrays", 0x1780, 0x1800);
+  rr_tmnt4_dump_hex(f, "D=$1E00 candidate window", 0x1E70, 0x1E90);
   rr_tmnt4_dump_hex(f, "progress block", 0x1BE0, 0x1C00);
   rr_tmnt4_dump_hex(f, "engine table", 0xD900, 0xDA80);
   rr_tmnt4_dump_diff(f);
@@ -7410,6 +7411,41 @@ static int rr_tmnt4_traced(int off) {
  * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
  * which is what stopped the game starting when the store was substituted. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
+  /* Diagnostic only: the old $1786 assumption has no scalar hits in real
+   * play. Record physical offsets and exact interpreter PCs, including the
+   * D=$1E00 direct-page window seen in the supplied dumps. Separate budgets
+   * keep menu traffic from consuming every gameplay trace slot. */
+  if (s_rr_tmnt4.enabled) {
+    extern uint32_t g_interp816_cur_pc;
+    const unsigned pc = (unsigned)g_interp816_cur_pc & 0xFFFFFFu;
+    const unsigned mirrored_pc = pc & 0x7FFFFFu;
+    const int candidate = off == 0x0082 || off == 0x008A ||
+        off == 0x1786 || off == 0x11786 ||
+        (off >= 0x1E70 && off <= 0x1E8B) ||
+        (off >= 0x11E70 && off <= 0x11E8B);
+    const int consumer = mirrored_pc == 0x049B0Du ||
+        mirrored_pc == 0x049B36u || mirrored_pc == 0x04ADF3u ||
+        mirrored_pc == 0x029357u;
+    if (candidate || consumer) {
+      static struct { unsigned pc; int off; } seen[2][128];
+      static unsigned counts[2];
+      const unsigned phase = s_rr_tmnt4.field >= 900ull;
+      unsigned i;
+      for (i = 0; i < counts[phase]; ++i)
+        if (seen[phase][i].pc == pc && seen[phase][i].off == off) break;
+      if (i == counts[phase] && i < 128u) {
+        seen[phase][i].pc = pc;
+        seen[phase][i].off = off;
+        counts[phase]++;
+        fprintf(stderr,
+                "[tmnt4-scene-read] field=%llu pc=$%06X wram=$%05X "
+                "raw=%02X source=%s phase=%u site=%u\n",
+                s_rr_tmnt4.field, pc, (unsigned)off, (unsigned)value,
+                g_last_recomp_func ? g_last_recomp_func : "(none)",
+                phase, i);
+      }
+    }
+  }
   if (off == (int)RR_TMNT4_SCENE) {
     s_rr_tmnt4.load_hits++;
     if (s_rr_tmnt4.load_hits <= 6u)
