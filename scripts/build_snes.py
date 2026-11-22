@@ -7421,15 +7421,14 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
   }
   /* $70 (area) is 0 at boot before $00:A603 sets it. $00:A603
    * (LDA $70 / INC A / STA $70) does not run during boot, so $70 never gets
-   * initialized and stays 0 in WRAM. Answer every $70 read with scene + 1
-   * for non-zero draws so the area is consistent and the game loads the drawn
-   * scene. Index 0 keeps the game's own value (area 0 = game's own start).
+   * initialized and stays 0 in WRAM. Answer reads with scene + 1 for non-zero
+   * draws so the game loads the drawn scene's area. Index 0 keeps the game's
+   * own value (area 0 = game's own start). Only substitute when memory is 0:
+   * once the store filter has seeded $70 with scene + 1 during boot, reads
+   * return the real memory value so gameplay area progression works normally.
    * A read filter never touches memory, so this cannot repeat the 0.14.109
-   * boot-poisoning freeze. Answering unconditionally (not just when memory is
-   * 0) avoids flicker: once any store to $70 happens, memory becomes non-zero
-   * and reads would otherwise flip between the filter answer and the memory
-   * value, swapping areas every frame. */
-  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.enabled) {
+   * boot-poisoning freeze. */
+  if (off == (int)RR_TMNT4_AREA && value == 0u && s_rr_tmnt4.enabled) {
     if (s_rr_tmnt4.target > 0) {
       return (uint8)(s_rr_tmnt4.target + 1u);
     }
@@ -7458,24 +7457,24 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   }
 
 /*
- * A store of 0 to $70 becomes `target` (scene index) so that $00:A603
-   * (LDA $70 / INC A / STA $70) derives area = target + 1. A store of 1
-   * becomes `target + 1` directly. Only values 0 and 1 are substituted;
-   * any other $70 store passes through. The field cutoff is removed
-   * because `enabled` is set from the constructor and the value check
-   * already limits intervention to boot-time re-init stores. */
+ * $00:A603 (LDA $70 / INC A / STA $70) does not run during boot, so a store of
+ * 0 to $70 must become `target + 1` directly (not `target`, which relied on the
+ * INC that never happens). A store of 1 also becomes `target + 1`. Only values
+ * 0 and 1 are substituted; any other $70 store passes through. The field cutoff
+ * limits intervention to boot-time re-init stores so gameplay area progression
+ * is not overridden. */
   if (off == (int)RR_TMNT4_AREA && 
-      s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
+      s_rr_tmnt4.enabled && s_rr_tmnt4.field < 200ull && (value == 0u || value == 1u)) {
     s_rr_tmnt4.hook_writes++;
     if (!s_rr_tmnt4.hook_reported) {
       s_rr_tmnt4.hook_reported = true;
       fprintf(stderr,
               "[tmnt4] substituted store to $%04X with %d at field=%llu "
               "by %s\\\\n",
-              RR_TMNT4_AREA, value == 0u ? s_rr_tmnt4.target : s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
+              RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
               g_last_recomp_func ? g_last_recomp_func : "(none)");
     }
-    return (uint8)(value == 0u ? s_rr_tmnt4.target : s_rr_tmnt4.target + 1u);
+    return (uint8)(s_rr_tmnt4.target + 1u);
   }
 
   /* A store of *one* to $1786 is the game's own decision to start at stage 1:
@@ -7488,7 +7487,7 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * Exactly one intervention per run: the boot clear of zero (which the guest
    * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
    * write a zero are left alone, which is what keeps the game starting. */
-  if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.field < 200ull &&
+   if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.field < 200ull &&
       s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
     s_rr_tmnt4.hook_writes++;
     if (!s_rr_tmnt4.hook_reported) {
