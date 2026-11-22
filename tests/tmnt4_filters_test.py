@@ -15,12 +15,12 @@ header = r'''
 #include <stdio.h>
 #include <assert.h>
 typedef uint8_t uint8;
-#define RR_TMNT4_SCENE 0x1786
+#define RR_TMNT4_SCENE 0x82
 #define RR_TMNT4_AREA 0x70
 #define RR_TMNT4_TRACE_MAX 150
 static struct {
   unsigned load_hits, trace_n, hook_writes;
-  bool enabled, tracing, hook_reported;
+  bool enabled, tracing, hook_reported, scene_seen, scene_active;
   int target;
   unsigned long long field;
 } s_rr_tmnt4;
@@ -42,7 +42,8 @@ int main(void) {
         assert(rr_tmnt4_store_filter(0x70, value) == value);
         assert(rr_tmnt4_store_filter(0x1786, value) == value);
         assert(rr_tmnt4_store_filter(0x1788, value) == value);
-        assert(rr_tmnt4_load_filter(0x1786, value) == target);
+        assert(rr_tmnt4_load_filter(0x1786, value) == value);
+        assert(rr_tmnt4_load_filter(0x82, value) == value);
         assert(rr_tmnt4_load_filter(0x71, value) == value);
       }
     }
@@ -101,6 +102,7 @@ int main(void) {
     s_rr_tmnt4.target = target;
     s_rr_tmnt4.enabled = target >= 0;
     s_rr_tmnt4.load_hits = 0;
+    s_rr_tmnt4.scene_seen = s_rr_tmnt4.scene_active = false;
     for (unsigned field = 0; field < 4000; ++field) {
       s_rr_tmnt4.field = field;
       uint32 pad = rr_tmnt4_boot_press();
@@ -113,8 +115,20 @@ int main(void) {
     if (target <= 0) continue;
     s_rr_tmnt4.field = 180;
     assert(rr_tmnt4_boot_press() == 8);
-    assert(rr_tmnt4_load_filter(0x1786, 0) == target);
+    g_interp816_cur_pc = 0x04C501;
+    assert(rr_tmnt4_load_filter(0x82, 0x0B) == 0x0B); // demo is not a draw
+    assert(rr_tmnt4_boot_press() == 8);
+    assert(rr_tmnt4_load_filter(0x82, 0) == target);
     assert(rr_tmnt4_boot_press() == 0);
+    g_interp816_cur_pc = 0x029358;
+    assert(rr_tmnt4_load_filter(0x82, 0) == target);
+    assert(rr_tmnt4_store_filter(0x82, 0) == 0); // clear is never changed
+    assert(rr_tmnt4_load_filter(0x82, 0) == target);
+    assert(rr_tmnt4_load_filter(0x83, 0) == 0); // word high byte unchanged
+    assert(rr_tmnt4_store_filter(0x82, target + 1) == target + 1);
+    assert(rr_tmnt4_load_filter(0x82, 0) == 0); // released, no second override
+    g_interp816_cur_pc = 0x84C501;
+    assert(rr_tmnt4_load_filter(0x82, 0) == 0); // no second handoff
     s_rr_tmnt4.field = 240;
     assert(rr_tmnt4_boot_press() == 0);
     assert(rr_tmnt4_store_filter(0x70, 0) == 0);
@@ -123,6 +137,7 @@ int main(void) {
   s_rr_tmnt4.enabled = true;
   s_rr_tmnt4.target = 3;
   s_rr_tmnt4.load_hits = 0;
+  s_rr_tmnt4.scene_seen = s_rr_tmnt4.scene_active = false;
   for (unsigned phase = 0; phase < 2; ++phase) {
     s_rr_tmnt4.field = phase ? 1000 : 180;
     for (unsigned site = 0; site < 300; ++site) {
@@ -136,6 +151,11 @@ int main(void) {
   assert(s_rr_tmnt4.load_hits == 0);
   s_rr_tmnt4.field = 180;
   assert(rr_tmnt4_boot_press() == 8);
+  g_interp816_cur_pc = 0x84C501;
+  assert(rr_tmnt4_load_filter(0x82, 0) == 3);
+  assert(rr_tmnt4_load_filter(0x82, 4) == 4);
+  assert(rr_tmnt4_load_filter(0x82, 0) == 0);
+  assert(rr_tmnt4_boot_press() == 0);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
