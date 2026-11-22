@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-43"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-44"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7047,6 +7047,11 @@ typedef struct {
 
 static RrTmnt4 s_rr_tmnt4;
 
+extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
+extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
+static uint8 rr_tmnt4_load_filter(int off, uint8 value);
+static uint8 rr_tmnt4_store_filter(int off, uint8 value);
+
 /* Install both hosted filters before the guest's first instruction runs.
  * The startup path at $00:A603 reads $7E:0070 during boot to derive the
  * initial area, well before rr_tmnt4_step() (and thus the flag-based install)
@@ -7179,21 +7184,6 @@ static void rr_tmnt4_watch(void) {
   s_rr_tmnt4.w_screen = screen;
   s_rr_tmnt4.w_area = area;
 }
-
-/* The guest's scene start is a store of zero, and the code that consumes it
- * runs in the same frame -- $84:98A2 stores the zero and $84:98B4 is already
- * setting the next scene up, three instructions later. A host hook that runs
- * between fields cannot win that race: four releases proved it, the last two by
- * watching the guest's own zero arrive at field 172 with the module either
- * switched off or a field too late.
- *
- * The framework's WRAM write hook fires from inside the store itself, so the
- * run's scene is in place before the guest's next instruction reads it. The
- * hook also counts every store it sees, so the log says whether this path is
- * live at all instead of leaving it to be guessed.
- */
-extern uint8 (*g_rr_host_store_filter)(int off, uint8 value);
-extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
 
 /* ── Whole-memory dump ───────────────────────────────────────────────────
  * The overlay's DUMP MEMORY button drops a `request` file into the directory
@@ -7469,7 +7459,8 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * through startup state. The drawn scene is delivered by reads only. */
   return value;
 }
-unsigned scene, sub;
+static void rr_tmnt4_step(void) {
+  unsigned scene, sub;
   rr_tmnt4_load();
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
