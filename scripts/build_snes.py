@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-42"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-43"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7419,20 +7419,12 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
      * leaves it at 0 while the card reads SCENE 1. */
     return (uint8)s_rr_tmnt4.target;
   }
-  /* $70 (area) is 0 at boot before $00:A603 sets it. $00:A603
-   * (LDA $70 / INC A / STA $70) does not run during boot, so $70 never gets
-   * initialized and stays 0 in WRAM. Answer reads with scene + 1 for non-zero
-   * draws so the game loads the drawn scene's area. Index 0 keeps the game's
-   * own value (area 0 = game's own start). Only substitute when memory is 0:
-   * once the store filter has seeded $70 with scene + 1 during boot, reads
-   * return the real memory value so gameplay area progression works normally.
-   * A read filter never touches memory, so this cannot repeat the 0.14.109
-   * boot-poisoning freeze. */
-  if (off == (int)RR_TMNT4_AREA && value == 0u && s_rr_tmnt4.enabled) {
-    if (s_rr_tmnt4.target > 0) {
-      return (uint8)(s_rr_tmnt4.target + 1u);
-    }
-    return value;
+  /* During boot, non-zero draws must see a consistent area even when
+   * guest code increments or clears its backing byte. Answer only: never
+   * write RAM here. After boot the guest owns area progression again. */
+  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.enabled &&
+      s_rr_tmnt4.target > 0 && s_rr_tmnt4.field < 200ull) {
+    return (uint8)(s_rr_tmnt4.target + 1u);
   }
   return value;
 }
@@ -7456,15 +7448,9 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
             RR_TMNT4_TRACE_MAX);
   }
 
-/*
- * $00:A603 (LDA $70 / INC A / STA $70) does not run during boot, so $70 never
- * gets initialized and stays 0 in WRAM. Every $70 store during boot is
- * substituted with `target + 1` directly so the area is consistent regardless
- * of what `$00:A603` or any other boot code does (a compiled INC could turn
- * `target + 1` into `target + 2` and pass through a value-limited filter).
- * The field cutoff limits intervention to boot-time re-init stores so
- * gameplay area progression is not overridden. Index 0 keeps the game's own
- * start (area 0); for target > 0 we always answer `target + 1`. */
+  /* Keep non-zero boot areas consistent on stores as well as reads.
+   * Do not assume which interpreted or compiled routine writes the byte.
+   * Index zero and post-boot progression remain entirely guest-owned. */
   if (off == (int)RR_TMNT4_AREA && 
       s_rr_tmnt4.enabled && s_rr_tmnt4.field < 200ull && s_rr_tmnt4.target > 0) {
     s_rr_tmnt4.hook_writes++;
@@ -7479,30 +7465,8 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
     return (uint8)(s_rr_tmnt4.target + 1u);
   }
 
-  /* A store of *one* to $1786 is the game's own decision to start at stage 1:
-   * $84:A2D6 is LDA #$0001 / STA $1786 / STA $1870 in the new-game path, before
-   * anything derived from the stage is loaded. Replacing that value leaves every
-   * later step -- the title record at $84:ADF3, the section tables, the level
-   * data -- reading the stage the roulette drew, because the game derives all of
-   * them from this word itself.
-   *
-   * Exactly one intervention per run: the boot clear of zero (which the guest
-   * spreads over $1787-$1793 and $1BE0-$1BFF) and anything else that happens to
-   * write a zero are left alone, which is what keeps the game starting. */
-   if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.field < 200ull &&
-      s_rr_tmnt4.enabled && (value == 0u || value == 1u)) {
-    s_rr_tmnt4.hook_writes++;
-    if (!s_rr_tmnt4.hook_reported) {
-      s_rr_tmnt4.hook_reported = true;
-      fprintf(stderr,
-              "[tmnt4] substituted store of %d to $%04X with drawn scene %d at "
-              "field=%llu by %s\\\\n",
-              value, RR_TMNT4_SCENE, s_rr_tmnt4.target,
-              (unsigned long long)s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)");
-    }
-    return (uint8)s_rr_tmnt4.target;
-  }
+  /* Preserve $1786 stores, especially the boot clear that MVN spreads
+   * through startup state. The drawn scene is delivered by reads only. */
   return value;
 }
 unsigned scene, sub;
