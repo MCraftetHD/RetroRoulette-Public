@@ -2382,3 +2382,26 @@ before enabling automatic completion. The user-provided SNES and SMW memory-map
 references have not yet been validated against runtime behavior here. Until
 those checks are complete, the library's SNES builds are experimental and
 manual clear acknowledgement is the supported roulette behavior.
+
+### TMNT IV startup experiment: `rr-tmnt4-startup-46`
+
+The `20261122-165453` log exercised draws 7, 0, 0, 2, 0, 3, 4 and 8.
+None reached a scalar `$1786` read in the hosted filter. Boot block-copy
+traffic had accounted for the earlier apparent scene reads. `$70` transitions
+occurred well after field 200; its becoming nonzero is not proof of gameplay.
+
+This revision removes area read substitution entirely. For nonzero draws it
+uses the existing controller-input seam to send two-field Start taps every 60
+fields, starting at field 180 and stopping at field 3600. The first scalar scene
+read stops automatic input immediately, even between scheduled pulses. Index
+zero and untargeted games get no automatic presses. There are no automatic A
+presses, area writes, scene writes, cartridge edits, or timing/CPU redirects.
+MVN/MVP still copy unfiltered guest bytes. Scalar scene reads retain the existing
+read-only draw substitution.
+
+This is an unverified startup experiment, not evidence that a drawn stage has
+loaded. The first scene read could belong to a demo rather than a new game;
+that distinction still needs runtime confirmation. If no scene read occurs,
+automatic input expires and the log explicitly reports that loading remains
+unconfirmed. A full ROM run is needed to verify menu traversal, scene selection,
+and the absence of unexpected pauses. ROM codegen/runtime identity is unchanged.

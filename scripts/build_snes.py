@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-45"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-startup-46"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3885,6 +3885,17 @@ def patch_framework_boot_press(framework: pathlib.Path) -> None:
         path.write_text(source.replace(old, new), encoding="utf-8")
 
     replace_once(
+        "runner/src/beam_frame_driver.c",
+        """uint32 rr_boot_press(void) {
+  unsigned tap;""",
+        """uint32 rr_tmnt4_boot_press(void);
+uint32 rr_boot_press(void) {
+  unsigned tap;
+  const uint32 tmnt = rr_tmnt4_boot_press();
+  if (tmnt) return tmnt;""",
+    )
+
+    replace_once(
         "runner/src/desktop/host_main.c",
         """static uint8 g_paused, g_turbo, g_cursor = true;""",
         """/* Retro Roulette: the pad bits the hosted module presses for itself while
@@ -6977,39 +6988,10 @@ def patch_framework_block_move_filters(framework: pathlib.Path) -> None:
 
 
 def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
-    """Hosted Teenage Mutant Ninja Turtles IV: one stage per stage.
+    """Host normal controller startup and read-only scene selection.
 
-    The launcher names one stage per stage in RR_TMNT4_TARGET_STAGE and this
-    module puts it where the game reads it. The hook is the game's own stage
-    index, `$7E:1782`, read out of the exact catalogued ROM:
-
-      $84:AE00  AD 82 17     LDA $1782       the index the game dispatches on
-                C9 04 00     CMP #$0004
-                90 06        BCC  +6
-                48           PHA             stages 4 and up get a setup call
-                22 70 98 02  JSL $029870     first, with the index still in A
-                68           PLA
-                DA 0A AA     PHX / ASL / TAX
-                BF 1B AE 04  LDA $04AE1B,X   a ten-entry table, one per stage
-                FA 85 00     PLX / STA $00
-                6C 00 00     JMP ($0000)
-      $84:AE1B            ten 16-bit handlers ($ACEA, $AD0A, $AD83, $AE2F,
-                          $AE3D, $AE94, $AEA3, $AEB8, $AEE2, $AEF9)
-      $84:A402  9C 82 17    STZ $1782       "new game": the store that puts
-                9C 88 17    STZ $1788       the index at stage 1 with sub 0
-      $84:A249  CE 82 17    DEC $1782       a death walks the index back
-
-    Zero-based and ten stages long, and the game writes that zero itself when a
-    game starts. What the guest cannot be asked to do is start anywhere else, so
-    this module stores the run's stage over that zero for as long as the guest
-    still reads zero.
-
-    Why "for as long as": the guest's store runs in the middle of a field and a
-    host hook runs between fields, so the field after the store is the earliest
-    this can act -- the guest's stage-0 handler gets exactly one field, and from
-    then on the dispatcher above reads the run's stage, setup call included. The
-    module settles, and stops writing, the first time it sees the index holding
-    the run's stage.
+    Start taps request the guest's menu/new-game path for non-zero draws;
+    neither the area dispatcher nor the scene's backing RAM is overwritten.
     """
     def replace_once(relative: str, old: str, new: str) -> None:
         path = framework / relative
@@ -7036,8 +7018,8 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
  * that the same routine increments. Both are zero at the guest's own scene
  * start.
  *
- * Scalar scene reads deliver the draw; non-zero area reads are overridden
- * during boot only. Stores remain guest-owned, and MVN/MVP bypass the scalar
+ * Scalar scene reads deliver the draw; bounded Start taps request the normal
+ * new-game path. Stores remain guest-owned, and MVN/MVP bypass the scalar
  * filters so overlapping boot clears cannot spread a substituted value.
  */
 #define RR_TMNT4_SCENE       0x1786u  /* the scene the game's own code counts  */
@@ -7090,13 +7072,8 @@ extern uint8 (*g_rr_host_load_filter)(int off, uint8 value);
 static uint8 rr_tmnt4_load_filter(int off, uint8 value);
 static uint8 rr_tmnt4_store_filter(int off, uint8 value);
 
-/* Install both hosted filters before the guest's first instruction runs.
- * The startup path at $00:A603 reads $7E:0070 during boot to derive the
- * initial area, well before rr_tmnt4_step() (and thus the flag-based install)
- * runs at field 1. Installing early means $00:A603 sees the drawn scene
- * instead of the boot-cleared zero, so area = scene + 1 from the very first
- * frame. A read filter never touches memory, so this cannot repeat the
- * 0.14.109 boot-poisoning freeze. */
+/* Install observers before the guest starts. Stores are trace-only; scalar
+ * scene reads deliver the draw. Area reads and all guest RAM stay untouched. */
 #if defined(__GNUC__)
 __attribute__((constructor))
 #endif
@@ -7447,13 +7424,6 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
      * leaves it at 0 while the card reads SCENE 1. */
     return (uint8)s_rr_tmnt4.target;
   }
-  /* During boot, non-zero draws must see a consistent area even when
-   * guest code increments or clears its backing byte. Answer only: never
-   * write RAM here. After boot the guest owns area progression again. */
-  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.enabled &&
-      s_rr_tmnt4.target > 0 && s_rr_tmnt4.field < 200ull) {
-    return (uint8)(s_rr_tmnt4.target + 1u);
-  }
   return value;
 }
 
@@ -7480,6 +7450,18 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * through startup state. The drawn scene is delivered by reads only. */
   return value;
 }
+/* Use the normal controller path rather than forcing the area dispatcher.
+ * Non-zero roulette draws get bounded Start taps through title/menu startup.
+ * A scalar scene read ends automation permanently for this process. MVN/MVP
+ * do not count: their bus accesses bypass the filters. Index zero stays manual.
+ * No A presses: never inject attacks into a game that may already be running. */
+uint32 rr_tmnt4_boot_press(void) {
+  if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target <= 0 ||
+      s_rr_tmnt4.load_hits != 0u) return 0;
+  if (s_rr_tmnt4.field < 180ull || s_rr_tmnt4.field >= 3600ull) return 0;
+  return ((s_rr_tmnt4.field - 180ull) % 60ull < 2ull) ? 0x0008u : 0u;
+}
+
 static void rr_tmnt4_step(void) {
   unsigned scene, sub;
   rr_tmnt4_load();
@@ -7503,12 +7485,11 @@ static void rr_tmnt4_step(void) {
       s_rr_tmnt4.auto_dumped = true;
       rr_tmnt4_dump("boot");
     }
-    /* The area word turning non-zero is the first proof the level is real;
-     * a dump taken there is what a boot dump gets compared against. */
+    /* A dispatcher transition is diagnostic evidence, not proof of gameplay. */
     if (!s_rr_tmnt4.level_dumped && s_rr_tmnt4.field > 60ull &&
         g_snes->ram[RR_TMNT4_AREA] != 0u) {
       s_rr_tmnt4.level_dumped = true;
-      rr_tmnt4_dump("level running");
+      rr_tmnt4_dump("area dispatcher changed (not confirmed gameplay)");
     }
   }
   /* What the game actually ended up with, once it is playing: the stage word
@@ -7516,13 +7497,19 @@ static void rr_tmnt4_step(void) {
   if (!s_rr_tmnt4.level_reported && s_rr_tmnt4.field > 200ull) {
     s_rr_tmnt4.level_reported = true;
     fprintf(stderr,
-            "[tmnt4] field=%llu in play: $1786=%02X $1870=%02X $1794=%02X "
+            "[tmnt4] field=%llu startup snapshot: $1786=%02X $1870=%02X $1794=%02X "
             "$82=%02X $72=%02X $70=%02X (%u read(s) answered)\n",
             (unsigned long long)s_rr_tmnt4.field, g_snes->ram[0x1786],
             g_snes->ram[0x1870], g_snes->ram[0x1794], g_snes->ram[0x0082],
             g_snes->ram[0x0072], g_snes->ram[0x0070], s_rr_tmnt4.load_hits);
   }
   if (!s_rr_tmnt4.enabled) return;
+  if (s_rr_tmnt4.field == 180ull && s_rr_tmnt4.target > 0)
+    fprintf(stderr, "[tmnt4] trying normal startup with bounded Start taps\n");
+  if (s_rr_tmnt4.field == 3600ull && s_rr_tmnt4.target > 0 &&
+      s_rr_tmnt4.load_hits == 0u)
+    fprintf(stderr, "[tmnt4] startup taps expired without a scene read; "
+                    "automatic input stopped, scene loading unconfirmed\n");
   if (s_rr_tmnt4.field == 900ull && s_rr_tmnt4.load_hits == 0u)
     fprintf(stderr,
             "[tmnt4] 900 fields in and nothing has read $%04X yet: the stage "
@@ -7564,12 +7551,8 @@ static void rr_tmnt4_step(void) {
 
 
 def rr_tmnt4_area_patch_bytes(data: bytearray) -> bool:
-    # No ROM patch is needed for TMNT IV area selection. The hosted read filter
-    # answers $7E:1786 reads with the drawn scene index (for the card), and
-    # answers $7E:0070 reads of 0 (boot state) with the drawn scene index so
-    # that $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1. The
-    # store filter keeps $7E:1786 and $7E:0070 at the drawn scene during boot.
-    # No ROM bytes need to change.
+    # Selection is hosted: normal controller startup, then scalar scene reads.
+    # Keep codegen and runtime cartridge bytes identical.
     return True
 
 
