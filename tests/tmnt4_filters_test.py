@@ -79,7 +79,8 @@ stubs = r'''
 #include <string.h>
 typedef uint8_t uint8;
 typedef uint32_t uint32;
-static struct { uint8_t *ram; } *g_snes;
+typedef struct { uint8_t *ram; } FakeSnes;
+static FakeSnes *g_snes;
 static struct {
   unsigned A, X, Y, S, D, DB, PB, P, m_flag, x_flag;
 } g_cpu;
@@ -161,6 +162,30 @@ int main(void) {
   assert(rr_tmnt4_load_filter(0x82, 4) == 4);
   assert(rr_tmnt4_load_filter(0x82, 0) == 0);
   assert(rr_tmnt4_boot_press() == 0);
+  // Input is handed back before the later menus, not after a turtle timeout.
+  uint8_t ram[0x20000] = {0};
+  FakeSnes snes = {ram};
+  g_snes = &snes;
+  s_rr_tmnt4.scene_seen = false;
+  s_rr_tmnt4.manual_menu = false;
+  s_rr_tmnt4.field = 180;
+  ram[0x70] = 4;
+  assert(rr_tmnt4_boot_press() == 8);
+  ram[0x70] = 25; // earlier title transition must not consume manual handoff
+  assert(rr_tmnt4_boot_press() == 8);
+  ram[0x70] = 5;
+  assert(rr_tmnt4_boot_press() == 0);
+  assert(s_rr_tmnt4.manual_menu);
+  for (unsigned field = 180; field < 5000; ++field) {
+    s_rr_tmnt4.field = field;
+    ram[0x70] = (field & 1) ? 4 : 8;
+    assert(rr_tmnt4_boot_press() == 0); // cannot resume on menu backtracking
+  }
+  assert(!s_rr_tmnt4.scene_seen); // manual selection does not spend scene draw
+  g_interp816_cur_pc = 0x04C501;
+  assert(rr_tmnt4_load_filter(0x82, 0) == 3);
+  assert(s_rr_tmnt4.scene_seen); // draw applies after manual turtle confirmation
+  assert(ram[0x82] == 0); // read-only scene selection
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:

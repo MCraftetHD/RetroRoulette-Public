@@ -2005,7 +2005,7 @@ public:
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
                 // the clear is the player's to acknowledge.
-                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; manual clear remains available").arg(stage.gameLevel + 1));
+                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; choose mode/turtle normally · manual clear available").arg(stage.gameLevel + 1));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -2112,7 +2112,7 @@ public:
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else if (games_.at(stage.gameIndex).title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1)
-                    statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; manual clear remains available").arg(stage.gameLevel + 1));
+                    statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; choose mode/turtle normally · manual clear available").arg(stage.gameLevel + 1));
                 else if (games_.at(stage.gameIndex).console == "SNES") {
                     const auto& snesGame = games_.at(stage.gameIndex);
                     const bool hosted = snesGame.title == "Super Mario World" ||

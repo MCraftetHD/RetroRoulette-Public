@@ -2505,3 +2505,21 @@ made. Compiled C module tests cover all draws, enable/disable, setup/gameplay
 arming, rejected values, one-shot reporting, progression, and paused input
 polls. Full framework patch application and DKC regression tests pass. The Qt
 launcher cannot be compiled in the current sandbox (Qt/pkg-config unavailable).
+
+### Player-owned turtle selection (`rr-tmnt4-turtle-select-50`)
+
+Stop automatic Start presses at the earliest later-menu dispatcher state in
+the observed `4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 12` sequence. The player handles
+mode selection and turtle confirmation; no more automatic Start presses can
+confirm the default Leo or resume after returning to an earlier menu. State
+25, the earlier title transition, does not trigger this handoff. This deliberately
+hands control back before the exact character-selection screen rather than
+assuming which later state corresponds to its confirmation step.
+
+The player can choose a different turtle with the game's normal controls.
+There is no launcher-imposed selection timeout (any native game countdown is
+unchanged). The existing read-only scene handoff remains armed for when the
+player confirms their choice, even beyond the automatic-input timeout. Index
+zero, the chosen scene, ROM/RAM ownership and experimental clear detection are
+unchanged. Tests verify permanent input release on later-menu entry, backtracking,
+long waits, early-title transitions, and scene selection after manual confirmation.
