@@ -2405,3 +2405,35 @@ that distinction still needs runtime confirmation. If no scene read occurs,
 automatic input expires and the log explicitly reports that loading remains
 unconfirmed. A full ROM run is needed to verify menu traversal, scene selection,
 and the absence of unexpected pauses. ROM codegen/runtime identity is unchanged.
+
+### Scene-read tracing after working navigation (`rr-tmnt4-scene-trace-47`)
+
+The user confirmed controller navigation and gameplay work with revision 46,
+but only scene 1 loads. The new log still has no scalar `$1786` hits. Preserve
+that working startup behavior while identifying the actual selector.
+
+The user supplied these original bytes at headerless file offset `$217B0`:
+
+```
+20 a0 10 00 94 22 74 1c a9 00 02 9d 2e 00 6b 0a
+ a8 b9 a6 d6 e0 80 1a d0 04 8d c8 05 6b 8d a8 06
+```
+
+At `$04:97B8` the sequence is `LDA #$0200 / STA $002E,X / RTL`
+(in 16-bit accumulator mode). The libretro start-level cheat bytes decoded as
+`$97BA=index, $97BB=$85, $97BC=$81, $97BD=$00` would introduce a BRK when
+executed with that alignment. Do not apply these blindly or claim the snippet
+establishes a scene variable.
+
+Revision 47 adds observation only, not another selection override. Scalar reads
+of candidate `$82/$8A/$1786` locations and the `$1E70-$1E8B` direct-page window
+(including the `$7F` counterparts), plus reads at the previously hypothesized
+consumer PCs, record exact interpreter PC, physical WRAM offset, raw byte,
+caller, and field. Two budgets of 128 distinct PC/address pairs (before/after
+field 900) limit output and reserve room after menu startup. AOT accesses rely
+on the caller label rather than the interpreter PC. These diagnostic reads do
+not count as a scene hit or stop automatic navigation. Block copies still bypass
+the filter. Memory dumps also label the `$1E70` window explicitly.
+
+Next evidence needed: `[tmnt4-scene-read]` lines through the actual scene card
+and gameplay. No scene-selection fix is claimed by this diagnostic revision.

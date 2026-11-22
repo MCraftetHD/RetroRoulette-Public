@@ -24,6 +24,7 @@ static struct {
   int target;
   unsigned long long field;
 } s_rr_tmnt4;
+uint32_t g_interp816_cur_pc;
 static const char *g_last_recomp_func;
 static int rr_tmnt4_traced(int off) { (void)off; return 0; }
 '''
@@ -93,6 +94,7 @@ startup_main = r'''
 uint8 (*g_rr_host_store_filter)(int, uint8);
 uint8 (*g_rr_host_load_filter)(int, uint8);
 const char *g_last_recomp_func;
+uint32_t g_interp816_cur_pc;
 int main(void) {
   for (int target = -1; target < 10; ++target) {
     unsigned pulses = 0;
@@ -118,6 +120,22 @@ int main(void) {
     assert(rr_tmnt4_store_filter(0x70, 0) == 0);
     assert(rr_tmnt4_load_filter(0x70, 0) == 0);
   }
+  s_rr_tmnt4.enabled = true;
+  s_rr_tmnt4.target = 3;
+  s_rr_tmnt4.load_hits = 0;
+  for (unsigned phase = 0; phase < 2; ++phase) {
+    s_rr_tmnt4.field = phase ? 1000 : 180;
+    for (unsigned site = 0; site < 300; ++site) {
+      g_interp816_cur_pc = 0x800000 + site;
+      for (unsigned repeat = 0; repeat < 3; ++repeat) {
+        assert(rr_tmnt4_load_filter(0x1E82, 7) == 7);
+        assert(rr_tmnt4_load_filter(0x11E82, 8) == 8);
+      }
+    }
+  }
+  assert(s_rr_tmnt4.load_hits == 0);
+  s_rr_tmnt4.field = 180;
+  assert(rr_tmnt4_boot_press() == 8);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -129,5 +147,10 @@ with tempfile.TemporaryDirectory() as tmp:
     import os
     env = os.environ.copy()
     env.pop('RR_TMNT4_TARGET_STAGE', None)
-    subprocess.run([str(exe)], check=True, capture_output=True, env=env)
-print('TMNT controller-startup regression tests passed')
+    result = subprocess.run([str(exe)], check=True, capture_output=True, env=env)
+    import re
+    traces = re.findall(r'\[tmnt4-scene-read\][^\n]*', result.stderr.decode())
+    assert len(traces) == 256, len(traces)
+    assert sum('phase=0 ' in line for line in traces) == 128
+    assert sum('phase=1 ' in line for line in traces) == 128
+print('TMNT controller-startup and bounded read-trace regression tests passed')
