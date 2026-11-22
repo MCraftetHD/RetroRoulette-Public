@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-51"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-52"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7526,8 +7526,11 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   return value;
 }
 /* Navigate up to turtle selection, wait for the player, then continue.
- * $70 menu sequence: title 4, mode 5/6, character selection 7, transition
- * 8/9, gameplay 12. No writes to the selected turtle, controller or RAM.
+ * Observed $70 menu sequence in runtime logs:
+ *   0/1: logos/intro, 2: title & mode menu, 3: character selection,
+ *   25 ($19): post-confirm scene setup ($04:C501), 4: scene card ($02:9358).
+ * Gameplay stops input permanently on observed $04:80F3 read (gameplay_seen)
+ * or post-scene area 12. No writes to the selected turtle, controller or RAM.
  * ROM/scene selection remains independent of this input state machine. */
 uint32 rr_tmnt4_boot_press(void) {
   unsigned area;
@@ -7535,22 +7538,24 @@ uint32 rr_tmnt4_boot_press(void) {
   if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target < 0 ||
       s_rr_tmnt4.startup_done) return 0;
   area = (g_snes && g_snes->ram) ? g_snes->ram[RR_TMNT4_AREA] : 0u;
-  if (area == 12u) {
+  if (s_rr_tmnt4.gameplay_seen || (s_rr_tmnt4.scene_seen && area == 12u)) {
     s_rr_tmnt4.startup_done = true;
     s_rr_tmnt4.manual_menu = false;
+    fprintf(stderr, "[tmnt4] gameplay started; automatic Start stopped\n");
     return 0;
   }
-  if (area == 7u) {
+  if (area == 3u && !s_rr_tmnt4.scene_seen) {
     if (!s_rr_tmnt4.manual_menu)
       fprintf(stderr, "[tmnt4] choose your turtle; automatic Start paused\n");
     s_rr_tmnt4.manual_menu = true;
     return 0;
   }
   if (s_rr_tmnt4.manual_menu) {
-    /* Only a forward character-confirmation transition resumes input.
-     * Going back to earlier menus is not confirmation. Leave a release gap
-     * so the player's confirming Start cannot blend into an automatic hold. */
-    if (area != 8u && area != 9u) return 0;
+    /* Only a forward post-turtle transition resumes automatic menus.
+     * Returning to earlier menus (area 0..2) is not confirmation. Leave a
+     * release gap so the player's confirming Start cannot blend into an
+     * automatic hold. */
+    if (area != 25u && area != 4u && !s_rr_tmnt4.scene_seen) return 0;
     s_rr_tmnt4.manual_menu = false;
     s_rr_tmnt4.press_origin = s_rr_tmnt4.field + 12ull;
     fprintf(stderr, "[tmnt4] turtle confirmed; resuming automatic menus\n");
@@ -7608,7 +7613,8 @@ static void rr_tmnt4_step(void) {
   if (s_rr_tmnt4.field ==
           (s_rr_tmnt4.press_origin ? s_rr_tmnt4.press_origin : 180ull) + 3420ull &&
       s_rr_tmnt4.target >= 0 && !s_rr_tmnt4.startup_done &&
-      !s_rr_tmnt4.manual_menu && s_rr_tmnt4.load_hits == 0u)
+      !s_rr_tmnt4.manual_menu && !s_rr_tmnt4.scene_seen &&
+      s_rr_tmnt4.load_hits == 0u)
     fprintf(stderr, "[tmnt4] startup taps expired without a scene read; "
                     "automatic input stopped, scene loading unconfirmed\n");
   if (s_rr_tmnt4.field == 900ull && s_rr_tmnt4.load_hits == 0u)

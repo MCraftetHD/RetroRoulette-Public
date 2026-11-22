@@ -2547,3 +2547,33 @@ cover mode navigation, unlimited launcher wait, backing out, confirmation,
 release gap, resumed taps after timeout-length waits, scene handoff independence,
 and permanent input stop at gameplay. No RAM/character writes, scene selection
 changes, or completion-detector changes are introduced.
+
+### Verified turtle-select state alignment (`rr-tmnt4-menu-resume-52`)
+
+Runtime trace `retro-roulette-20261122-181931.log` proved that revision 51's
+inferred `4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 12` menu labels did not match actual
+execution: `$7E:0070` (`area`) progressed `0` (Konami/Mirage logos, fields
+`0..478`) -> `1` (1-field transition, `479`) -> `2` (title screen at `$7E:0072=4`
+and mode menu at `$7E:0072=5..7`, `480..645`) -> `3` (character selection
+fading in `$7E:0072=0..5`, live at `6` from `716`, confirmed to `14/15` on the
+automatic Start pulse at `720..727`) -> `25` (`$19`, post-confirm scene setup
+with `$04:C501` handoff at `754`) -> `4` (Scene 1 card with `$02:9305`/`$02:9358`
+at `755..872+`). Because `$70` never reached `7` before confirmation, automatic
+Start never paused and confirmed Leonardo immediately.
+
+`rr_tmnt4_boot_press()` now follows the verified runtime sequence:
+- Automate Start taps through logos/intro (`$70=0,1`) and title/mode selection
+  (`$70=2`), including drawn index 0.
+- Pause automatic Start as soon as character selection (`$70=3` prior to
+  `$04:C501` scene setup) is entered, with no launcher timeout.
+- Stay paused if the player backs out to earlier menus (`$70=0..2`), and resume
+  with a 12-field release gap and fresh 3420-field clock only on forward
+  post-turtle confirmation (`$70=25`, `$70=4`, or `scene_seen`).
+- Stop automatic input permanently once gameplay begins (`gameplay_seen` from
+  the observed `$04:80F3` selector read, or post-scene `$70=12`), preserving
+  the existing read-only `$0082` handoff and experimental clear detector.
+
+Compiled C regression tests verify the updated state machine, scene handoff,
+read-trace budget, and experimental completion guard. End-to-end interactive
+turtle selection, resumed post-confirm progression, and gameplay stop still
+require an actual ROM run.

@@ -165,46 +165,67 @@ int main(void) {
   uint8_t ram[0x20000] = {0};
   FakeSnes snes = {ram};
   g_snes = &snes;
-  s_rr_tmnt4.scene_seen = false;
-  s_rr_tmnt4.manual_menu = false;
-  s_rr_tmnt4.field = 180;
-  for (unsigned area = 4; area <= 6; ++area) {
-    ram[0x70] = area;
-    assert(rr_tmnt4_boot_press() == 8); // automate title AND mode selection
+  for (int idx = 0; idx <= 3; idx += 3) {
+    s_rr_tmnt4.target = idx;
+    s_rr_tmnt4.enabled = true;
+    s_rr_tmnt4.scene_seen = false;
+    s_rr_tmnt4.scene_active = false;
+    s_rr_tmnt4.gameplay_seen = false;
+    s_rr_tmnt4.manual_menu = false;
+    s_rr_tmnt4.startup_done = false;
+    s_rr_tmnt4.press_origin = 0;
+    s_rr_tmnt4.load_hits = 0;
+    s_rr_tmnt4.field = 180;
+    for (unsigned area = 0; area <= 2; ++area) {
+      ram[0x70] = area;
+      assert(rr_tmnt4_boot_press() == 8); // automate logos, title AND mode selection
+    }
+    ram[0x70] = 3; // character selection (entered even mid-pulse)
+    for (unsigned field = 646; field < 10000; ++field) {
+      s_rr_tmnt4.field = field;
+      assert(rr_tmnt4_boot_press() == 0); // no launcher selection timeout
+    }
+    assert(s_rr_tmnt4.manual_menu);
+    ram[0x70] = 2; // backing out to mode/title menu is not confirming
+    assert(rr_tmnt4_boot_press() == 0);
+    ram[0x70] = 0;
+    assert(rr_tmnt4_boot_press() == 0);
+    ram[0x70] = 3;
+    assert(rr_tmnt4_boot_press() == 0);
+    ram[0x70] = 25; // post-confirm scene setup transition after a long wait
+    assert(rr_tmnt4_boot_press() == 0);
+    assert(!s_rr_tmnt4.manual_menu);
+    g_interp816_cur_pc = 0x04C501;
+    assert(rr_tmnt4_load_filter(0x82, 0) == idx);
+    assert(s_rr_tmnt4.scene_seen);
+    assert(ram[0x82] == 0);
+    s_rr_tmnt4.field = 10011; // 12-field release gap -> fresh clock at 10011
+    assert(rr_tmnt4_boot_press() == 8);
+    s_rr_tmnt4.field = 10019;
+    assert(rr_tmnt4_boot_press() == 0);
+    ram[0x70] = 4; // scene card
+    s_rr_tmnt4.field = 10071;
+    assert(rr_tmnt4_boot_press() == 8);
+    ram[0x70] = 3; // post-scene area 3 does not re-enter turtle pause
+    assert(rr_tmnt4_boot_press() == 8);
+    ram[0x70] = 4;
+    if (idx == 0) {
+      g_interp816_cur_pc = 0x0480F3; // verified gameplay selector read
+      assert(rr_tmnt4_load_filter(0x82, 0) == 0);
+      assert(s_rr_tmnt4.gameplay_seen);
+      assert(rr_tmnt4_boot_press() == 0);
+      assert(s_rr_tmnt4.startup_done);
+      assert(rr_tmnt4_store_filter(0x82, 0x0B) == 0x0B); // even if gameplay_seen clears
+      assert(!s_rr_tmnt4.gameplay_seen);
+    } else {
+      ram[0x70] = 12; // post-scene area 12 gameplay stop
+      assert(rr_tmnt4_boot_press() == 0);
+      assert(s_rr_tmnt4.startup_done);
+    }
+    ram[0x70] = 2;
+    s_rr_tmnt4.field += 60;
+    assert(rr_tmnt4_boot_press() == 0); // no reactivation after gameplay
   }
-  ram[0x70] = 25;
-  assert(rr_tmnt4_boot_press() == 8); // earlier transition is not gameplay
-  ram[0x70] = 7;
-  for (unsigned field = 180; field < 10000; ++field) {
-    s_rr_tmnt4.field = field;
-    assert(rr_tmnt4_boot_press() == 0); // no launcher selection timeout
-  }
-  assert(s_rr_tmnt4.manual_menu);
-  ram[0x70] = 5; // backing out is not confirming
-  assert(rr_tmnt4_boot_press() == 0);
-  ram[0x70] = 7;
-  assert(rr_tmnt4_boot_press() == 0);
-  ram[0x70] = 8; // native confirmation transition, after a long wait
-  assert(rr_tmnt4_boot_press() == 0);
-  assert(!s_rr_tmnt4.manual_menu);
-  s_rr_tmnt4.field = 10011;
-  assert(rr_tmnt4_boot_press() == 8); // fresh clock after release gap
-  s_rr_tmnt4.field = 10019;
-  assert(rr_tmnt4_boot_press() == 0);
-  ram[0x70] = 9;
-  s_rr_tmnt4.field = 10071;
-  assert(rr_tmnt4_boot_press() == 8);
-  g_interp816_cur_pc = 0x04C501;
-  assert(rr_tmnt4_load_filter(0x82, 0) == 3);
-  assert(s_rr_tmnt4.scene_seen);
-  assert(rr_tmnt4_boot_press() == 8); // scene handoff does not interrupt menus
-  assert(ram[0x82] == 0);
-  ram[0x70] = 12;
-  assert(rr_tmnt4_boot_press() == 0);
-  assert(s_rr_tmnt4.startup_done);
-  ram[0x70] = 4;
-  s_rr_tmnt4.field += 60;
-  assert(rr_tmnt4_boot_press() == 0); // no reactivation after gameplay
 
 }
 '''
