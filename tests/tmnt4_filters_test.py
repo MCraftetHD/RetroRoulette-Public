@@ -7,7 +7,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[1]
 source = (root / 'scripts/build_snes.py').read_text()
 start = source.index('static uint8 rr_tmnt4_load_filter(int off, uint8 value) {')
-end = source.index('\nstatic void rr_tmnt4_step(void) {', start)
+end = source.index('\n/* Use the normal controller path', start)
 filters = source[start:end]
 header = r'''
 #include <stdint.h>
@@ -36,7 +36,7 @@ int main(void) {
     for (unsigned f = 0; f < sizeof fields / sizeof *fields; ++f) {
       s_rr_tmnt4.field = fields[f];
       for (int value = 0; value < 256; ++value) {
-        int expected = target > 0 && fields[f] < 200 ? target + 1 : value;
+        int expected = value;
         assert(rr_tmnt4_load_filter(0x70, value) == expected);
         assert(rr_tmnt4_store_filter(0x70, value) == value);
         assert(rr_tmnt4_store_filter(0x1786, value) == value);
@@ -74,6 +74,7 @@ stubs = r'''
 #include <stdlib.h>
 #include <string.h>
 typedef uint8_t uint8;
+typedef uint32_t uint32;
 static struct { uint8_t *ram; } *g_snes;
 static struct {
   unsigned A, X, Y, S, D, DB, PB, P, m_flag, x_flag;
@@ -85,3 +86,48 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-std=c99', '-Werror=implicit-function-declaration',
                     '-Werror=implicit-int', '-fsyntax-only', str(c)], check=True)
 print('Whole TMNT module compile check passed')
+
+# Drive startup using the real module, with the same pad hook wrapper the
+# framework installs. No ROM, RAM seeding, or wall-clock deadline is involved.
+startup_main = r'''
+uint8 (*g_rr_host_store_filter)(int, uint8);
+uint8 (*g_rr_host_load_filter)(int, uint8);
+const char *g_last_recomp_func;
+int main(void) {
+  for (int target = -1; target < 10; ++target) {
+    unsigned pulses = 0;
+    s_rr_tmnt4.target = target;
+    s_rr_tmnt4.enabled = target >= 0;
+    s_rr_tmnt4.load_hits = 0;
+    for (unsigned field = 0; field < 4000; ++field) {
+      s_rr_tmnt4.field = field;
+      uint32 pad = rr_tmnt4_boot_press();
+      int active = target > 0 && field >= 180 && field < 3600;
+      uint32 expected = active && (field - 180) % 60 < 2 ? 8 : 0;
+      assert(pad == expected);
+      if (pad && field % 60 == 0) pulses++;
+    }
+    assert(pulses == (target > 0 ? 57u : 0u));
+    if (target <= 0) continue;
+    s_rr_tmnt4.field = 180;
+    assert(rr_tmnt4_boot_press() == 8);
+    assert(rr_tmnt4_load_filter(0x1786, 0) == target);
+    assert(rr_tmnt4_boot_press() == 0);
+    s_rr_tmnt4.field = 240;
+    assert(rr_tmnt4_boot_press() == 0);
+    assert(rr_tmnt4_store_filter(0x70, 0) == 0);
+    assert(rr_tmnt4_load_filter(0x70, 0) == 0);
+  }
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    c = pathlib.Path(tmp) / 'startup.c'
+    exe = pathlib.Path(tmp) / 'startup'
+    c.write_text('#include <assert.h>\n' + stubs + module + startup_main)
+    subprocess.run(['cc', '-std=c99', '-Werror=implicit-function-declaration',
+                    '-Werror=implicit-int', str(c), '-o', str(exe)], check=True)
+    import os
+    env = os.environ.copy()
+    env.pop('RR_TMNT4_TARGET_STAGE', None)
+    subprocess.run([str(exe)], check=True, capture_output=True, env=env)
+print('TMNT controller-startup regression tests passed')

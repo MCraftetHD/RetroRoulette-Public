@@ -113,12 +113,8 @@ bool applyDonkeyKongClassicsHeaderFix(std::vector<std::uint8_t>& rom) {
 }
 
 bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom) {
-    // No ROM patch is needed for TMNT IV area selection. The hosted read filter
-    // answers $7E:1786 reads with the drawn scene index (for the card), and
-    // answers $7E:0070 reads of 0 (boot state) with the drawn scene index so
-    // that $00:A603 (LDA $70 / INC A / STA $70) derives area = scene + 1. The
-    // store filter keeps $7E:1786 and $7E:0070 at the drawn scene during boot.
-    // No ROM bytes need to change.
+    // Hosted selection uses normal controller startup and scalar scene reads.
+    // Keep runtime bytes identical to the cartridge used for code generation.
     (void)rom;
     return true;
 }
