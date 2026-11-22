@@ -3609,14 +3609,10 @@ private:
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
-                // The scene the roulette drew in makeRun, applied by the hosted
-                // module: RR_TMNT4_TARGET_STAGE is the game's own scene number
-                // ($7E:1786), zero-based over the ten scene records the game
-                // selects out of the table at $81:F429. Index 0 is the game's
-                // own start, and it is in the pool with the others: drawing it
-                // simply leaves the game's start alone, which is why an
-                // out-of-range value is never turned into an index here. The
-                // names are the records' own text, in table order.
+                // Zero-based draw. The hosted module preserves normal menu
+                // navigation, then answers the observed $0082 setup selector
+                // reads without altering boot RAM or the cartridge image.
+                // Index zero leaves the game entirely in charge of its start.
                 static const char* const kTmnt4Stages[] = {
                     "Big Apple, 3 A.M.", "Alleycat Blues", "Sewer Surfin'",
                     "Technodrome: Let's Kick Shell!",

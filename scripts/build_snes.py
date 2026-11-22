@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-trace-47"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-handoff-48"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7011,18 +7011,16 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
  * catalogued ROM -- see docs/SNES_PORT_STATUS.md ("Hosted TMNT IV") for the
  * instruction that establishes each one.
  *
- * The scene is $7E:1786. $84:9AD8 increments it to advance the game, $84:9B0D
- * feeds it to the level setup as the scene number, $84:9B36 compares it, and
- * $84:ADF3 copies it into the direct-page index that selects the "SCENE n"
- * record out of the ten-entry table at $81:F429. $7E:1788 is the sub-scene
- * that the same routine increments. Both are zero at the guest's own scene
- * start.
+ * Live revision-47 traces identify $7E:0082 reads at $04:C501 before the
+ * scene card, then $02:9358 and gameplay consumers. The former $1786
+ * hypothesis never gets a scalar read in those runs. Other watched addresses
+ * below remain diagnostics, not asserted scene selectors.
  *
  * Scalar scene reads deliver the draw; bounded Start taps request the normal
  * new-game path. Stores remain guest-owned, and MVN/MVP bypass the scalar
  * filters so overlapping boot clears cannot spread a substituted value.
  */
-#define RR_TMNT4_SCENE       0x1786u  /* the scene the game's own code counts  */
+#define RR_TMNT4_SCENE       0x0082u  /* observed scalar scene selector       */
 #define RR_TMNT4_SUB         0x1788u  /* the sub-scene beside it               */
 #define RR_TMNT4_STATE       0x1782u  /* the state $84:AE00 dispatches on      */
 #define RR_TMNT4_MODE        0x1784u  /* the mode $84:AA16 dispatches on       */
@@ -7044,6 +7042,8 @@ typedef struct {
   bool filter_set;             /* the store filter has been installed       */
   bool load_set;               /* the read filter has been installed         */
   unsigned load_hits;          /* reads answered with the drawn stage        */
+  bool scene_seen;             /* one setup handoff per process              */
+  bool scene_active;           /* guest still has its initial zero selector  */
   bool tracing;                /* recording the guest's own scene start     */
   unsigned trace_n;            /* stores recorded so far                    */
   unsigned dumps;               /* memory dumps written this run            */
@@ -7123,7 +7123,7 @@ static void rr_tmnt4_load(void) {
   s_rr_tmnt4.last_scene = 0xFFu;
   if (s_rr_tmnt4.enabled)
     fprintf(stderr,
-            "[tmnt4] scene index %d of %d requested: readers of $1786 will see "
+            "[tmnt4] scene index %d of %d requested: setup reads of $0082 will select "
             "%d\n",
             s_rr_tmnt4.target, RR_TMNT4_SCENE_LAST + 1, s_rr_tmnt4.target);
 }
@@ -7402,14 +7402,10 @@ static int rr_tmnt4_traced(int off) {
   }
 }
 
-/* The stage word is read, not stored. $84:ADF3 is `LDA $1786 / STA $0082`, the
- * title record and everything derived from the stage hang off reads like it, and
- * a whole run contains a single store to the address -- the boot clear. So the
- * drawn stage is delivered on the read side, where it decides something, and
- * memory keeps the game's own value. The block-move guard bypasses filters
- * in both execution tiers, so the clear-and-spread still copies the game's
- * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
- * which is what stopped the game starting when the store was substituted. */
+/* The live trace reaches $04:C501 -> $82 before the scene card, then
+ * $02:9305/$02:9358 and gameplay readers of the same physical byte. The old
+ * $1786 hypothesis never receives a scalar read. Arm only at the observed
+ * setup read: boot, menus and demos are not reasons to seed guest memory. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
   /* Diagnostic only: the old $1786 assumption has no scalar hits in real
    * play. Record physical offsets and exact interpreter PCs, including the
@@ -7446,24 +7442,39 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
       }
     }
   }
-  if (off == (int)RR_TMNT4_SCENE) {
-    s_rr_tmnt4.load_hits++;
-    if (s_rr_tmnt4.load_hits <= 6u)
+  if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.enabled &&
+      s_rr_tmnt4.target > 0) {
+    extern uint32_t g_interp816_cur_pc;
+    const unsigned pc = (unsigned)g_interp816_cur_pc & 0x7FFFFFu;
+    if (!s_rr_tmnt4.scene_seen && value == 0u && pc == 0x04C501u) {
+      s_rr_tmnt4.scene_seen = true;
+      s_rr_tmnt4.scene_active = true;
       fprintf(stderr,
-              "[tmnt4] read of $%04X at field=%llu by %s answers %d (memory holds "
-              "%d)\\n",
-              RR_TMNT4_SCENE, (unsigned long long)s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)",
-              s_rr_tmnt4.target, value);
-    if (!s_rr_tmnt4.enabled) return value;
-    /* $1786 is the scene's own number, zero-based: a whole stage of normal play
-     * leaves it at 0 while the card reads SCENE 1. */
-    return (uint8)s_rr_tmnt4.target;
+              "[tmnt4] scene handoff at pc=$%06X field=%llu: "
+              "$0082 reads answer drawn index %d; RAM unchanged\n",
+              (unsigned)g_interp816_cur_pc, s_rr_tmnt4.field, s_rr_tmnt4.target);
+    }
+    if (s_rr_tmnt4.scene_active) {
+      if (value != 0u) {
+        s_rr_tmnt4.scene_active = false;
+        fprintf(stderr, "[tmnt4] scene handoff released: guest selector=%u\n",
+                (unsigned)value);
+      } else {
+        s_rr_tmnt4.load_hits++;
+        return (uint8)s_rr_tmnt4.target;
+      }
+    }
   }
   return value;
 }
 
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
+  /* Do not pin later stage progression. The store remains unchanged. */
+  if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.scene_active && value != 0u) {
+    s_rr_tmnt4.scene_active = false;
+    fprintf(stderr, "[tmnt4] scene handoff released by guest store=%u\n",
+            (unsigned)value);
+  }
   if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
       rr_tmnt4_traced(off)) {
     fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\\n",
@@ -7488,12 +7499,12 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
 }
 /* Use the normal controller path rather than forcing the area dispatcher.
  * Non-zero roulette draws get bounded Start taps through title/menu startup.
- * A scalar scene read ends automation permanently for this process. MVN/MVP
+ * The scene setup handoff ends automation permanently for this process. MVN/MVP
  * do not count: their bus accesses bypass the filters. Index zero stays manual.
  * No A presses: never inject attacks into a game that may already be running. */
 uint32 rr_tmnt4_boot_press(void) {
   if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target <= 0 ||
-      s_rr_tmnt4.load_hits != 0u) return 0;
+      s_rr_tmnt4.scene_seen) return 0;
   if (s_rr_tmnt4.field < 180ull || s_rr_tmnt4.field >= 3600ull) return 0;
   return ((s_rr_tmnt4.field - 180ull) % 60ull < 2ull) ? 0x0008u : 0u;
 }

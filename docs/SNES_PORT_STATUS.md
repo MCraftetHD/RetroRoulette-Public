@@ -2437,3 +2437,34 @@ the filter. Memory dumps also label the `$1E70` window explicitly.
 
 Next evidence needed: `[tmnt4-scene-read]` lines through the actual scene card
 and gameplay. No scene-selection fix is claimed by this diagnostic revision.
+
+### Observed selector handoff (`rr-tmnt4-scene-handoff-48`)
+
+The `20261122-174318` trace supplies the first actual scalar selector path:
+
+```
+field=754 pc=$04C501 wram=$00082 raw=00
+field=763 pc=$029305 wram=$00082 raw=00
+field=797 pc=$029358 wram=$00082 raw=00
+field=959 pc=$0480F3 wram=$00082 raw=00
+```
+
+Other reads of `$82` span scene-card and gameplay routines. A later run also
+reads `$82=$0B`, so it must not be treated as an unconditional 0..9 override.
+The old `$1786` assumptions above are superseded by this runtime evidence.
+
+Revision 48 arms one read-only handoff on physical `$7E:0082 == 0`, at the
+observed interpreter PC `$04:C501` (including its `$84` mirror). It does not
+arm on elapsed time, block copies, other addresses/PCs, or nonzero demo values.
+Once armed, zero reads of `$82` answer the nonzero draw, including both setup
+and gameplay consumers. A nonzero guest scene read or store releases the
+handoff permanently; no later zero can re-arm it. A guest increment can read
+the substituted selector and store the resulting next scene normally. Index
+zero and untargeted games pass through unchanged. Automatic Start input stops
+on the handoff, not on unrelated diagnostic reads.
+
+No stores are changed, no memory is written by the read filter, and codegen
+and runtime ROM bytes remain identical. Navigation and block-copy behavior
+are unchanged. Tests exercise arming, mirrors, demo exclusion, high-byte and
+other-address passthrough, all ten draws, guest progression/release, and input
+cessation. Actual nonzero scene loading still requires runtime validation.
