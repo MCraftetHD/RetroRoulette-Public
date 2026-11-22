@@ -7419,15 +7419,21 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
      * leaves it at 0 while the card reads SCENE 1. */
     return (uint8)s_rr_tmnt4.target;
   }
-  /* During boot, $70 (area) is 0 before $00:A603 sets it. $00:A603
-   * (LDA $70 / INC A / STA $70) does not appear to run during boot (no $70
-   * stores appear in the store trace), so answer reads with scene + 1 directly
-   * so the game loads the drawn scene's area. Index 0 keeps area 0
-   * (game's own start). Once $70 is non-zero, answer with the real value so
-   * gameplay progression works normally. A read filter never touches memory, so
-   * this cannot repeat the 0.14.109 boot-poisoning freeze. */
-  if (off == (int)RR_TMNT4_AREA && value == 0u && s_rr_tmnt4.enabled) {
-    return (uint8)(s_rr_tmnt4.target + (s_rr_tmnt4.target > 0 ? 1u : 0u));
+  /* $70 (area) is 0 at boot before $00:A603 sets it. $00:A603
+   * (LDA $70 / INC A / STA $70) does not run during boot, so $70 never gets
+   * initialized and stays 0 in WRAM. Answer every $70 read with scene + 1
+   * for non-zero draws so the area is consistent and the game loads the drawn
+   * scene. Index 0 keeps the game's own value (area 0 = game's own start).
+   * A read filter never touches memory, so this cannot repeat the 0.14.109
+   * boot-poisoning freeze. Answering unconditionally (not just when memory is
+   * 0) avoids flicker: once any store to $70 happens, memory becomes non-zero
+   * and reads would otherwise flip between the filter answer and the memory
+   * value, swapping areas every frame. */
+  if (off == (int)RR_TMNT4_AREA && s_rr_tmnt4.enabled) {
+    if (s_rr_tmnt4.target > 0) {
+      return (uint8)(s_rr_tmnt4.target + 1u);
+    }
+    return value;
   }
   return value;
 }
