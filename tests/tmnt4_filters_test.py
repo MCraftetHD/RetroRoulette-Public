@@ -7,7 +7,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[1]
 source = (root / 'scripts/build_snes.py').read_text()
 start = source.index('static uint8 rr_tmnt4_load_filter(int off, uint8 value) {')
-end = source.index('\nunsigned scene, sub;', start)
+end = source.index('\nstatic void rr_tmnt4_step(void) {', start)
 filters = source[start:end]
 header = r'''
 #include <stdint.h>
@@ -60,3 +60,28 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True, capture_output=True)
 print('TMNT filter regression tests passed')
+
+# Compile the entire injected module, not just isolated filter bodies. This
+# catches declaration order errors and missing frame-function boundaries.
+module_start = source.index("    module = r\'''/* ── Retro Roulette: Teenage Mutant Ninja Turtles IV:")
+module_start = source.index("r\'''", module_start) + 4
+module_end = source.index("\n\'''", module_start)
+module = source[module_start:module_end]
+stubs = r'''
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t uint8;
+static struct { uint8_t *ram; } *g_snes;
+static struct {
+  unsigned A, X, Y, S, D, DB, PB, P, m_flag, x_flag;
+} g_cpu;
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    c = pathlib.Path(tmp) / 'module.c'
+    c.write_text(stubs + module)
+    subprocess.run(['cc', '-std=c99', '-Werror=implicit-function-declaration',
+                    '-Werror=implicit-int', '-fsyntax-only', str(c)], check=True)
+print('Whole TMNT module compile check passed')
