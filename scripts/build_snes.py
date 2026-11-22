@@ -7457,14 +7457,16 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   }
 
 /*
- * $00:A603 (LDA $70 / INC A / STA $70) does not run during boot, so a store of
- * 0 to $70 must become `target + 1` directly (not `target`, which relied on the
- * INC that never happens). A store of 1 also becomes `target + 1`. Only values
- * 0 and 1 are substituted; any other $70 store passes through. The field cutoff
- * limits intervention to boot-time re-init stores so gameplay area progression
- * is not overridden. */
+ * $00:A603 (LDA $70 / INC A / STA $70) does not run during boot, so $70 never
+ * gets initialized and stays 0 in WRAM. Every $70 store during boot is
+ * substituted with `target + 1` directly so the area is consistent regardless
+ * of what `$00:A603` or any other boot code does (a compiled INC could turn
+ * `target + 1` into `target + 2` and pass through a value-limited filter).
+ * The field cutoff limits intervention to boot-time re-init stores so
+ * gameplay area progression is not overridden. Index 0 keeps the game's own
+ * start (area 0); for target > 0 we always answer `target + 1`. */
   if (off == (int)RR_TMNT4_AREA && 
-      s_rr_tmnt4.enabled && s_rr_tmnt4.field < 200ull && (value == 0u || value == 1u)) {
+      s_rr_tmnt4.enabled && s_rr_tmnt4.field < 200ull && s_rr_tmnt4.target > 0) {
     s_rr_tmnt4.hook_writes++;
     if (!s_rr_tmnt4.hook_reported) {
       s_rr_tmnt4.hook_reported = true;
