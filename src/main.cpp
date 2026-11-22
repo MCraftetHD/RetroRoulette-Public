@@ -2005,7 +2005,7 @@ public:
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
                 // the clear is the player's to acknowledge.
-                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; traverse to the stage exit and acknowledge the clear").arg(stage.gameLevel + 1));
+                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; manual clear remains available").arg(stage.gameLevel + 1));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -2015,7 +2015,8 @@ public:
                 resetSceneAutoAdvance();
                 if (game.console == "SNES") {
                     const bool hosted = game.title == "Super Mario World" ||
-                        game.title == "Donkey Kong Country";
+                        game.title == "Donkey Kong Country" ||
+                        game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
@@ -2031,12 +2032,19 @@ public:
         connect(&process_, &QProcess::readyReadStandardOutput, this, [this] {
             const QByteArray output = process_.readAllStandardOutput();
             writeDiagnosticOutput(output, "native game stdout");
-            // Both hosted SNES titles report a clear the same way, from the
-            // guest's own RAM: SMW's goaltape/exit bytes and DKC's $057D bit 4.
-            // The marker names the title so a log can never confuse them.
-            const bool smwCleared = output.contains("[rr_smw] level_complete");
-            const bool dkcCleared = output.contains("[rr_dkc] level_complete");
-            if ((smwCleared || dkcCleared) &&
+            // Hosted SNES modules emit title-specific completion lines.
+            // QProcess may split any marker across stdout chunks.
+            completionCarry_ += output;
+            const int lastNewline = completionCarry_.lastIndexOf('\n');
+            const QByteArray completeLines = lastNewline >= 0
+                ? completionCarry_.left(lastNewline + 1) : QByteArray();
+            if (lastNewline >= 0) completionCarry_.remove(0, lastNewline + 1);
+            // Retain split markers, but do not grow without bound on malformed output.
+            if (completionCarry_.size() > 4096) completionCarry_ = completionCarry_.right(4096);
+            const bool smwCleared = completeLines.contains("[rr_smw] level_complete");
+            const bool dkcCleared = completeLines.contains("[rr_dkc] level_complete");
+            const bool tmntCleared = completeLines.contains("[rr_tmnt4] level_complete");
+            if ((smwCleared || dkcCleared || tmntCleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -2045,8 +2053,9 @@ public:
                 // build failed on.
                 const std::string clearedTitle = st.gameIndex < games_.size()
                     ? games_.at(st.gameIndex).title : std::string();
-                const std::string expectedTitle = dkcCleared
-                    ? "Donkey Kong Country" : "Super Mario World";
+                const std::string expectedTitle = tmntCleared
+                    ? "Teenage Mutant Ninja Turtles IV: Turtles in Time"
+                    : dkcCleared ? "Donkey Kong Country" : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
                     // ended here and the run moves on to the next drawn stage,
@@ -2103,7 +2112,7 @@ public:
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls remain available")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
                 else if (games_.at(stage.gameIndex).title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1)
-                    statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; traverse to the stage exit and acknowledge the clear").arg(stage.gameLevel + 1));
+                    statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; manual clear remains available").arg(stage.gameLevel + 1));
                 else if (games_.at(stage.gameIndex).console == "SNES") {
                     const auto& snesGame = games_.at(stage.gameIndex);
                     const bool hosted = snesGame.title == "Super Mario World" ||
@@ -2135,6 +2144,7 @@ public:
                     if (!triageCarry_.isEmpty()) {
                         triage_.feed(QString::fromUtf8(triageCarry_));
                         triageCarry_.clear();
+        completionCarry_.clear();
                     }
                     for (const QString& line : triage_.summary().split(QLatin1Char('\n')))
                         writeDiagnosticMessage(line, "triage");
@@ -3626,6 +3636,10 @@ private:
                 if (stageIndex >= 0) {
                     gameEnvironment.insert(QStringLiteral("RR_TMNT4_TARGET_STAGE"),
                                            QString::number(stageIndex));
+                    if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                        gameEnvironment.insert(QStringLiteral("RR_TMNT4_AUTO_ADVANCE"),
+                                               QStringLiteral("1"));
+                    }
                     writeDiagnosticMessage(QStringLiteral(
                         "TMNT IV random scene: %1 (%2/10, index %3, gauntlet %4/%5)%6")
                                                .arg(QString::fromLatin1(kTmnt4Stages[stageIndex]))
@@ -3938,6 +3952,7 @@ private:
     QProcess process_;
     NativeRunTriage triage_;
     QByteArray triageCarry_;
+    QByteArray completionCarry_;
     QLabel* titleLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
     QLabel* seedLabel_ = nullptr;

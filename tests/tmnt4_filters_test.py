@@ -18,9 +18,11 @@ typedef uint8_t uint8;
 #define RR_TMNT4_SCENE 0x82
 #define RR_TMNT4_AREA 0x70
 #define RR_TMNT4_TRACE_MAX 150
+#define RR_TMNT4_SCENE_LAST 9
 static struct {
   unsigned load_hits, trace_n, hook_writes;
   bool enabled, tracing, hook_reported, scene_seen, scene_active;
+  bool gameplay_seen, auto_advance, completion_reported;
   int target;
   unsigned long long field;
 } s_rr_tmnt4;
@@ -107,8 +109,11 @@ int main(void) {
       s_rr_tmnt4.field = field;
       uint32 pad = rr_tmnt4_boot_press();
       int active = target > 0 && field >= 180 && field < 3600;
-      uint32 expected = active && (field - 180) % 60 < 2 ? 8 : 0;
+      uint32 expected = active && (field - 180) % 60 < 8 ? 8 : 0;
       assert(pad == expected);
+      // Repeated UI polls with no guest-time advance cannot consume a tap.
+      assert(rr_tmnt4_boot_press() == expected);
+      assert(rr_tmnt4_boot_press() == expected);
       if (pad && field % 60 == 0) pulses++;
     }
     assert(pulses == (target > 0 ? 57u : 0u));
@@ -174,3 +179,48 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sum('phase=0 ' in line for line in traces) == 128
     assert sum('phase=1 ' in line for line in traces) == 128
 print('TMNT controller-startup and bounded read-trace regression tests passed')
+
+completion_main = r'''
+int main(void) {
+  for (int target = 0; target < 10; ++target) {
+    s_rr_tmnt4.enabled = true;
+    s_rr_tmnt4.auto_advance = true;
+    s_rr_tmnt4.target = target;
+    s_rr_tmnt4.scene_seen = s_rr_tmnt4.scene_active = false;
+    s_rr_tmnt4.gameplay_seen = s_rr_tmnt4.completion_reported = false;
+    // No completion from menu/demo writes or initialization.
+    rr_tmnt4_store_filter(0x82, target + 1);
+    assert(!s_rr_tmnt4.completion_reported);
+    g_interp816_cur_pc = 0x04C501;
+    assert(rr_tmnt4_load_filter(0x82, 0) == target);
+    assert(s_rr_tmnt4.scene_seen);
+    rr_tmnt4_store_filter(0x82, target + 1);
+    assert(!s_rr_tmnt4.completion_reported);
+    g_interp816_cur_pc = 0x0480F3;
+    rr_tmnt4_load_filter(0x82, 0);
+    assert(s_rr_tmnt4.gameplay_seen);
+    rr_tmnt4_store_filter(0x82, 0); // death/reset/initial-zero preservation
+    rr_tmnt4_store_filter(0x82, 0x0B); // demo
+    rr_tmnt4_store_filter(0x83, target + 1); // high byte
+    assert(!s_rr_tmnt4.completion_reported);
+    assert(!s_rr_tmnt4.gameplay_seen); // unrelated scene jump disarms clear
+    g_interp816_cur_pc = 0x0480F3;
+    rr_tmnt4_load_filter(0x82, 0); // observed gameplay is needed to re-arm
+    s_rr_tmnt4.auto_advance = false;
+    rr_tmnt4_store_filter(0x82, target + 1);
+    assert(!s_rr_tmnt4.completion_reported);
+    s_rr_tmnt4.auto_advance = true;
+    assert(rr_tmnt4_store_filter(0x82, target + 1) == target + 1);
+    assert(s_rr_tmnt4.completion_reported);
+    rr_tmnt4_store_filter(0x82, target + 1); // duplicate: one marker only
+  }
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    c = pathlib.Path(tmp) / 'completion.c'
+    exe = pathlib.Path(tmp) / 'completion'
+    c.write_text(header + filters + completion_main)
+    subprocess.run(['cc', '-std=c99', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
+    result = subprocess.run([str(exe)], check=True, capture_output=True)
+    assert result.stdout.decode().splitlines() == ['[rr_tmnt4] level_complete'] * 10
+print('TMNT experimental completion regression tests passed')

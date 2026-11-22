@@ -2468,3 +2468,40 @@ and runtime ROM bytes remain identical. Navigation and block-copy behavior
 are unchanged. Tests exercise arming, mirrors, demo exclusion, high-byte and
 other-address passthrough, all ten draws, guest progression/release, and input
 cessation. Actual nonzero scene loading still requires runtime validation.
+
+### Window-interrupted startup and experimental auto-advance (`rr-tmnt4-auto-49`)
+
+The user confirmed revision 48 selects the drawn scene and plays correctly.
+Keep its read-only handoff intact. For interrupted menu navigation, hosted pad
+polling now occurs beside TickScript, after paused/modal paths have been ruled
+out, rather than before those paths. Start holds span eight guest fields rather
+than two; the 60-field period, delay, timeout and handoff stop remain unchanged.
+The schedule uses guest fields, not wall time. Repeated polls without a guest
+field change return the same bits. Actual window-drag behavior needs validation.
+
+TMNT now participates in the existing experimental auto-advance toggle, excluding
+Softcore Medals like SMW/DKC. RR_TMNT4_AUTO_ADVANCE enables an experimental
+completion marker when all of the following hold:
+
+- the observed setup read armed the scene handoff (including index zero);
+- the `$04:80F3` gameplay selector consumer has been observed;
+- a scalar guest store to `$82` writes exactly drawn-index + 1;
+- this process has not emitted completion already.
+
+Zero resets, high-byte stores, pre-game writes and unrelated selector jumps do
+not report completion; unrelated nonzero jumps disarm the gameplay observation.
+No stores are modified. The marker is `[rr_tmnt4] level_complete`, emitted once
+and flushed. The launcher validates the running title and its auto-advance/mode
+settings, then uses its existing completion path to end this process and launch
+the next drawn stage. It never injects another stage inside the current process.
+The stdout parser retains partial lines so a split marker is not lost.
+
+This is a progression-based experimental detector, not a runtime-verified boss
+clear signature. In particular, whether the final boss produces selector 10
+still needs a completed-scene log. If a game-over/reset path uses the same
+sequential store after gameplay, this heuristic will need a tighter guard.
+Manual clear remains available. No claim of verified final-boss completion is
+made. Compiled C module tests cover all draws, enable/disable, setup/gameplay
+arming, rejected values, one-shot reporting, progression, and paused input
+polls. Full framework patch application and DKC regression tests pass. The Qt
+launcher cannot be compiled in the current sandbox (Qt/pkg-config unavailable).

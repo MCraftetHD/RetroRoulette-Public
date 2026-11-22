@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-scene-handoff-48"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-auto-49"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -3908,9 +3908,11 @@ static uint8 g_paused, g_turbo, g_cursor = true;""",
 
     replace_once(
         "runner/src/desktop/host_main.c",
-        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12);""",
-        """    uint32 inputs = human | (g_gamepad[1].axis_buttons << 12) |
-                    rr_boot_press();""",
+        """    inputs |= TickScript();""",
+        """    /* Only poll hosted startup input once a guest frame is admitted.
+     * Modal windows, focus pauses and window dragging must not eat taps. */
+    inputs |= rr_boot_press();
+    inputs |= TickScript();""",
     )
 
 
@@ -7044,6 +7046,9 @@ typedef struct {
   unsigned load_hits;          /* reads answered with the drawn stage        */
   bool scene_seen;             /* one setup handoff per process              */
   bool scene_active;           /* guest still has its initial zero selector  */
+  bool gameplay_seen;          /* observed gameplay selector consumer        */
+  bool auto_advance;
+  bool completion_reported;
   bool tracing;                /* recording the guest's own scene start     */
   unsigned trace_n;            /* stores recorded so far                    */
   unsigned dumps;               /* memory dumps written this run            */
@@ -7103,6 +7108,8 @@ static void rr_tmnt4_load(void) {
   const char *env;
   if (s_rr_tmnt4.loaded) return;
   s_rr_tmnt4.loaded = true;
+  env = getenv("RR_TMNT4_AUTO_ADVANCE");
+  s_rr_tmnt4.auto_advance = env && *env && strcmp(env, "0") != 0;
   s_rr_tmnt4.target = -1;
   env = getenv("RR_TMNT4_TARGET_STAGE");
   if (env && *env) {
@@ -7443,17 +7450,19 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
     }
   }
   if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.enabled &&
-      s_rr_tmnt4.target > 0) {
+      s_rr_tmnt4.target >= 0) {
     extern uint32_t g_interp816_cur_pc;
     const unsigned pc = (unsigned)g_interp816_cur_pc & 0x7FFFFFu;
     if (!s_rr_tmnt4.scene_seen && value == 0u && pc == 0x04C501u) {
       s_rr_tmnt4.scene_seen = true;
-      s_rr_tmnt4.scene_active = true;
+      s_rr_tmnt4.scene_active = s_rr_tmnt4.target > 0;
       fprintf(stderr,
               "[tmnt4] scene handoff at pc=$%06X field=%llu: "
               "$0082 reads answer drawn index %d; RAM unchanged\n",
               (unsigned)g_interp816_cur_pc, s_rr_tmnt4.field, s_rr_tmnt4.target);
     }
+    if (s_rr_tmnt4.scene_seen && pc == 0x0480F3u)
+      s_rr_tmnt4.gameplay_seen = true;
     if (s_rr_tmnt4.scene_active) {
       if (value != 0u) {
         s_rr_tmnt4.scene_active = false;
@@ -7469,6 +7478,22 @@ static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
 }
 
 static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
+  /* Conservative experimental clear: after real setup AND the observed
+   * gameplay consumer, the guest stores the next sequential scene. No marker
+   * for resets, deaths, demos ($0B), arbitrary jumps or setup itself. */
+  if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.enabled &&
+      s_rr_tmnt4.auto_advance && s_rr_tmnt4.scene_seen &&
+      s_rr_tmnt4.gameplay_seen && !s_rr_tmnt4.completion_reported &&
+      s_rr_tmnt4.target >= 0 && s_rr_tmnt4.target <= RR_TMNT4_SCENE_LAST &&
+      value == (uint8)(s_rr_tmnt4.target + 1)) {
+    s_rr_tmnt4.completion_reported = true;
+    printf("[rr_tmnt4] level_complete\n");
+    fflush(stdout);
+  }
+  if (off == (int)RR_TMNT4_SCENE && value != 0u &&
+      value != (uint8)s_rr_tmnt4.target &&
+      value != (uint8)(s_rr_tmnt4.target + 1))
+    s_rr_tmnt4.gameplay_seen = false;
   /* Do not pin later stage progression. The store remains unchanged. */
   if (off == (int)RR_TMNT4_SCENE && s_rr_tmnt4.scene_active && value != 0u) {
     s_rr_tmnt4.scene_active = false;
@@ -7506,7 +7531,7 @@ uint32 rr_tmnt4_boot_press(void) {
   if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target <= 0 ||
       s_rr_tmnt4.scene_seen) return 0;
   if (s_rr_tmnt4.field < 180ull || s_rr_tmnt4.field >= 3600ull) return 0;
-  return ((s_rr_tmnt4.field - 180ull) % 60ull < 2ull) ? 0x0008u : 0u;
+  return ((s_rr_tmnt4.field - 180ull) % 60ull < 8ull) ? 0x0008u : 0u;
 }
 
 static void rr_tmnt4_step(void) {
