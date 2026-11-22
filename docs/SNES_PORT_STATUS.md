@@ -2523,3 +2523,27 @@ player confirms their choice, even beyond the automatic-input timeout. Index
 zero, the chosen scene, ROM/RAM ownership and experimental clear detection are
 unchanged. Tests verify permanent input release on later-menu entry, backtracking,
 long waits, early-title transitions, and scene selection after manual confirmation.
+
+### Pause and resume around turtle choice (`rr-tmnt4-menu-resume-51`)
+
+Replace revision 50's permanent early-menu handoff with a reversible navigation
+state machine. Continue automatic Start taps through mode states 5/6, pause in
+character-select state 7, and resume on a forward transition to 8 or 9. Returning
+to earlier menus while paused is not treated as confirmation. No timer advances
+the player out of character choice; the game itself receives the normal human
+controls and its own countdown behavior is unchanged. After confirmation, allow
+12 guest fields of button release and restart the bounded automatic-input clock.
+Thus a long character-selection wait does not exhaust resumed menu navigation.
+
+Stop input permanently at gameplay dispatcher 12, not merely at the scene-read
+handoff (which can occur earlier in startup). State 25 remains an earlier title
+transition and must not be mistaken for gameplay. Menu automation now also
+applies to drawn index zero, while its scene stays the game's own start.
+
+These state labels are the implementation's interpretation of the previously
+observed `4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 12` flow; real interaction is still needed
+to verify the pause aligns with the character screen on the user's build. Tests
+cover mode navigation, unlimited launcher wait, backing out, confirmation,
+release gap, resumed taps after timeout-length waits, scene handoff independence,
+and permanent input stop at gameplay. No RAM/character writes, scene selection
+changes, or completion-detector changes are introduced.

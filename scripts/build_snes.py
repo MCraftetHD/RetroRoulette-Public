@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-turtle-select-50"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-51"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7049,7 +7049,9 @@ typedef struct {
   bool gameplay_seen;          /* observed gameplay selector consumer        */
   bool auto_advance;
   bool completion_reported;
-  bool manual_menu;            /* player owns mode/turtle selection          */
+  bool manual_menu;            /* waiting for native turtle confirmation     */
+  bool startup_done;           /* never send Start after gameplay begins     */
+  unsigned long long press_origin; /* resume clock excludes character wait */
   bool tracing;                /* recording the guest's own scene start     */
   unsigned trace_n;            /* stores recorded so far                    */
   unsigned dumps;               /* memory dumps written this run            */
@@ -7523,29 +7525,40 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
    * through startup state. The drawn scene is delivered by reads only. */
   return value;
 }
-/* Use the normal controller path rather than forcing the area dispatcher.
- * Non-zero roulette draws get bounded Start taps through title startup only.
- * Mode/turtle selection is left to the player, with no launcher-imposed timer.
- * The scene setup handoff ends automation permanently for this process. MVN/MVP
- * do not count: their bus accesses bypass the filters. Index zero stays manual.
- * No A presses: never inject attacks into a game that may already be running. */
+/* Navigate up to turtle selection, wait for the player, then continue.
+ * $70 menu sequence: title 4, mode 5/6, character selection 7, transition
+ * 8/9, gameplay 12. No writes to the selected turtle, controller or RAM.
+ * ROM/scene selection remains independent of this input state machine. */
 uint32 rr_tmnt4_boot_press(void) {
-  if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target <= 0 ||
-      s_rr_tmnt4.scene_seen) return 0;
-  /* The observed menu flow is 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 12.
-   * Relinquish input at its earliest post-title state, not on a timer near
-   * character confirmation. The player can take as long as needed to choose
-   * mode/turtle. $19 is an earlier title transition, not this menu range. */
-  if (!s_rr_tmnt4.manual_menu && g_snes && g_snes->ram &&
-      g_snes->ram[RR_TMNT4_AREA] >= 5u &&
-      g_snes->ram[RR_TMNT4_AREA] <= 12u) {
-    s_rr_tmnt4.manual_menu = true;
-    fprintf(stderr, "[tmnt4] automatic Start stopped before mode/turtle "
-                    "selection; choose and confirm with normal controls\n");
+  unsigned area;
+  unsigned long long origin;
+  if (!s_rr_tmnt4.enabled || s_rr_tmnt4.target < 0 ||
+      s_rr_tmnt4.startup_done) return 0;
+  area = (g_snes && g_snes->ram) ? g_snes->ram[RR_TMNT4_AREA] : 0u;
+  if (area == 12u) {
+    s_rr_tmnt4.startup_done = true;
+    s_rr_tmnt4.manual_menu = false;
+    return 0;
   }
-  if (s_rr_tmnt4.manual_menu) return 0;
-  if (s_rr_tmnt4.field < 180ull || s_rr_tmnt4.field >= 3600ull) return 0;
-  return ((s_rr_tmnt4.field - 180ull) % 60ull < 8ull) ? 0x0008u : 0u;
+  if (area == 7u) {
+    if (!s_rr_tmnt4.manual_menu)
+      fprintf(stderr, "[tmnt4] choose your turtle; automatic Start paused\n");
+    s_rr_tmnt4.manual_menu = true;
+    return 0;
+  }
+  if (s_rr_tmnt4.manual_menu) {
+    /* Only a forward character-confirmation transition resumes input.
+     * Going back to earlier menus is not confirmation. Leave a release gap
+     * so the player's confirming Start cannot blend into an automatic hold. */
+    if (area != 8u && area != 9u) return 0;
+    s_rr_tmnt4.manual_menu = false;
+    s_rr_tmnt4.press_origin = s_rr_tmnt4.field + 12ull;
+    fprintf(stderr, "[tmnt4] turtle confirmed; resuming automatic menus\n");
+  }
+  origin = s_rr_tmnt4.press_origin ? s_rr_tmnt4.press_origin : 180ull;
+  if (s_rr_tmnt4.field < origin || s_rr_tmnt4.field - origin >= 3420ull)
+    return 0;
+  return ((s_rr_tmnt4.field - origin) % 60ull < 8ull) ? 0x0008u : 0u;
 }
 
 static void rr_tmnt4_step(void) {
@@ -7592,7 +7605,9 @@ static void rr_tmnt4_step(void) {
   if (!s_rr_tmnt4.enabled) return;
   if (s_rr_tmnt4.field == 180ull && s_rr_tmnt4.target > 0)
     fprintf(stderr, "[tmnt4] trying normal startup with bounded Start taps\n");
-  if (s_rr_tmnt4.field == 3600ull && s_rr_tmnt4.target > 0 &&
+  if (s_rr_tmnt4.field ==
+          (s_rr_tmnt4.press_origin ? s_rr_tmnt4.press_origin : 180ull) + 3420ull &&
+      s_rr_tmnt4.target >= 0 && !s_rr_tmnt4.startup_done &&
       !s_rr_tmnt4.manual_menu && s_rr_tmnt4.load_hits == 0u)
     fprintf(stderr, "[tmnt4] startup taps expired without a scene read; "
                     "automatic input stopped, scene loading unconfirmed\n");

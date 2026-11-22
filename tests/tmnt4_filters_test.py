@@ -7,7 +7,7 @@ import tempfile
 root = pathlib.Path(__file__).resolve().parents[1]
 source = (root / 'scripts/build_snes.py').read_text()
 start = source.index('static uint8 rr_tmnt4_load_filter(int off, uint8 value) {')
-end = source.index('\n/* Use the normal controller path', start)
+end = source.index('\n/* Navigate up to turtle selection', start)
 filters = source[start:end]
 header = r'''
 #include <stdint.h>
@@ -109,7 +109,7 @@ int main(void) {
     for (unsigned field = 0; field < 4000; ++field) {
       s_rr_tmnt4.field = field;
       uint32 pad = rr_tmnt4_boot_press();
-      int active = target > 0 && field >= 180 && field < 3600;
+      int active = target >= 0 && field >= 180 && field < 3600;
       uint32 expected = active && (field - 180) % 60 < 8 ? 8 : 0;
       assert(pad == expected);
       // Repeated UI polls with no guest-time advance cannot consume a tap.
@@ -117,7 +117,7 @@ int main(void) {
       assert(rr_tmnt4_boot_press() == expected);
       if (pad && field % 60 == 0) pulses++;
     }
-    assert(pulses == (target > 0 ? 57u : 0u));
+    assert(pulses == (target >= 0 ? 57u : 0u));
     if (target <= 0) continue;
     s_rr_tmnt4.field = 180;
     assert(rr_tmnt4_boot_press() == 8);
@@ -125,7 +125,7 @@ int main(void) {
     assert(rr_tmnt4_load_filter(0x82, 0x0B) == 0x0B); // demo is not a draw
     assert(rr_tmnt4_boot_press() == 8);
     assert(rr_tmnt4_load_filter(0x82, 0) == target);
-    assert(rr_tmnt4_boot_press() == 0);
+    assert(rr_tmnt4_boot_press() == 8);
     g_interp816_cur_pc = 0x029358;
     assert(rr_tmnt4_load_filter(0x82, 0) == target);
     assert(rr_tmnt4_store_filter(0x82, 0) == 0); // clear is never changed
@@ -136,7 +136,7 @@ int main(void) {
     g_interp816_cur_pc = 0x84C501;
     assert(rr_tmnt4_load_filter(0x82, 0) == 0); // no second handoff
     s_rr_tmnt4.field = 240;
-    assert(rr_tmnt4_boot_press() == 0);
+    assert(rr_tmnt4_boot_press() == 8);
     assert(rr_tmnt4_store_filter(0x70, 0) == 0);
     assert(rr_tmnt4_load_filter(0x70, 0) == 0);
   }
@@ -161,31 +161,51 @@ int main(void) {
   assert(rr_tmnt4_load_filter(0x82, 0) == 3);
   assert(rr_tmnt4_load_filter(0x82, 4) == 4);
   assert(rr_tmnt4_load_filter(0x82, 0) == 0);
-  assert(rr_tmnt4_boot_press() == 0);
-  // Input is handed back before the later menus, not after a turtle timeout.
+  assert(rr_tmnt4_boot_press() == 8);
   uint8_t ram[0x20000] = {0};
   FakeSnes snes = {ram};
   g_snes = &snes;
   s_rr_tmnt4.scene_seen = false;
   s_rr_tmnt4.manual_menu = false;
   s_rr_tmnt4.field = 180;
-  ram[0x70] = 4;
-  assert(rr_tmnt4_boot_press() == 8);
-  ram[0x70] = 25; // earlier title transition must not consume manual handoff
-  assert(rr_tmnt4_boot_press() == 8);
-  ram[0x70] = 5;
-  assert(rr_tmnt4_boot_press() == 0);
-  assert(s_rr_tmnt4.manual_menu);
-  for (unsigned field = 180; field < 5000; ++field) {
-    s_rr_tmnt4.field = field;
-    ram[0x70] = (field & 1) ? 4 : 8;
-    assert(rr_tmnt4_boot_press() == 0); // cannot resume on menu backtracking
+  for (unsigned area = 4; area <= 6; ++area) {
+    ram[0x70] = area;
+    assert(rr_tmnt4_boot_press() == 8); // automate title AND mode selection
   }
-  assert(!s_rr_tmnt4.scene_seen); // manual selection does not spend scene draw
+  ram[0x70] = 25;
+  assert(rr_tmnt4_boot_press() == 8); // earlier transition is not gameplay
+  ram[0x70] = 7;
+  for (unsigned field = 180; field < 10000; ++field) {
+    s_rr_tmnt4.field = field;
+    assert(rr_tmnt4_boot_press() == 0); // no launcher selection timeout
+  }
+  assert(s_rr_tmnt4.manual_menu);
+  ram[0x70] = 5; // backing out is not confirming
+  assert(rr_tmnt4_boot_press() == 0);
+  ram[0x70] = 7;
+  assert(rr_tmnt4_boot_press() == 0);
+  ram[0x70] = 8; // native confirmation transition, after a long wait
+  assert(rr_tmnt4_boot_press() == 0);
+  assert(!s_rr_tmnt4.manual_menu);
+  s_rr_tmnt4.field = 10011;
+  assert(rr_tmnt4_boot_press() == 8); // fresh clock after release gap
+  s_rr_tmnt4.field = 10019;
+  assert(rr_tmnt4_boot_press() == 0);
+  ram[0x70] = 9;
+  s_rr_tmnt4.field = 10071;
+  assert(rr_tmnt4_boot_press() == 8);
   g_interp816_cur_pc = 0x04C501;
   assert(rr_tmnt4_load_filter(0x82, 0) == 3);
-  assert(s_rr_tmnt4.scene_seen); // draw applies after manual turtle confirmation
-  assert(ram[0x82] == 0); // read-only scene selection
+  assert(s_rr_tmnt4.scene_seen);
+  assert(rr_tmnt4_boot_press() == 8); // scene handoff does not interrupt menus
+  assert(ram[0x82] == 0);
+  ram[0x70] = 12;
+  assert(rr_tmnt4_boot_press() == 0);
+  assert(s_rr_tmnt4.startup_done);
+  ram[0x70] = 4;
+  s_rr_tmnt4.field += 60;
+  assert(rr_tmnt4_boot_press() == 0); // no reactivation after gameplay
+
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
