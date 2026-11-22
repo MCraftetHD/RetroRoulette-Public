@@ -38,7 +38,7 @@ int main(void) {
       for (int value = 0; value < 256; ++value) {
         int expected = target > 0 && fields[f] < 200 ? target + 1 : value;
         assert(rr_tmnt4_load_filter(0x70, value) == expected);
-        assert(rr_tmnt4_store_filter(0x70, value) == expected);
+        assert(rr_tmnt4_store_filter(0x70, value) == value);
         assert(rr_tmnt4_store_filter(0x1786, value) == value);
         assert(rr_tmnt4_store_filter(0x1788, value) == value);
         assert(rr_tmnt4_load_filter(0x1786, value) == target);

@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-44"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-area-45"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6773,6 +6773,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_dkc_host(temporary)
     patch_framework_tmnt4_store_filter(temporary)
     patch_framework_tmnt4_load_filter(temporary)
+    patch_framework_block_move_filters(temporary)
     patch_framework_tmnt4_stage(temporary)
     patch_framework_boot_press(temporary)
     patch_framework_interrupt_slice(temporary)
@@ -6873,7 +6874,7 @@ def patch_framework_tmnt4_load_filter(framework: pathlib.Path) -> None:
     g_rr_host_load_filter is called with the WRAM offset and the byte in memory
     and returns what the guest will see, so a module can make every reader of a
     word observe its value while memory keeps the game's own. That matters here:
-    block moves (MVN) copy memory rather than reading through cpu_read8, so the
+    block moves (MVN/MVP) explicitly bypass title filters, so the
     engine's own clear-and-spread still copies the game's bytes and the state
     block is never seeded with a stage whose data was not loaded.
 
@@ -6936,6 +6937,45 @@ uint8 (*g_rr_host_load_filter)(int off, uint8 value);
     )
 
 
+
+def patch_framework_block_move_filters(framework: pathlib.Path) -> None:
+    """Block moves copy guest bytes, not title-selected scalar read values.
+
+    Scope each byte transfer (not the whole instruction) so a deadline yield
+    or interrupt cannot leave filtering disabled on resume. Cover both tiers.
+    """
+    def replace(relative: str, old: str, new: str, count: int = 1) -> None:
+        path = framework / relative
+        text = path.read_text(encoding="utf-8")
+        if text.count(old) != count:
+            raise RuntimeError(f"Cannot patch block moves in {path}")
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+    replace("runner/src/cpu_state.c", "CpuState g_cpu;",
+            "CpuState g_cpu;\nunsigned g_rr_host_block_move_depth;")
+    replace("runner/src/cpu_state.h", "extern uint32_t g_interp816_cur_pc;",
+            "extern uint32_t g_interp816_cur_pc;\n"
+            "extern unsigned g_rr_host_block_move_depth;")
+    path = framework / "runner/src/cpu_state.c"
+    text = path.read_text(encoding="utf-8")
+    for hook in ("g_rr_host_load_filter", "g_rr_host_store_filter"):
+        text = text.replace(f"if ({hook})", f"if (!g_rr_host_block_move_depth && {hook})")
+    path.write_text(text, encoding="utf-8")
+    replace("runner/src/snes/interp816.c", '#include "interp816.h"',
+            '#include "interp816.h"\nextern unsigned g_rr_host_block_move_depth;')
+    transfer = "      interp816_write(cpu, (dest << 16) | cpu->y, interp816_read(cpu, (src << 16) | cpu->x));"
+    replace("runner/src/snes/interp816.c", transfer,
+            "      g_rr_host_block_move_depth++;\n" + transfer +
+            "\n      g_rr_host_block_move_depth--;", count=2)
+    replace("recompiler/v2/codegen.py",
+            '        "    uint8 _b = cpu_read8(cpu, _src_b, cpu->X);",\n'
+            '        "    cpu_write8(cpu, _dst_b, cpu->Y, _b);",',
+            '        "    g_rr_host_block_move_depth++;",\n'
+            '        "    uint8 _b = cpu_read8(cpu, _src_b, cpu->X);",\n'
+            '        "    cpu_write8(cpu, _dst_b, cpu->Y, _b);",\n'
+            '        "    g_rr_host_block_move_depth--;",')
+
+
 def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
     """Hosted Teenage Mutant Ninja Turtles IV: one stage per stage.
 
@@ -6996,11 +7036,9 @@ def patch_framework_tmnt4_stage(framework: pathlib.Path) -> None:
  * that the same routine increments. Both are zero at the guest's own scene
  * start.
  *
- * This module writes the run's scene over that zero and keeps doing so until
- * the scene has held for two seconds -- long enough to be running, which is
- * when the game must own the counter again or the scene could never end.
- * Nothing else is touched: no picture, no controller, no guest timing, one
- * WRAM store per field, between fields.
+ * Scalar scene reads deliver the draw; non-zero area reads are overridden
+ * during boot only. Stores remain guest-owned, and MVN/MVP bypass the scalar
+ * filters so overlapping boot clears cannot spread a substituted value.
  */
 #define RR_TMNT4_SCENE       0x1786u  /* the scene the game's own code counts  */
 #define RR_TMNT4_SUB         0x1788u  /* the sub-scene beside it               */
@@ -7390,8 +7428,8 @@ static int rr_tmnt4_traced(int off) {
  * title record and everything derived from the stage hang off reads like it, and
  * a whole run contains a single store to the address -- the boot clear. So the
  * drawn stage is delivered on the read side, where it decides something, and
- * memory keeps the game's own value. Block moves copy memory rather than reading
- * through cpu_read8, so the engine's own clear-and-spread still copies the game's
+ * memory keeps the game's own value. The block-move guard bypasses filters
+ * in both execution tiers, so the clear-and-spread still copies the game's
  * bytes and the $1BE0 block is never seeded with a stage that was not loaded --
  * which is what stopped the game starting when the store was substituted. */
 static uint8 rr_tmnt4_load_filter(int off, uint8 value) {
@@ -7436,23 +7474,6 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
             "[tmnt4] recording every store to $70/$72/$82/$8A/$1786/$1788/"
             "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\\n",
             RR_TMNT4_TRACE_MAX);
-  }
-
-  /* Keep non-zero boot areas consistent on stores as well as reads.
-   * Do not assume which interpreted or compiled routine writes the byte.
-   * Index zero and post-boot progression remain entirely guest-owned. */
-  if (off == (int)RR_TMNT4_AREA && 
-      s_rr_tmnt4.enabled && s_rr_tmnt4.field < 200ull && s_rr_tmnt4.target > 0) {
-    s_rr_tmnt4.hook_writes++;
-    if (!s_rr_tmnt4.hook_reported) {
-      s_rr_tmnt4.hook_reported = true;
-      fprintf(stderr,
-              "[tmnt4] substituted store to $%04X with %d at field=%llu "
-              "by %s\\\\n",
-              RR_TMNT4_AREA, s_rr_tmnt4.target + 1, (unsigned long long)s_rr_tmnt4.field,
-              g_last_recomp_func ? g_last_recomp_func : "(none)");
-    }
-    return (uint8)(s_rr_tmnt4.target + 1u);
   }
 
   /* Preserve $1786 stores, especially the boot clear that MVN spreads
