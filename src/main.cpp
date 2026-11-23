@@ -2016,6 +2016,7 @@ public:
                 if (game.console == "SNES") {
                     const bool hosted = game.title == "Super Mario World" ||
                         game.title == "Donkey Kong Country" ||
+                        game.title == "Super Mario World 2: Yoshi’s Island" ||
                         game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
@@ -2044,7 +2045,8 @@ public:
             const bool smwCleared = completeLines.contains("[rr_smw] level_complete");
             const bool dkcCleared = completeLines.contains("[rr_dkc] level_complete");
             const bool tmntCleared = completeLines.contains("[rr_tmnt4] level_complete");
-            if ((smwCleared || dkcCleared || tmntCleared) &&
+            const bool yiCleared = completeLines.contains("[rr_yi] level_complete");
+            if ((smwCleared || dkcCleared || tmntCleared || yiCleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -2055,6 +2057,7 @@ public:
                     ? games_.at(st.gameIndex).title : std::string();
                 const std::string expectedTitle = tmntCleared
                     ? "Teenage Mutant Ninja Turtles IV: Turtles in Time"
+                    : yiCleared ? "Super Mario World 2: Yoshi’s Island"
                     : dkcCleared ? "Donkey Kong Country" : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
@@ -2116,7 +2119,8 @@ public:
                 else if (games_.at(stage.gameIndex).console == "SNES") {
                     const auto& snesGame = games_.at(stage.gameIndex);
                     const bool hosted = snesGame.title == "Super Mario World" ||
-                        snesGame.title == "Donkey Kong Country";
+                        snesGame.title == "Donkey Kong Country" ||
+                        snesGame.title == "Super Mario World 2: Yoshi’s Island";
                     statusLabel_->setText(hosted
                         ? QString("%1 · hosted level; the launcher advances when the game reports the clear")
                               .arg(QString::fromStdString(snesGame.title))
@@ -3327,7 +3331,8 @@ private:
         // still wins for any of them.
         if (game.console == "SNES") {
             const bool hostedSnes = game.title == "Super Mario World" ||
-                game.title == "Donkey Kong Country";
+                game.title == "Donkey Kong Country" ||
+                game.title == "Super Mario World 2: Yoshi’s Island";
             const bool inheritedTimeline =
                 gameEnvironment.contains(QStringLiteral("SNESRECOMP_APU_MASTER_CLOCK"));
             if (hostedSnes && !inheritedTimeline)
@@ -3659,6 +3664,146 @@ private:
                     writeDiagnosticMessage(QStringLiteral(
                         "TMNT IV stage: none drawn; the game's own start is used"));
                 }
+            } else if (game.title == "Super Mario World 2: Yoshi’s Island") {
+                struct YiLevel {
+                    int stageId;
+                    const char *name;
+                    int difficulty;
+                };
+                static const YiLevel kYiLevels[] = {
+                    // World 1
+                    {0x00, "1-1 Make Eggs, Throw Eggs", 1},
+                    {0x01, "1-2 Watch Out Below!", 2},
+                    {0x02, "1-3 The Cave Of Chomp Rock", 2},
+                    {0x03, "1-4 Burt The Bashful's Fort", 4},
+                    {0x04, "1-5 Hop! Hop! Donut Lifts", 3},
+                    {0x05, "1-6 Shy-Guys On Stilts", 3},
+                    {0x06, "1-7 Touch Fuzzy, Get Dizzy", 3},
+                    {0x07, "1-8 Salvo The Slime's Castle", 5},
+                    {0x08, "1-Extra Poochy Ain't Stupid", 6},
+                    // World 2
+                    {0x0C, "2-1 Visit Koopa And Para-Koopa", 3},
+                    {0x0D, "2-2 The Baseball Boys", 4},
+                    {0x0E, "2-3 What's Gusty Taste Like?", 4},
+                    {0x0F, "2-4 Bigger Boo's Fort", 5},
+                    {0x10, "2-5 Watch Out For Lakitu", 5},
+                    {0x11, "2-6 The Cave Of The Mystery Maze", 5},
+                    {0x12, "2-7 Lakitu's Wall", 5},
+                    {0x13, "2-8 The Potted Ghost's Castle", 6},
+                    {0x14, "2-Extra Hit That Switch!!", 7},
+                    // World 3
+                    {0x18, "3-1 Welcome To Monkey World!", 5},
+                    {0x19, "3-2 Jungle Rhythm...", 5},
+                    {0x1A, "3-3 Nep-Enuts' Domain", 6},
+                    {0x1B, "3-4 Prince Froggy's Fort", 6},
+                    {0x1C, "3-5 Jammin' Through The Trees", 6},
+                    {0x1D, "3-6 The Cave Of Harry Hedgehog", 6},
+                    {0x1E, "3-7 Monkeys' Favorite Lake", 7},
+                    {0x1F, "3-8 Naval Piranha's Castle", 7},
+                    {0x20, "3-Extra More Monkey Madness", 8},
+                    // World 4
+                    {0x24, "4-1 GO! GO! MARIO!!", 6},
+                    {0x25, "4-2 The Cave Of The Lakitus", 7},
+                    {0x26, "4-3 Don't Look Back!", 7},
+                    {0x27, "4-4 Marching Milde's Fort", 7},
+                    {0x28, "4-5 Chomp Rock Zone", 7},
+                    {0x29, "4-6 Lake Shore Paradise", 7},
+                    {0x2A, "4-7 Ride Like The Wind", 8},
+                    {0x2B, "4-8 Hookbill The Koopa's Castle", 8},
+                    {0x2C, "4-Extra The Impossible? Maze", 9},
+                    // World 5
+                    {0x30, "5-1 BLIZZARD!!!", 7},
+                    {0x31, "5-2 Ride The Ski Lifts", 8},
+                    {0x32, "5-3 Danger - Icy Conditions Ahead", 8},
+                    {0x33, "5-4 Sluggy The Unshaven's Fort", 8},
+                    {0x34, "5-5 Goonie Rides!", 8},
+                    {0x35, "5-6 Welcome To Cloud World", 8},
+                    {0x36, "5-7 Shifting Platforms Ahead", 9},
+                    {0x37, "5-8 Raphael The Raven's Castle", 9},
+                    {0x38, "5-Extra Kamek's Revenge", 10},
+                    // World 6
+                    {0x3C, "6-1 Scary Skeleton Goonies!", 8},
+                    {0x3D, "6-2 The Cave Of The Bandits", 9},
+                    {0x3E, "6-3 Beware The Spinning Logs", 9},
+                    {0x3F, "6-4 Tap-Tap The Red Nose's Fort", 9},
+                    {0x40, "6-5 The Very Loooooong Cave", 9},
+                    {0x41, "6-6 The Deep, Underground Maze", 9},
+                    {0x42, "6-7 KEEP MOVING!!!!", 10},
+                    {0x43, "6-8 King Bowser's Castle", 10},
+                    {0x44, "6-Extra Castles - Masterpiece Set", 10}
+                };
+                constexpr int kCount = sizeof(kYiLevels) / sizeof(kYiLevels[0]);
+                static QSet<int> s_usedYiLevels;
+                if (stage_ == 0) {
+                    s_usedYiLevels.clear();
+                }
+                const auto pickYiLevel = [&](qsizetype stageIndex) {
+                    QVector<int> candidates;
+                    for (int i = 0; i < kCount; ++i) {
+                        if (!s_usedYiLevels.contains(kYiLevels[i].stageId)) {
+                            candidates.push_back(i);
+                        }
+                    }
+                    if (candidates.isEmpty()) {
+                        s_usedYiLevels.clear();
+                        for (int i = 0; i < kCount; ++i) {
+                            candidates.push_back(i);
+                        }
+                    }
+                    const LevelDifficultyRamp ramp =
+                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
+                    double total = 0.0;
+                    QVector<double> weights;
+                    weights.reserve(candidates.size());
+                    for (const int i : candidates) {
+                        const double weight = levelDifficultyWeight(kYiLevels[i].difficulty, ramp);
+                        weights.push_back(weight);
+                        total += weight;
+                    }
+                    double roll = QRandomGenerator::global()->generateDouble() * total;
+                    int chosen = candidates.last();
+                    for (qsizetype i = 0; i < candidates.size(); ++i) {
+                        roll -= weights.at(i);
+                        if (roll <= 0.0) {
+                            chosen = candidates.at(i);
+                            break;
+                        }
+                    }
+                    const int picked = kYiLevels[chosen].stageId;
+                    s_usedYiLevels.insert(picked);
+                    return picked;
+                };
+                int targetLevel = pickYiLevel(stage_);
+                if (stage_ == 0) {
+                    targetLevel = avoidRepeatedOpening(
+                        targetLevel, "yi/lastOpening",
+                        [&]() { return pickYiLevel(stage_); });
+                }
+                int targetDifficulty = 0;
+                const char *targetName = "";
+                for (int i = 0; i < kCount; ++i) {
+                    if (kYiLevels[i].stageId == targetLevel) {
+                        targetDifficulty = kYiLevels[i].difficulty;
+                        targetName = kYiLevels[i].name;
+                        break;
+                    }
+                }
+                gameEnvironment.insert(QStringLiteral("RR_YI_TARGET_LEVEL"),
+                                       QString::number(targetLevel, 16));
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_YI_AUTO_ADVANCE"),
+                                           QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral(
+                    "Yoshi's Island random level: 0x%1 %2 (gauntlet %3/%4, difficulty %5/10, "
+                    "ramp target %6)")
+                                           .arg(QString::number(targetLevel, 16),
+                                                QString::fromLatin1(targetName))
+                                           .arg(stage_ + 1)
+                                           .arg(stages_.size())
+                                           .arg(targetDifficulty)
+                                           .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
+                                                0, 'f', 1));
             }
         }
         process_.setProcessEnvironment(gameEnvironment);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.14.123 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.15.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -95,6 +95,8 @@ if(BUILD_TESTING)
   if(Python3_Interpreter_FOUND)
     add_test(NAME dkc-host-state
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dkc_host_state_test.py)
+    add_test(NAME yi-host-state
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/yi_host_state_test.py)
   endif()
 endif()
 

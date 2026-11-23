@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-53"
+_FRAMEWORK_PATCH_REVISION = "rr-yi-superfx-host-54"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1839,6 +1839,7 @@ GUEST_HEARTBEAT_HELPER = r"""/* Retro Roulette: bounded guest heartbeat (RR_VERB
  * NMIs at a static picture is a delivery problem; a window with 60 NMIs at a
  * static picture is a handler that never finishes. */
 static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static bool s_rr_seen_nmi;
 static int s_rr_beat_on = -1;
 
 static void rr_beat_frame(void) {
@@ -1891,7 +1892,7 @@ static bool s_wai_halted;
     replace_once(
         "runner/src/beam_frame_driver.c",
         "    run_interrupt(nmi_vector(), frame_end);\n",
-        "    s_rr_beat_nmi++;\n    run_interrupt(nmi_vector(), frame_end);\n",
+        "    s_rr_beat_nmi++;\n    s_rr_seen_nmi = true;\n    run_interrupt(nmi_vector(), frame_end);\n",
     )
     # The WAI-unwind patch adds a second IRQ delivery, indented one level
     # deeper, so both are counted; each anchor carries its own indentation and
@@ -3889,10 +3890,13 @@ def patch_framework_boot_press(framework: pathlib.Path) -> None:
         """uint32 rr_boot_press(void) {
   unsigned tap;""",
         """uint32 rr_tmnt4_boot_press(void);
+uint32 rr_yi_boot_press(void);
 uint32 rr_boot_press(void) {
   unsigned tap;
   const uint32 tmnt = rr_tmnt4_boot_press();
-  if (tmnt) return tmnt;""",
+  if (tmnt) return tmnt;
+  const uint32 yi = rr_yi_boot_press();
+  if (yi) return yi;""",
     )
 
     replace_once(
@@ -4115,9 +4119,11 @@ int interp_bridge_interrupt_stop_reason(void);
     replace_once(
         "runner/src/beam_frame_driver.c",
         """static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static bool s_rr_seen_nmi;
 static int s_rr_beat_on = -1;
 """,
         """static unsigned s_rr_beat_frames, s_rr_beat_nmi, s_rr_beat_irq;
+static bool s_rr_seen_nmi;
 static int s_rr_beat_on = -1;
 /* Retro Roulette: a handler paused at its field slice. Its frame is still on
  * the guest stack, so the mainline must not run until it returns -- and the
@@ -4200,12 +4206,15 @@ static int rr_interrupt_state(void);
   const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
 """,
         """  /* Never arm a slice that is already spent: the run would yield without
-   * executing an instruction and the field would make no progress at all. */
-  const uint64_t slice = deadline > g_cpu.master_cycles + 8192u
+   * executing an instruction and the field would make no progress at all.
+   * Keep at least a 65536-clock (~48 scanline) floor so bottom-of-screen
+   * raster IRQs that DMA through VBlank (e.g. Yoshi's Island V=216 IRQ)
+   * finish updating VRAM/OAM before the frame is drawn. */
+  const uint64_t slice = deadline > g_cpu.master_cycles + 65536u
                              ? deadline
-                             : g_cpu.master_cycles + 8192u;
+                             : g_cpu.master_cycles + 65536u;
   interp_bridge_set_interrupt_slice(slice);
-  interp_bridge_set_master_deadline(deadline);
+  interp_bridge_set_master_deadline(slice);
   const uint64_t run_enter_master = g_cpu.master_cycles;
   const int completed = interp_bridge_run_interrupt(&g_cpu, vector);
   /* Guest time this run consumed. A resumed handler that returns after a few
@@ -4280,6 +4289,7 @@ static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
     g_snes->inNmi = true;
     s_wai_halted = false;
     s_rr_beat_nmi++;
+    s_rr_seen_nmi = true;
     run_interrupt(nmi_vector(), frame_end);
     g_snes->inNmi = false;
   }
@@ -4296,6 +4306,7 @@ static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
     g_snes->inNmi = true;
     s_wai_halted = false;
     s_rr_beat_nmi++;
+    s_rr_seen_nmi = true;
     run_interrupt(nmi_vector(), frame_end);
     g_snes->inNmi = false;
   }
@@ -5752,14 +5763,24 @@ static uint32_t s_rr_park_pc;            /* mainline pc at the field's start */
    * the picture frozen on twelve fields. A mainline pc that has not left a
    * 64-byte window for four fields, with no interrupt delivered, is the same
    * dead end and takes the same kick. */
-  if (!s_rr_field_interrupts && s_resume_pc &&
-      (s_resume_pc >> 6) == (s_rr_park_pc >> 6))
-    s_rr_park_still++;
-  else
-    s_rr_park_still = 0;
-  s_rr_park_pc = s_resume_pc;
-  if (!booting && !g_snes->nmiEnabled && !s_rr_field_interrupts &&
-      (s_wai_halted || s_rr_park_still >= 4u)) {
+  {
+    static unsigned long long s_rr_park_port_events;
+    unsigned long long port_reads = 0, port_writes = 0;
+    rr_port_event_counts(&port_reads, &port_writes);
+    const unsigned long long port_events = port_reads + port_writes;
+    if (port_events != s_rr_park_port_events) {
+      s_rr_park_port_events = port_events;
+      s_rr_park_still = 0;
+    } else if (!s_rr_field_interrupts && s_resume_pc &&
+               (s_resume_pc >> 6) == (s_rr_park_pc >> 6)) {
+      s_rr_park_still++;
+    } else {
+      s_rr_park_still = 0;
+    }
+    s_rr_park_pc = s_resume_pc;
+    if (!booting && s_rr_seen_nmi && !g_snes->nmiEnabled &&
+        !s_rr_field_interrupts &&
+        (s_wai_halted || s_rr_park_still >= 4u)) {
     if (++s_rr_dead_park >= 4u) {
       s_rr_dead_park = 0;
       g_snes->nmiEnabled = true;
@@ -5778,6 +5799,7 @@ static uint32_t s_rr_park_pc;            /* mainline pc at the field's start */
     }
   } else {
     s_rr_dead_park = 0;
+  }
   }
   rr_beat_frame();
 }
@@ -6147,9 +6169,11 @@ typedef struct {
   uint32_t resume_pc;      /* the older handler's continuation             */
   uint16_t entry_s;        /* its S before its own frame was pushed        */
   int      mask_at_entry;  /* its NMITIMEN NMI bit                         */
+  int      is_nmi;         /* 1 if the suspended outer handler was NMI     */
   unsigned age;            /* fields it had been continued for             */
 } rr_irq_outer;
 static rr_irq_outer s_rr_irq_outer[RR_IRQ_NEST_MAX];
+static int s_interrupt_is_nmi;        /* 1 if current suspended handler is NMI */
 static unsigned s_rr_irq_nested;      /* outer records saved                    */
 static bool s_rr_deliver_nested;      /* the run in flight is a nested delivery */
 static unsigned s_rr_beat_nested;     /* nested deliveries this window          */
@@ -6166,11 +6190,24 @@ static unsigned s_rr_beat_nest_ret;   /* nested runs that RTI'd into the outer  
 """,
         r"""  s_interrupt_age = 0;
   s_interrupt_mask_at_entry = 0;
+  s_interrupt_is_nmi = 0;
   /* Retro Roulette: nothing is left to return into. The frames of any saved
    * outer records are abandoned with the record that held them. */
   s_rr_irq_nested = 0;
   s_rr_deliver_nested = false;
 }
+""",
+    )
+
+    # Track whether the freshly entered handler is an NMI or an IRQ.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """    s_interrupt_entry_s = g_cpu.S;
+    s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
+""",
+        """    s_interrupt_entry_s = g_cpu.S;
+    s_interrupt_mask_at_entry = g_snes->nmiEnabled ? 1 : 0;
+    s_interrupt_is_nmi = g_snes->inNmi ? 1 : 0;
 """,
     )
 
@@ -6188,6 +6225,7 @@ static int rr_nested_save(void) {
   outer->resume_pc = s_interrupt_resume_pc;
   outer->entry_s = s_interrupt_entry_s;
   outer->mask_at_entry = s_interrupt_mask_at_entry;
+  outer->is_nmi = s_interrupt_is_nmi;
   outer->age = s_interrupt_age;
   return 1;
 }
@@ -6213,6 +6251,7 @@ static int rr_nested_restore(void) {
   s_interrupt_resume_pc = outer.resume_pc;
   s_interrupt_entry_s = outer.entry_s;
   s_interrupt_mask_at_entry = outer.mask_at_entry;
+  s_interrupt_is_nmi = outer.is_nmi;
   s_interrupt_age = outer.age;
   s_interrupt_slice_pause = true;
   s_interrupt_wake_armed = false;
@@ -6293,34 +6332,37 @@ static int rr_nested_restore(void) {
     g_snes->inNmi = false;
 """,
         r"""  } else if (s_interrupt_suspended) {
-    g_snes->inNmi = true;
+    const int suspended_nmi = s_interrupt_is_nmi;
+    g_snes->inNmi = (suspended_nmi != 0);
     s_wai_halted = false;
     /* Retro Roulette: hardware latches this field's NMI and takes it even
      * though a handler is still running, pushing a second frame above the
      * suspended one. TMNT IV's NMI waits at $008324 for exactly that delivery:
      * the short path clears $003C and RTIs into the older handler, which then
      * continues. Only a slice pause nests -- a WAI-suspended handler is waiting
-     * for this very interrupt and is woken by the idle path -- and only from
-     * the second field, so a handler that finishes at once is never cut into.
+     * for this very interrupt and is woken by the idle path. A suspended NMI
+     * nests from the second field so a handler that finishes at once is never
+     * cut into, while a suspended IRQ crossing VBlank (like Yoshi's Island's
+     * V=216 DMA) lets VBlank NMI fire as soon as NMITIMEN enables it.
      *
-     * The mask is read as "NMITIMEN at entry OR now". A handler is free to
-     * clear the NMI bit for a critical section and put it back itself, and
-     * hardware latches the edge from whatever the mask says at V=225 -- but a
-     * handler still running when the edge arrives is one this driver has
+     * The mask is read as "NMITIMEN at entry OR now" for an NMI. A handler is
+     * free to clear the NMI bit for a critical section and put it back itself,
+     * and hardware latches the edge from whatever the mask says at V=225 --
+     * but a handler still running when the edge arrives is one this driver has
      * stretched across a whole field, so the only field that can carry that
-     * latch is a resumed one. TMNT IV is exactly that shape: $0082F8 clears
-     * $4200 and waits for the vblank edge on $4212, and its sibling at $008324
-     * sets $003C=$80 and spins until the NMI entry's STA $003C clears it.
-     * Gating the nesting on the mask the handler itself just cleared made that
-     * spin unbreakable: the log shows resume=$008334 paused at every field
-     * boundary, a whole field of guest time burned in `LDA $3C / BMI`, the
-     * mainline never scheduled again, and the CPU ending up at $84:5406. The
-     * guest reaches that spin only when its own shadow of NMITIMEN says
-     * enabled, so honouring the entry mask is the faithful reading. */
+     * latch is a resumed one. */
     if (s_interrupt_slice_pause &&
-        (g_snes->nmiEnabled || s_interrupt_mask_at_entry) &&
-        s_interrupt_age >= 1u && rr_nested_save()) {
+        (suspended_nmi
+             ? ((g_snes->nmiEnabled || s_interrupt_mask_at_entry) &&
+                s_interrupt_age >= 1u)
+             : g_snes->nmiEnabled) &&
+        rr_nested_save()) {
+      g_snes->inNmi = true;
       s_rr_beat_nested++;
+      if (!suspended_nmi) {
+        s_rr_beat_nmi++;
+        s_rr_seen_nmi = true;
+      }
       s_rr_deliver_nested = true;
       run_interrupt(nmi_vector(), frame_end);
       s_rr_deliver_nested = false;
@@ -6329,11 +6371,12 @@ static int rr_nested_restore(void) {
        * vblank. Without this the older handler would never advance again: the
        * next field would nest into it a second time. */
       if (s_interrupt_suspended) {
-        s_rr_beat_nmi_skipped++;
+        g_snes->inNmi = (s_interrupt_is_nmi != 0);
+        if (s_interrupt_is_nmi) s_rr_beat_nmi_skipped++;
         run_interrupt(0, frame_end);
       }
     } else {
-      s_rr_beat_nmi_skipped++;
+      if (suspended_nmi) s_rr_beat_nmi_skipped++;
       run_interrupt(0, frame_end);
     }
     g_snes->inNmi = false;
@@ -6377,6 +6420,7 @@ static int rr_nested_restore(void) {
         """  s_interrupt_last_pc = 0;
   s_interrupt_stalled_fields = 0;
   s_interrupt_age = 0;
+  s_interrupt_is_nmi = 0;
   s_rr_irq_nested = 0;
   s_rr_deliver_nested = false;
 }
@@ -6796,6 +6840,8 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_off_rails(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
+    patch_framework_superfx_and_ppu(temporary)
+    patch_framework_yi_host(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
@@ -7503,21 +7549,21 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
     fprintf(stderr, "[tmnt4] scene handoff released by guest store=%u\n",
             (unsigned)value);
   }
-  if (s_rr_tmnt4.tracing && s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX &&
-      rr_tmnt4_traced(off)) {
-    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\\n",
+  if (s_rr_tmnt4.enabled && s_rr_tmnt4.tracing &&
+      s_rr_tmnt4.trace_n < RR_TMNT4_TRACE_MAX && rr_tmnt4_traced(off)) {
+    fprintf(stderr, "[tmnt4] store +%03u $%04X=%02X by %s\n",
             s_rr_tmnt4.trace_n, off, value,
             g_last_recomp_func ? g_last_recomp_func : "(none)");
     s_rr_tmnt4.trace_n++;
     if (s_rr_tmnt4.trace_n == RR_TMNT4_TRACE_MAX)
-      fprintf(stderr, "[tmnt4] store trace finished at field=%llu\\n",
+      fprintf(stderr, "[tmnt4] store trace finished at field=%llu\n",
               s_rr_tmnt4.field);
   }
-  if (!s_rr_tmnt4.tracing) {
+  if (s_rr_tmnt4.enabled && !s_rr_tmnt4.tracing) {
     s_rr_tmnt4.tracing = true;
     fprintf(stderr,
             "[tmnt4] recording every store to $70/$72/$82/$8A/$1786/$1788/"
-            "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\\n",
+            "$1BE2/$1BEA/$1BEC, up to %u, with the routine that made it\n",
             RR_TMNT4_TRACE_MAX);
   }
 
@@ -7572,6 +7618,7 @@ uint32 rr_tmnt4_boot_press(void) {
 static void rr_tmnt4_step(void) {
   unsigned scene, sub;
   rr_tmnt4_load();
+  if (!s_rr_tmnt4.enabled && !rr_tmnt4_diag()) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
   if (!s_rr_tmnt4.filter_set) {
@@ -7656,6 +7703,266 @@ static void rr_tmnt4_step(void) {
 """,
         """  rr_dkc_step();
   rr_tmnt4_step();
+""",
+    )
+
+
+def patch_framework_superfx_and_ppu(framework: pathlib.Path) -> None:
+    """Fix SuperFX bus/ROM pointer paths and 16x16 BGMODE assertion.
+
+    1. cart_getRomPtr lacked CART_SUPERFX, returning NULL for every GSU ROM
+       address (breaking RomPtr/AOT prologue/SPC upload helpers).
+    2. cart_read and cart_write omitted cart_sync_coprocessors() for
+       CART_SUPERFX, leaving GSU RAM/I-O/ROM timing stale relative to the 65816.
+    3. superfx_cpu_write_ram allowed CPU writes into Game Pak RAM while the GSU
+       owned it (SFR_G && SCMR_RAN), unlike superfx_cpu_read_ram.
+    4. ppu_write asserted (val & 0xf0) == 0 on BGMODE, aborting non-NDEBUG
+       builds when Yoshi's Island enables 16x16 BG tile sizes ($10/$69).
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/cart.c",
+        """    case CART_SA1:
+      return sa1_cpu_memory_ptr(cart->sa1, bank, adr);
+    default:""",
+        """    case CART_SUPERFX: {
+      if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
+          adr >= 0x3000 && adr <= 0x32ff)
+        return NULL;
+      if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)
+        return NULL;
+      if (cart_is_superfx_ram_window(cart, bank, adr))
+        return NULL;
+      if (cart->superfx && (cart->superfx->sfr & 0x20u) &&
+          (cart->superfx->scmr & 0x10u))
+        return NULL;
+      if (adr >= 0x8000 || (bank & 0x7f) >= 0x40) {
+        uint8_t b = bank & 0x7f;
+        off = b < 0x40 ? ((uint32_t)b << 15) | (adr & 0x7fff)
+                       : ((uint32_t)(b - 0x40) << 16) | adr;
+        break;
+      }
+      return NULL;
+    }
+    case CART_SA1:
+      return sa1_cpu_memory_ptr(cart->sa1, bank, adr);
+    default:""",
+    )
+
+    replace_once(
+        "runner/src/snes/cart.c",
+        """      return cart_readLorom(cart, bank, adr);
+    case CART_SUPERFX:
+      if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&""",
+        """      return cart_readLorom(cart, bank, adr);
+    case CART_SUPERFX:
+      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&""",
+    )
+
+    replace_once(
+        "runner/src/snes/cart.c",
+        """        cart_writeLorom(cart, bank, adr, val);
+      break;
+    case CART_SUPERFX:
+      if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&""",
+        """        cart_writeLorom(cart, bank, adr, val);
+      break;
+    case CART_SUPERFX:
+      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&""",
+    )
+
+    replace_once(
+        "runner/src/snes/superfx.c",
+        "void superfx_cpu_write_ram(SuperFx *f,uint32_t a,uint8_t v){f->ram[a&f->ram_mask]=v;}\n",
+        "void superfx_cpu_write_ram(SuperFx *f,uint32_t a,uint8_t v){if((f->sfr&SFR_G)&&scmr_ran(f))return;f->ram[a&f->ram_mask]=v;}\n",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """    case BGMODE & 0xff:
+      assert((val & 0xf0) == 0);
+      ppu->bgmode = val;
+      break;""",
+        """    case BGMODE & 0xff:
+      ppu->bgmode = val;
+      break;""",
+    )
+
+
+def patch_framework_yi_host(framework: pathlib.Path) -> None:
+    """Hosted Super Mario World 2: Yoshi's Island: stage select and clear signal.
+
+    Yoshi's Island runs through boot/title (gm=$00..$0A) and File Select
+    (gm=$37/$38 -> $17:9956 initializes file state -> gm=$39 opening cutscene
+    -> gm=$0B level load). Pressing Start+A+B through menus reaches gm=$39 cleanly
+    with initialized file state, then setting $7E:021A (stage), $7E:0218 (world
+    * 2), $7E:021B/$038C/$0220=0, $7E:0379=lives, and $7E:0118=$0B enters any of
+    the 54 playable stages.
+
+    Stage clears transition gm from $0F (gameplay) to $10 (Goal Ring / Boss
+    tally, via $02:A93B or $02:DF3F/$02:E0A9 -> $01:E28E), which increments
+    $7E:0220 ($01:BECC) on exit; final ending uses gm=$2C/$2E. Pit/Toady deaths
+    ($12..$15 / $3A..$3E) leave $0220=0 and never enter gm=$10.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    module = r'''/* ── Retro Roulette: hosted Super Mario World 2: Yoshi's Island ──────── */
+
+#define RR_YI_GAME_MODE   0x0118
+#define RR_YI_WORLD       0x0218
+#define RR_YI_STAGE       0x021A
+#define RR_YI_STAGE_HI    0x021B
+#define RR_YI_CLEARED     0x0220
+#define RR_YI_LIVES_RAM   0x0379
+#define RR_YI_LOAD_TYPE   0x038C
+
+#define RR_YI_PAD_B       0x0001u
+#define RR_YI_PAD_START   0x0008u
+#define RR_YI_PAD_A       0x0100u
+
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool stage_entered;
+  bool startup_done;
+  bool gameplay_seen;
+  bool completed;
+  int target;
+  int lives;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_yi = { 0, false, false, false, false, false, false, -1, 3, 0, 0 };
+
+static int rr_yi_env_flag(const char *name) {
+  const char *v = getenv(name);
+  if (!v || !*v) return 0;
+  return strcmp(v, "0") != 0 && strcmp(v, "false") != 0 &&
+         strcmp(v, "no") != 0 && strcmp(v, "off") != 0;
+}
+
+static void rr_yi_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_yi.loaded) return;
+  s_rr_yi.loaded = 1;
+  env = getenv("RR_YI_TARGET_LEVEL");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0 || parsed > 0x47L) return;
+  s_rr_yi.target = (int)parsed;
+  s_rr_yi.enabled = true;
+  s_rr_yi.auto_advance = rr_yi_env_flag("RR_YI_AUTO_ADVANCE") != 0;
+  env = getenv("RR_YI_LIVES");
+  if (env && *env) {
+    parsed = strtol(env, &end, 10);
+    if (end != env && *end == '\0' && parsed >= 1 && parsed <= 99)
+      s_rr_yi.lives = (int)parsed;
+  }
+  fprintf(stderr,
+          "[rr_yi] target=0x%02X world=%d auto_advance=%d lives=%d\n",
+          s_rr_yi.target, (s_rr_yi.target / 12) + 1,
+          s_rr_yi.auto_advance ? 1 : 0, s_rr_yi.lives);
+  fflush(stderr);
+}
+
+static void rr_yi_enter_target(uint8 gm) {
+  g_snes->ram[RR_YI_STAGE] = (uint8)s_rr_yi.target;
+  g_snes->ram[RR_YI_STAGE_HI] = 0u;
+  g_snes->ram[RR_YI_WORLD] = (uint8)((s_rr_yi.target / 12) * 2);
+  g_snes->ram[RR_YI_LOAD_TYPE] = 0u;
+  g_snes->ram[RR_YI_CLEARED] = 0u;
+  g_snes->ram[RR_YI_LIVES_RAM] = (uint8)s_rr_yi.lives;
+  g_snes->ram[RR_YI_GAME_MODE] = 0x0Bu;
+  s_rr_yi.stage_entered = true;
+  s_rr_yi.startup_done = true;
+  s_rr_yi.gameplay_seen = false;
+  s_rr_yi.gameplay_fields = 0u;
+  fprintf(stderr,
+          "[rr_yi] entered stage 0x%02X (world %d) at field=%llu from gm=$%02X\n",
+          s_rr_yi.target, (s_rr_yi.target / 12) + 1,
+          (unsigned long long)s_rr_yi.field, (unsigned)gm);
+  fflush(stderr);
+}
+
+uint32 rr_yi_boot_press(void) {
+  uint8 gm;
+  rr_yi_load();
+  if (!s_rr_yi.enabled || s_rr_yi.target < 0 ||
+      s_rr_yi.stage_entered || s_rr_yi.startup_done)
+    return 0;
+  if (s_rr_yi.field < 120ull) return 0;
+  gm = (g_snes && g_snes->ram) ? g_snes->ram[RR_YI_GAME_MODE] : 0u;
+  if (gm > 0x0Au && gm != 0x37u && gm != 0x38u) return 0;
+  return ((s_rr_yi.field - 120ull) % 45ull < 8ull)
+             ? (RR_YI_PAD_START | RR_YI_PAD_A | RR_YI_PAD_B)
+             : 0u;
+}
+
+static void rr_yi_step(void) {
+  uint8 gm;
+  rr_yi_load();
+  if (!s_rr_yi.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_yi.field++;
+  gm = g_snes->ram[RR_YI_GAME_MODE];
+  if (!s_rr_yi.stage_entered && (gm == 0x39u || gm == 0x0Bu)) {
+    rr_yi_enter_target(gm);
+    return;
+  }
+  if (s_rr_yi.stage_entered && !s_rr_yi.completed &&
+      gm == 0x20u && g_snes->ram[RR_YI_CLEARED] == 0u) {
+    rr_yi_enter_target(gm);
+    return;
+  }
+  if (s_rr_yi.stage_entered && gm == 0x0Fu &&
+      g_snes->ram[RR_YI_STAGE] == (uint8)s_rr_yi.target) {
+    if (s_rr_yi.gameplay_fields < 30u) s_rr_yi.gameplay_fields++;
+    if (s_rr_yi.gameplay_fields >= 30u) s_rr_yi.gameplay_seen = true;
+  }
+  if (s_rr_yi.auto_advance && !s_rr_yi.completed && s_rr_yi.gameplay_seen &&
+      g_snes->ram[RR_YI_STAGE] == (uint8)s_rr_yi.target &&
+      (gm == 0x10u || g_snes->ram[RR_YI_CLEARED] != 0u ||
+       gm == 0x2Cu || gm == 0x2Eu)) {
+    s_rr_yi.completed = true;
+    printf("[rr_yi] level_complete\n");
+    fflush(stdout);
+  }
+}
+
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_tmnt4_step();
+""",
+        """  rr_tmnt4_step();
+  rr_yi_step();
 """,
     )
 
