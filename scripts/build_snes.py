@@ -196,7 +196,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-52"
+_FRAMEWORK_PATCH_REVISION = "rr-tmnt4-menu-resume-53"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7526,9 +7526,11 @@ static uint8 rr_tmnt4_store_filter(int off, uint8 value) {
   return value;
 }
 /* Navigate up to turtle selection, wait for the player, then continue.
- * Observed $70 menu sequence in runtime logs:
- *   0/1: logos/intro, 2: title & mode menu, 3: character selection,
- *   25 ($19): post-confirm scene setup ($04:C501), 4: scene card ($02:9358).
+ * Observed $70 menu sequence in ROM disassembly ($00:A56C) and runtime logs:
+ *   0: logos, title & mode menu ($04:A774), 1: 1-field transition ($04:D2D4),
+ *   2: character selection ($04:93DC; screen 0..4 fade-in, 5 input, 6..7 exit),
+ *   3: opening newsroom cutscene ($04:F453; Start skips via $04:FA77),
+ *   25 ($19): post-cutscene scene setup ($04:C501), 4: scene card ($02:9358).
  * Gameplay stops input permanently on observed $04:80F3 read (gameplay_seen)
  * or post-scene area 12. No writes to the selected turtle, controller or RAM.
  * ROM/scene selection remains independent of this input state machine. */
@@ -7544,7 +7546,7 @@ uint32 rr_tmnt4_boot_press(void) {
     fprintf(stderr, "[tmnt4] gameplay started; automatic Start stopped\n");
     return 0;
   }
-  if (area == 3u && !s_rr_tmnt4.scene_seen) {
+  if (area == 2u && !s_rr_tmnt4.scene_seen) {
     if (!s_rr_tmnt4.manual_menu)
       fprintf(stderr, "[tmnt4] choose your turtle; automatic Start paused\n");
     s_rr_tmnt4.manual_menu = true;
@@ -7552,10 +7554,11 @@ uint32 rr_tmnt4_boot_press(void) {
   }
   if (s_rr_tmnt4.manual_menu) {
     /* Only a forward post-turtle transition resumes automatic menus.
-     * Returning to earlier menus (area 0..2) is not confirmation. Leave a
+     * Returning to earlier menus (area 0..1) is not confirmation. Leave a
      * release gap so the player's confirming Start cannot blend into an
      * automatic hold. */
-    if (area != 25u && area != 4u && !s_rr_tmnt4.scene_seen) return 0;
+    if (area != 3u && area != 25u && area != 4u && !s_rr_tmnt4.scene_seen)
+      return 0;
     s_rr_tmnt4.manual_menu = false;
     s_rr_tmnt4.press_origin = s_rr_tmnt4.field + 12ull;
     fprintf(stderr, "[tmnt4] turtle confirmed; resuming automatic menus\n");

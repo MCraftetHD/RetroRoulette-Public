@@ -2577,3 +2577,27 @@ Compiled C regression tests verify the updated state machine, scene handoff,
 read-trace budget, and experimental completion guard. End-to-end interactive
 turtle selection, resumed post-confirm progression, and gameplay stop still
 require an actual ROM run.
+
+### ROM-verified character-select pause (`rr-tmnt4-menu-resume-53`)
+
+Follow-up runtime trace `retro-roulette-20261123-023827.log` on revision 52
+confirmed that `rr_tmnt4_boot_press()` paused at `$70=3` (`field=646`), yet
+Leonardo was still selected on the prior automatic `Start` pulse at
+`field=600..607`. Disassembling the ROM area dispatcher at `$00:A56C` proved
+why revision 52 was one area too late:
+
+- `$70=0` (`$04:A774`): Konami/Mirage logos, title screen, and mode menu
+  (`$7E:1782 = 0..3`: 1 Player / 2 Players / VS Battle / Options).
+- `$70=1` (`$04:D2D4`): 1-field transition into character selection (`field=479`).
+- `$70=2` (`$04:93DC`): Player / turtle selection (`screen=0..4` loads and fades
+  in without reading buttons; `screen=5` at `$04:956B` reads D-pad for turtle
+  and `$D0F0` to confirm; `screen=6..7` plays confirm voice and fades out).
+- `$70=3` (`$04:F453`): Opening newsroom cutscene (`screen=6..13` skippable
+  via `Start`/face buttons at `$04:FA77`, advancing to `$70=25` -> `$04:C501`).
+
+`rr_tmnt4_boot_press()` now pauses automatic `Start` on `$70=2` (before
+`scene_seen`) instead of `$70=3`, and resumes on forward transition to `$70=3`,
+`$70=25`, `$70=4`, or `scene_seen` (with the 12-field release gap and fresh
+3420-field clock), then stops permanently on gameplay (`gameplay_seen` or
+post-scene `$70=12`). Regression tests in `tests/tmnt4_filters_test.py` verify
+the updated `$70=0..1 -> 2 (pause) -> 3 (resume) -> 25 -> 4 -> gameplay` flow.
