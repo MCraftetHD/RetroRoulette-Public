@@ -176,37 +176,40 @@ int main(void) {
     s_rr_tmnt4.press_origin = 0;
     s_rr_tmnt4.load_hits = 0;
     s_rr_tmnt4.field = 180;
-    for (unsigned area = 0; area <= 2; ++area) {
+    for (unsigned area = 0; area <= 1; ++area) {
       ram[0x70] = area;
       assert(rr_tmnt4_boot_press() == 8); // automate logos, title AND mode selection
     }
-    ram[0x70] = 3; // character selection (entered even mid-pulse)
-    for (unsigned field = 646; field < 10000; ++field) {
+    ram[0x70] = 2; // character selection (entered even mid-pulse)
+    for (unsigned field = 480; field < 10000; ++field) {
       s_rr_tmnt4.field = field;
       assert(rr_tmnt4_boot_press() == 0); // no launcher selection timeout
     }
     assert(s_rr_tmnt4.manual_menu);
-    ram[0x70] = 2; // backing out to mode/title menu is not confirming
+    ram[0x70] = 1; // backing out to earlier menu is not confirming
     assert(rr_tmnt4_boot_press() == 0);
     ram[0x70] = 0;
     assert(rr_tmnt4_boot_press() == 0);
-    ram[0x70] = 3;
+    ram[0x70] = 2;
     assert(rr_tmnt4_boot_press() == 0);
-    ram[0x70] = 25; // post-confirm scene setup transition after a long wait
+    ram[0x70] = 3; // forward post-confirm opening cutscene transition after a long wait
     assert(rr_tmnt4_boot_press() == 0);
     assert(!s_rr_tmnt4.manual_menu);
-    g_interp816_cur_pc = 0x04C501;
-    assert(rr_tmnt4_load_filter(0x82, 0) == idx);
-    assert(s_rr_tmnt4.scene_seen);
-    assert(ram[0x82] == 0);
     s_rr_tmnt4.field = 10011; // 12-field release gap -> fresh clock at 10011
     assert(rr_tmnt4_boot_press() == 8);
     s_rr_tmnt4.field = 10019;
     assert(rr_tmnt4_boot_press() == 0);
+    ram[0x70] = 25; // post-cutscene scene setup ($04:C501)
+    g_interp816_cur_pc = 0x04C501;
+    assert(rr_tmnt4_load_filter(0x82, 0) == idx);
+    assert(s_rr_tmnt4.scene_seen);
+    assert(ram[0x82] == 0);
     ram[0x70] = 4; // scene card
     s_rr_tmnt4.field = 10071;
     assert(rr_tmnt4_boot_press() == 8);
-    ram[0x70] = 3; // post-scene area 3 does not re-enter turtle pause
+    ram[0x70] = 2; // post-scene area 2/3 does not re-enter turtle pause
+    assert(rr_tmnt4_boot_press() == 8);
+    ram[0x70] = 3;
     assert(rr_tmnt4_boot_press() == 8);
     ram[0x70] = 4;
     if (idx == 0) {
