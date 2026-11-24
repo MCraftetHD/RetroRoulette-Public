@@ -189,12 +189,21 @@ int main() {
     std::vector<std::uint8_t> kirbyFixture(16 + 32 * 0x4000 + 32 * 0x2000, 0xFF);
     const std::uint8_t kirbyHeader[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x20, 0x42, 0x00};
     std::copy(std::begin(kirbyHeader), std::end(kirbyHeader), kirbyFixture.begin());
+    const std::size_t kirbyInitOffset = 16 + 0x18 * 0x2000 + 0x0761;
+    const std::uint8_t kirbyOrigInitPrefix[] = {0xA9, 0xFC, 0x8D, 0xA2, 0x01, 0xA2, 0x00, 0x8E};
+    const std::uint8_t kirbyOrigInitSuffix[] = {0x2F, 0x8D, 0x97, 0x05, 0x8D, 0x96, 0x05, 0x60};
+    std::copy(std::begin(kirbyOrigInitPrefix), std::end(kirbyOrigInitPrefix), kirbyFixture.begin() + kirbyInitOffset);
+    std::copy(std::begin(kirbyOrigInitSuffix), std::end(kirbyOrigInitSuffix),
+              kirbyFixture.begin() + kirbyInitOffset + 153 - sizeof(kirbyOrigInitSuffix));
     const std::size_t kirbyHookOffset = 16 + 63 * 0x2000 + 0x03EE;
     const std::uint8_t kirbyOrigPrefix[] = {0x20, 0x05, 0xD8, 0x1C, 0xA8, 0x18, 0x90, 0x05};
     const std::uint8_t kirbyOrigSuffix[] = {0xAD, 0xCA, 0x61, 0xF0, 0xBC};
     std::copy(std::begin(kirbyOrigPrefix), std::end(kirbyOrigPrefix), kirbyFixture.begin() + kirbyHookOffset);
     std::copy(std::begin(kirbyOrigSuffix), std::end(kirbyOrigSuffix), kirbyFixture.begin() + kirbyHookOffset + 76 - 5);
     check(rr::applyKirbyAdventureStageStartupPatch(kirbyFixture));
+    check(kirbyFixture[kirbyInitOffset] == 0xA2 && kirbyFixture[kirbyInitOffset + 1] == 0x03); // Save $07C6..$07C9
+    check(kirbyFixture[kirbyInitOffset + 102] == 0x60); // RTS at end of clean RAM init
+    check(kirbyFixture[kirbyInitOffset + 152] == 0xEA); // NOP-padded tail
     check(kirbyFixture[kirbyHookOffset] == 0x20 && kirbyFixture[kirbyHookOffset + 1] == 0x67 &&
           kirbyFixture[kirbyHookOffset + 2] == 0xC0); // JSR $C067 vblank wait
     check(kirbyFixture[kirbyHookOffset + 3] == 0x20 && kirbyFixture[kirbyHookOffset + 4] == 0x71 &&
