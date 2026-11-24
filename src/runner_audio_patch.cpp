@@ -197,3 +197,54 @@ std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string
     patched.replace(at, original.size(), replacement);
     return patched;
 }
+
+std::optional<std::string> rr::patchRunnerExitRamDump(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
+    constexpr std::string_view anchor =
+        "    cyc_diagnostics_note(\"game loop ended; releasing SDL resources\");\n"
+        "    save_settings();\n"
+        "    cyc_tcp_stop();";
+    constexpr std::string_view replacement =
+        "    {\n"
+        "        const char *dump_dir = getenv(\"RR_MEM_DUMP_DIR\");\n"
+        "        if (dump_dir && dump_dir[0]) {\n"
+        "            char dump_path[4096];\n"
+        "            snprintf(dump_path, sizeof(dump_path), \"%s/last-game-ram.txt\", dump_dir);\n"
+        "            FILE *df = fopen(dump_path, \"w\");\n"
+        "            if (df) {\n"
+        "                fprintf(df, \"console: NES\\nframes: %ld\\n\", s_frames_done);\n"
+        "                fprintf(df, \"\\n-- internal RAM $0000-$07FF\\n\");\n"
+        "                for (unsigned base = 0x0000u; base < 0x0800u; base += 32u) {\n"
+        "                    fprintf(df, \"$%04X:\", base);\n"
+        "                    for (unsigned i = 0; i < 32u; ++i) {\n"
+        "                        uint8_t v = 0;\n"
+        "                        cyc_debug_peek((uint16_t)(base + i), &v);\n"
+        "                        fprintf(df, \" %02X\", v);\n"
+        "                    }\n"
+        "                    fprintf(df, \"\\n\");\n"
+        "                }\n"
+        "                fprintf(df, \"\\n-- cart/WRAM $6000-$7FFF\\n\");\n"
+        "                for (unsigned base = 0x6000u; base < 0x8000u; base += 32u) {\n"
+        "                    fprintf(df, \"$%04X:\", base);\n"
+        "                    for (unsigned i = 0; i < 32u; ++i) {\n"
+        "                        uint8_t v = 0;\n"
+        "                        cyc_debug_peek((uint16_t)(base + i), &v);\n"
+        "                        fprintf(df, \" %02X\", v);\n"
+        "                    }\n"
+        "                    fprintf(df, \"\\n\");\n"
+        "                }\n"
+        "                fclose(df);\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    cyc_diagnostics_note(\"game loop ended; releasing SDL resources\");\n"
+        "    save_settings();\n"
+        "    cyc_tcp_stop();";
+    const std::size_t at = source.find(anchor);
+    if (at == std::string_view::npos || source.find(anchor, at + anchor.size()) != std::string_view::npos)
+        return std::nullopt;
+    std::string patched(source);
+    patched.replace(at, anchor.size(), replacement);
+    return patched;
+}

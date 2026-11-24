@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-dkc-win-stack-nmi-55"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-56"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6852,6 +6852,84 @@ def patch_framework_windows_stack(framework: pathlib.Path) -> None:
     path.write_text(source.replace(old, new, 1), encoding="utf-8")
 
 
+def patch_framework_exit_ram_dump(framework: pathlib.Path) -> None:
+    """Dump 128 KiB SNES WRAM ($7E/$7F) to RR_MEM_DUMP_DIR/last-game-ram.txt on close."""
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    exit_dump_fn = r"""/* Retro Roulette: dump SNES WRAM ($7E:0000-$7F:FFFF) on exit so the last
+ * closed game's RAM is always preserved in RR_MEM_DUMP_DIR/last-game-ram.txt. */
+void rr_snes_dump_ram_on_exit(void) {
+  const char *dir = getenv("RR_MEM_DUMP_DIR");
+  char path[1024];
+  FILE *f;
+  unsigned at;
+  if (!dir || !dir[0] || !g_snes || !g_snes->ram) return;
+  snprintf(path, sizeof path, "%s/last-game-ram.txt", dir);
+  f = fopen(path, "w");
+  if (!f) return;
+  fprintf(f,
+          "console: SNES\n"
+          "cpu: A=%04X X=%04X Y=%04X S=%04X D=%04X DB=%02X PB=%02X P=%02X "
+          "m=%d x=%d\n"
+          "wram: 131072 bytes ($7E:0000 first, then $7F:0000)\n",
+          g_cpu.A, g_cpu.X, g_cpu.Y, g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB,
+          g_cpu.P, g_cpu.m_flag & 1, g_cpu.x_flag & 1);
+  {
+    unsigned skipped = 0;
+    for (at = 0; at < 0x20000u; at += 32u) {
+      unsigned i, zero = 1;
+      if (at >= 0x10000u) {
+        for (i = 0; i < 32u; i++) {
+          if (g_snes->ram[at + i] != 0u) { zero = 0; break; }
+        }
+        if (zero) { skipped++; continue; }
+      }
+      if (skipped) {
+        fprintf(f, "   (%u zero row(s) skipped)\n", skipped);
+        skipped = 0;
+      }
+      if ((at & 0xFFFFu) == 0u)
+        fprintf(f, "\n$%s:0000:", at < 0x10000u ? "7E" : "7F");
+      else
+        fprintf(f, "   $%04X:", at & 0xFFFFu);
+      for (i = 0; i < 32u; i++) fprintf(f, " %02X", g_snes->ram[at + i]);
+      fprintf(f, "\n");
+    }
+    if (skipped) fprintf(f, "   (%u zero row(s) skipped to the end)\n", skipped);
+  }
+  fclose(f);
+}
+
+"""
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        exit_dump_fn + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """uint32 rr_boot_press(void);""",
+        """uint32 rr_boot_press(void);
+void rr_snes_dump_ram_on_exit(void);""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """  if (game->on_shutdown) game->on_shutdown();""",
+        """  rr_snes_dump_ram_on_exit();
+  if (game->on_shutdown) game->on_shutdown();""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -6892,6 +6970,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_superfx_and_ppu(temporary)
     patch_framework_yi_host(temporary)
     patch_framework_windows_stack(temporary)
+    patch_framework_exit_ram_dump(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
@@ -7306,13 +7385,9 @@ static void rr_tmnt4_watch(void) {
   s_rr_tmnt4.w_area = area;
 }
 
-/* ── Whole-memory dump ───────────────────────────────────────────────────
- * The overlay's DUMP MEMORY button drops a `request` file into the directory
- * the launcher passes in RR_MEM_DUMP_DIR; the next frame that sees it writes
- * the whole machine state and deletes the request. Two dumps are also taken
- * automatically -- one at boot and one the first time the area changes, i.e.
- * once the level is really running -- because a comparison between those two
- * is what tells a variable apart from a constant. */
+/* ── Whole-memory exit dump helpers ──────────────────────────────────────
+ * Shared by the exit-dump hook in beam_frame_driver.c; TMNT IV also captures
+ * boot state for optional variable diffing when inspecting dumps. */
 
 static const char *rr_tmnt4_dump_dir(void) {
   const char *d = getenv("RR_MEM_DUMP_DIR");
@@ -7683,19 +7758,6 @@ static void rr_tmnt4_step(void) {
   sub = (unsigned)g_snes->ram[RR_TMNT4_SUB] |
         ((unsigned)g_snes->ram[RR_TMNT4_SUB + 1u] << 8);
   if (rr_tmnt4_diag()) rr_tmnt4_watch();
-  rr_tmnt4_dump_poll();
-  if (rr_tmnt4_dump_dir() != NULL) {
-    if (!s_rr_tmnt4.auto_dumped && s_rr_tmnt4.field == 2ull) {
-      s_rr_tmnt4.auto_dumped = true;
-      rr_tmnt4_dump("boot");
-    }
-    /* A dispatcher transition is diagnostic evidence, not proof of gameplay. */
-    if (!s_rr_tmnt4.level_dumped && s_rr_tmnt4.field > 60ull &&
-        g_snes->ram[RR_TMNT4_AREA] != 0u) {
-      s_rr_tmnt4.level_dumped = true;
-      rr_tmnt4_dump("area dispatcher changed (not confirmed gameplay)");
-    }
-  }
   /* What the game actually ended up with, once it is playing: the stage word
    * it kept, next to the ones the new-game path also touches. */
   if (!s_rr_tmnt4.level_reported && s_rr_tmnt4.field > 200ull) {
