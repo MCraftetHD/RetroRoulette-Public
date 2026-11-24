@@ -197,6 +197,10 @@ int main() {
     check(rr::applyKirbyAdventureStageStartupPatch(kirbyFixture));
     check(kirbyFixture[kirbyHookOffset] == 0x20 && kirbyFixture[kirbyHookOffset + 1] == 0x67 &&
           kirbyFixture[kirbyHookOffset + 2] == 0xC0); // JSR $C067 vblank wait
+    check(kirbyFixture[kirbyHookOffset + 3] == 0x20 && kirbyFixture[kirbyHookOffset + 4] == 0x71 &&
+          kirbyFixture[kirbyHookOffset + 5] == 0xCB); // JSR $CB71 task/sprite table init
+    check(kirbyFixture[kirbyHookOffset + 63] == 0x4C && kirbyFixture[kirbyHookOffset + 64] == 0x52 &&
+          kirbyFixture[kirbyHookOffset + 65] == 0xE4); // JMP $E452 stage loader
     check(kirbyFixture[kirbyHookOffset + 75] == 0xEA); // NOP-padded tail
     check(!rr::applyKirbyAdventureStageStartupPatch(kirbyFixture)); // Second application fails mismatch check.
 
