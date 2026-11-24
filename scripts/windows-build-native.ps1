@@ -1,16 +1,17 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
     [string]$Launcher,
     [string]$GameId,
     [switch]$BuildAll,
     [switch]$IncludeSnes,
-    [switch]$DecompileOnly
+    [switch]$DecompileOnly,
+    [switch]$SetupOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $script:Winget = $null
 $script:PythonExecutable = $null
+$script:CMakeExecutable = $null
 $script:TranscriptStarted = $false
 $logDirectory = Join-Path $env:LOCALAPPDATA 'RetroRoulette\RetroRoulette'
 $script:TranscriptPath = Join-Path $logDirectory 'windows-native-build.log'
@@ -27,14 +28,29 @@ function Write-Step([string]$Message) {
     Write-Host "`n==> $Message" -ForegroundColor Cyan
 }
 
+function Get-PythonCandidateDirs {
+    $dirs = @()
+    $bases = @()
+    if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs\Python') }
+    if ($env:ProgramFiles) { $bases += $env:ProgramFiles }
+    if (${env:ProgramFiles(x86)}) { $bases += ${env:ProgramFiles(x86)} }
+    foreach ($base in $bases) {
+        if (-not (Test-Path -LiteralPath $base)) { continue }
+        $matches = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending)
+        foreach ($match in $matches) {
+            $dirs += $match.FullName
+            $scriptsDir = Join-Path $match.FullName 'Scripts'
+            if (Test-Path -LiteralPath $scriptsDir) { $dirs += $scriptsDir }
+        }
+    }
+    return $dirs
+}
+
 function Refresh-ProcessPath {
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $extra = @(
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313\Scripts'),
-        (Join-Path $env:ProgramFiles 'Python313'),
-        (Join-Path $env:ProgramFiles 'Python313\Scripts'),
+    $extra = @(Get-PythonCandidateDirs) + @(
         (Join-Path $env:LOCALAPPDATA 'Programs\CMake\bin'),
         (Join-Path $env:ProgramFiles 'CMake\bin'),
         (Join-Path ${env:ProgramFiles(x86)} 'CMake\bin'),
@@ -72,6 +88,10 @@ function Install-WingetPackage([string]$Id, [string]$Override = '') {
         $forceArguments = @($arguments) + @('--force')
         & $script:Winget @forceArguments
         $exitCode = $LASTEXITCODE
+    }
+    if ($exitCode -eq 3010) {
+        Write-Host "$Id installed (exit code 3010: Windows requested a reboot, continuing if tools are ready)." -ForegroundColor Yellow
+        return
     }
     if ($exitCode -ne 0) {
         throw "winget could not install $Id (exit code $exitCode). Approve any Windows/UAC prompt, or use the official links in the Windows guide and retry."
@@ -230,12 +250,12 @@ function Ensure-Prerequisites {
         Write-Host "Using CMake at $(Find-CMakeExecutable)"
     }
     Refresh-ProcessPath
-    if (-not (Test-Python311)) { Install-WingetPackage 'Python.Python.3.13' }
-    Refresh-ProcessPath
 
     if (-not (Get-VsCppInstallation)) { Install-VsCppWorkload }
 
     if ($IncludeSnes) {
+        if (-not (Test-Python311)) { Install-WingetPackage 'Python.Python.3.13' }
+        Refresh-ProcessPath
         if (-not (Test-GitBash)) { Install-WingetPackage 'Git.Git' }
         Refresh-ProcessPath
         if (-not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue) -or
@@ -254,14 +274,17 @@ function Ensure-Prerequisites {
     Refresh-ProcessPath
     $cmakeExecutable = Find-CMakeExecutable
     if (-not $cmakeExecutable) { throw 'CMake was installed, but cmake.exe was not found in PATH, standard install folders, or WinGet package links.' }
+    $script:CMakeExecutable = $cmakeExecutable
     Write-Host "Final CMake executable: $cmakeExecutable"
     if (-not (Test-CMake321)) { throw "CMake 3.21 or newer is still unavailable at $cmakeExecutable." }
-    if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable after installation.' }
     if (-not (Get-VsCppInstallation)) { throw 'Visual Studio C++ Build Tools were not detected after installation.' }
-    if ($IncludeSnes -and (-not (Test-GitBash) -or
-        -not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue) -or
-        -not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue))) {
-        throw 'Git Bash and the Rust stable toolchain are required for SNES builds.'
+    if ($IncludeSnes) {
+        if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable after installation.' }
+        if (-not (Test-GitBash) -or
+            -not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue) -or
+            -not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue)) {
+            throw 'Git Bash and the Rust stable toolchain are required for SNES builds.'
+        }
     }
 }
 
@@ -295,11 +318,12 @@ function Start-NativeBuildWorker {
     if ($env:ProgramFiles) { $gitRoots += (Join-Path $env:ProgramFiles 'Git') }
     if (${env:ProgramFiles(x86)}) { $gitRoots += (Join-Path ${env:ProgramFiles(x86)} 'Git') }
     if ($env:LOCALAPPDATA) { $gitRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Git') }
-    $pythonRoots = @()
-    if ($env:LOCALAPPDATA) { $pythonRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python313') }
-    if ($env:ProgramFiles) { $pythonRoots += (Join-Path $env:ProgramFiles 'Python313') }
-    foreach ($pythonRoot in $pythonRoots) {
-        if (Test-Path -LiteralPath $pythonRoot) { $pythonPathEntries += $pythonRoot }
+    foreach ($pythonDir in @(Get-PythonCandidateDirs)) {
+        if (Test-Path -LiteralPath $pythonDir) { $pythonPathEntries += $pythonDir }
+    }
+    if ($script:CMakeExecutable -and (Test-Path -LiteralPath $script:CMakeExecutable)) {
+        $cmakeDir = Split-Path -Parent $script:CMakeExecutable
+        if ($cmakeDir) { $supplementalPathEntries += $cmakeDir }
     }
     foreach ($gitRoot in $gitRoots) {
         foreach ($suffix in @('cmd', 'bin')) {
@@ -314,13 +338,18 @@ function Start-NativeBuildWorker {
     }
     if ($script:PythonExecutable -and (Test-Path -LiteralPath $script:PythonExecutable)) {
         $pythonBin = Split-Path -Parent $script:PythonExecutable
-        if ($pythonBin) { $pythonPathEntries += $pythonBin }
+        if ($pythonBin) { $pythonPathEntries = @($pythonBin) + $pythonPathEntries }
     }
     $vsPathEntries = @($env:Path -split ';' | Where-Object {
         $pathEntry = ($_.Trim().Trim('"') -replace '[\\/]+$', '')
         $_ -and ($gitUsrBinPaths -notcontains $pathEntry)
     })
     $env:Path = (@($pythonPathEntries + $vsPathEntries + $supplementalPathEntries) | Select-Object -Unique) -join ';'
+    $cmakeTool = Get-Command 'cmake.exe' -ErrorAction SilentlyContinue
+    if (-not $cmakeTool) {
+        throw 'The build-worker PATH does not contain cmake.exe after preparing the Visual Studio environment.'
+    }
+    Write-Host ('Build worker tool cmake.exe: {0}' -f $cmakeTool.Source)
     if ($IncludeSnes) {
         foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe', 'python.exe')) {
             $tool = Get-Command $toolName -ErrorAction SilentlyContinue
@@ -351,20 +380,27 @@ function Start-NativeBuildWorker {
 
 $success = $false
 try {
-    if (-not (Test-Path -LiteralPath $Launcher)) { throw "Retro Roulette launcher not found: $Launcher" }
-    if ($BuildAll -eq (-not [string]::IsNullOrWhiteSpace($GameId))) {
-        throw 'Internal request is invalid: specify either BuildAll or one GameId.'
+    if (-not $SetupOnly) {
+        if (-not $Launcher -or -not (Test-Path -LiteralPath $Launcher)) { throw "Retro Roulette launcher not found: $Launcher" }
+        if ($BuildAll -eq (-not [string]::IsNullOrWhiteSpace($GameId))) {
+            throw 'Internal request is invalid: specify either BuildAll or one GameId.'
+        }
     }
     Write-Host 'Retro Roulette will install any missing native-build tools and then build your game(s).' -ForegroundColor Green
     Write-Host 'Visual Studio C++ tools are a large one-time download. Windows may ask you to approve their installer.' -ForegroundColor Yellow
     Ensure-Prerequisites
     $visualStudio = Get-VsCppInstallation
     if (-not $visualStudio) { throw 'Visual Studio Developer Command Prompt setup could not be located.' }
-    $launcherPath = (Resolve-Path -LiteralPath $Launcher).Path
-    $exitCode = Start-NativeBuildWorker -LauncherPath $launcherPath -VsDevCmdPath $visualStudio.DevCmd
-    if ($exitCode -ne 0) { throw "Retro Roulette native build did not complete successfully (exit code $exitCode). The original launcher remains open; see the per-user build logs." }
-    Write-Host "`nAll requested native builds completed successfully. The original launcher remains open." -ForegroundColor Green
-    $success = $true
+    if ($SetupOnly) {
+        Write-Host "`nAll required Windows native-build tools are installed and ready." -ForegroundColor Green
+        $success = $true
+    } else {
+        $launcherPath = (Resolve-Path -LiteralPath $Launcher).Path
+        $exitCode = Start-NativeBuildWorker -LauncherPath $launcherPath -VsDevCmdPath $visualStudio.DevCmd
+        if ($exitCode -ne 0) { throw "Retro Roulette native build did not complete successfully (exit code $exitCode). The original launcher remains open; see the per-user build logs." }
+        Write-Host "`nAll requested native builds completed successfully. The original launcher remains open." -ForegroundColor Green
+        $success = $true
+    }
 }
 catch {
     Write-Host "`nNative build setup failed: $($_.Exception.Message)" -ForegroundColor Red

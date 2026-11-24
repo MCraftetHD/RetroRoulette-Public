@@ -6129,9 +6129,8 @@ private:
         dialog->show();
     }
 
-    bool hasCMake321() const {
-        const QString cmake = QStandardPaths::findExecutable("cmake");
-        if (cmake.isEmpty()) return false;
+    static bool isCMake321Executable(const QString& cmake) {
+        if (cmake.isEmpty() || !QFileInfo::exists(cmake)) return false;
         QProcess process;
         process.start(cmake, {"--version"});
         if (!process.waitForStarted(2000) || !process.waitForFinished(5000)) {
@@ -6146,7 +6145,56 @@ private:
         const int minor = match.captured(2).toInt();
         return major > 3 || (major == 3 && minor >= 21);
     }
+    QString findCMakeExecutable() const {
+        QStringList candidates;
+        const QString onPath = QStandardPaths::findExecutable("cmake");
+        if (!onPath.isEmpty()) candidates << onPath;
+#ifdef Q_OS_WIN
+        const QString programFiles = qEnvironmentVariable("ProgramFiles");
+        const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+        const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+        if (!programFiles.isEmpty()) candidates << QDir(programFiles).filePath("CMake/bin/cmake.exe");
+        if (!programFilesX86.isEmpty()) candidates << QDir(programFilesX86).filePath("CMake/bin/cmake.exe");
+        if (!localAppData.isEmpty()) {
+            candidates << QDir(localAppData).filePath("Programs/CMake/bin/cmake.exe");
+            candidates << QDir(localAppData).filePath("Microsoft/WinGet/Links/cmake.exe");
+            const QDir wingetPkgs(QDir(localAppData).filePath("Microsoft/WinGet/Packages"));
+            if (wingetPkgs.exists()) {
+                for (const QString& pkg : wingetPkgs.entryList({"Kitware.CMake*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+                    const QString pkgRoot = wingetPkgs.filePath(pkg);
+                    candidates << QDir(pkgRoot).filePath("bin/cmake.exe");
+                    for (const QString& sub : QDir(pkgRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+                        candidates << QDir(pkgRoot).filePath(sub + "/bin/cmake.exe");
+                }
+            }
+        }
+#endif
+        for (const auto& candidate : candidates) {
+            if (isCMake321Executable(candidate)) return QFileInfo(candidate).absoluteFilePath();
+        }
+        return {};
+    }
+    bool hasCMake321() const {
+        return !findCMakeExecutable().isEmpty();
+    }
+    static bool isPython311Executable(const QString& python) {
+        if (python.isEmpty() || !QFileInfo::exists(python)) return false;
+        QProcess process;
+        process.start(python, {"--version"});
+        if (!process.waitForStarted(2000) || !process.waitForFinished(5000)) {
+            process.kill();
+            process.waitForFinished();
+            return false;
+        }
+        const QString output = QString::fromLocal8Bit(process.readAllStandardOutput() + process.readAllStandardError());
+        const auto match = QRegularExpression(QStringLiteral("Python\\s+(\\d+)\\.(\\d+)")).match(output);
+        if (!match.hasMatch()) return false;
+        const int major = match.captured(1).toInt();
+        const int minor = match.captured(2).toInt();
+        return major > 3 || (major == 3 && minor >= 11);
+    }
     QString findPythonExecutable() const {
+        QStringList candidates;
 #ifdef Q_OS_WIN
         const QStringList names{"python.exe", "python3.exe", "python", "python3"};
 #else
@@ -6162,30 +6210,35 @@ private:
                 continue;
             }
 #endif
-            return python;
+            candidates << python;
+        }
+#ifdef Q_OS_WIN
+        QStringList pythonBases;
+        const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+        const QString programFiles = qEnvironmentVariable("ProgramFiles");
+        const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
+        if (!localAppData.isEmpty()) pythonBases << QDir(localAppData).filePath("Programs/Python");
+        if (!programFiles.isEmpty()) pythonBases << programFiles;
+        if (!programFilesX86.isEmpty()) pythonBases << programFilesX86;
+        for (const auto& base : pythonBases) {
+            const QDir dir(base);
+            if (!dir.exists()) continue;
+            QStringList pythonDirs = dir.entryList({"Python3*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+            std::sort(pythonDirs.begin(), pythonDirs.end(), std::greater<QString>());
+            for (const auto& sub : pythonDirs)
+                candidates << dir.filePath(sub + "/python.exe");
+        }
+#endif
+        for (const auto& candidate : candidates) {
+            if (isPython311Executable(candidate)) return QFileInfo(candidate).absoluteFilePath();
         }
         return {};
     }
     bool hasPython311() const {
-        const QString python = findPythonExecutable();
-        if (python.isEmpty()) return false;
-        QProcess process;
-        process.start(python, {"--version"});
-        if (!process.waitForStarted(2000) || !process.waitForFinished(5000)) {
-            process.kill();
-            process.waitForFinished();
-            return false;
-        }
-        const QString output = QString::fromLocal8Bit(process.readAllStandardOutput() + process.readAllStandardError());
-        const auto match = QRegularExpression(QStringLiteral("Python\\s+(\\d+)\\.(\\d+)")).match(output);
-        if (!match.hasMatch()) return false;
-        const int major = match.captured(1).toInt();
-        const int minor = match.captured(2).toInt();
-        return major > 3 || (major == 3 && minor >= 11);
+        return !findPythonExecutable().isEmpty();
     }
-    bool hasVisualStudioCppToolchain() const {
+    QString findVisualStudioDevCmd() const {
 #ifdef Q_OS_WIN
-        if (!QStandardPaths::findExecutable("cl.exe").isEmpty()) return true;
         QStringList candidates;
         const QString programFilesX86 = qEnvironmentVariable("ProgramFiles(x86)");
         const QString programFiles = qEnvironmentVariable("ProgramFiles");
@@ -6198,32 +6251,83 @@ private:
             QProcess process;
             process.start(vswhere, {"-latest", "-products", "*", "-requires",
                                     "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"});
-            if (process.waitForStarted(2000) && process.waitForFinished(5000) && process.exitCode() == 0 &&
-                !process.readAllStandardOutput().trimmed().isEmpty()) return true;
+            if (process.waitForStarted(2000) && process.waitForFinished(5000) && process.exitCode() == 0) {
+                const QString installPath = QString::fromLocal8Bit(process.readAllStandardOutput()).trimmed();
+                if (!installPath.isEmpty()) {
+                    const QString devCmd = QDir(installPath).filePath("Common7/Tools/VsDevCmd.bat");
+                    if (QFileInfo::exists(devCmd)) return QFileInfo(devCmd).absoluteFilePath();
+                }
+            }
         }
-        return false;
+#endif
+        return {};
+    }
+    bool hasVisualStudioCppToolchain() const {
+#ifdef Q_OS_WIN
+        if (!QStandardPaths::findExecutable("cl.exe").isEmpty()) return true;
+        return !findVisualStudioDevCmd().isEmpty();
 #else
         return true;
 #endif
     }
-    bool hasGitBash() const {
+    QString findGitExecutable() const {
+        QString onPath = QStandardPaths::findExecutable("git.exe");
+        if (onPath.isEmpty()) onPath = QStandardPaths::findExecutable("git");
+        if (!onPath.isEmpty()) return onPath;
 #ifdef Q_OS_WIN
-        const QString explicitBash = qEnvironmentVariable("BASH");
-        if (!explicitBash.isEmpty() && QFileInfo::exists(explicitBash)) return true;
-        if (!QStandardPaths::findExecutable("bash.exe").isEmpty() ||
-            !QStandardPaths::findExecutable("bash").isEmpty()) return true;
         QStringList roots{qEnvironmentVariable("ProgramFiles"), qEnvironmentVariable("ProgramFiles(x86)")};
         const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
         if (!localAppData.isEmpty()) roots << QDir(localAppData).filePath("Programs");
         for (const auto& root : roots) {
             if (root.isEmpty()) continue;
-            if (QFileInfo::exists(QDir(root).filePath("Git/bin/bash.exe")) ||
-                QFileInfo::exists(QDir(root).filePath("Git/usr/bin/bash.exe"))) return true;
+            const QString candidate = QDir(root).filePath("Git/cmd/git.exe");
+            if (QFileInfo::exists(candidate)) return QFileInfo(candidate).absoluteFilePath();
         }
-        return false;
-#else
-        return true;
 #endif
+        return {};
+    }
+    QString findGitBashExecutable() const {
+#ifdef Q_OS_WIN
+        const QString explicitBash = qEnvironmentVariable("BASH");
+        if (!explicitBash.isEmpty() && QFileInfo::exists(explicitBash)) return explicitBash;
+        QString onPath = QStandardPaths::findExecutable("bash.exe");
+        if (onPath.isEmpty()) onPath = QStandardPaths::findExecutable("bash");
+        if (!onPath.isEmpty()) return onPath;
+        QStringList roots{qEnvironmentVariable("ProgramFiles"), qEnvironmentVariable("ProgramFiles(x86)")};
+        const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+        if (!localAppData.isEmpty()) roots << QDir(localAppData).filePath("Programs");
+        for (const auto& root : roots) {
+            if (root.isEmpty()) continue;
+            for (const char* rel : {"Git/bin/bash.exe", "Git/usr/bin/bash.exe"}) {
+                const QString candidate = QDir(root).filePath(QLatin1String(rel));
+                if (QFileInfo::exists(candidate)) return QFileInfo(candidate).absoluteFilePath();
+            }
+        }
+        return {};
+#else
+        return QStandardPaths::findExecutable("bash");
+#endif
+    }
+    bool hasGitBash() const {
+        return !findGitBashExecutable().isEmpty();
+    }
+    QString findCargoToolExecutable(const QString& toolName) const {
+        QString onPath = QStandardPaths::findExecutable(toolName + ".exe");
+        if (onPath.isEmpty()) onPath = QStandardPaths::findExecutable(toolName);
+        if (!onPath.isEmpty()) return onPath;
+#ifdef Q_OS_WIN
+        QStringList homes;
+        const QString cargoHome = qEnvironmentVariable("CARGO_HOME");
+        if (!cargoHome.isEmpty()) homes << cargoHome;
+        const QString userProfile = qEnvironmentVariable("USERPROFILE");
+        if (!userProfile.isEmpty()) homes << QDir(userProfile).filePath(".cargo");
+        if (!QDir::homePath().isEmpty()) homes << QDir::home().filePath(".cargo");
+        for (const auto& home : homes) {
+            const QString candidate = QDir(home).filePath("bin/" + toolName + ".exe");
+            if (QFileInfo::exists(candidate)) return QFileInfo(candidate).absoluteFilePath();
+        }
+#endif
+        return {};
     }
     QStringList missingWindowsBuildToolLinks(bool includeSnes) const {
         QStringList missing;
@@ -6234,20 +6338,114 @@ private:
         if (includeSnes) {
             if (!hasPython311())
                 missing << "<li><a href=\"https://www.python.org/downloads/windows/\">Python 3.11 or newer</a> (enable PATH in its installer).</li>";
-            const bool hasGit = !QStandardPaths::findExecutable("git.exe").isEmpty() ||
-                !QStandardPaths::findExecutable("git").isEmpty();
-            if (!hasGit)
+            if (findGitExecutable().isEmpty())
                 missing << "<li><a href=\"https://git-scm.com/download/win\">Git for Windows</a> (includes Git Bash).</li>";
             else if (!hasGitBash())
                 missing << "<li><a href=\"https://git-scm.com/download/win\">Git Bash</a> (included with Git for Windows).</li>";
-            const bool hasCargo = !QStandardPaths::findExecutable("cargo.exe").isEmpty() ||
-                !QStandardPaths::findExecutable("cargo").isEmpty();
-            const bool hasRustc = !QStandardPaths::findExecutable("rustc.exe").isEmpty() ||
-                !QStandardPaths::findExecutable("rustc").isEmpty();
-            if (!hasCargo || !hasRustc)
+            if (findCargoToolExecutable("cargo").isEmpty() || findCargoToolExecutable("rustc").isEmpty())
                 missing << "<li><a href=\"https://rustup.rs/\">Rustup</a> (install the stable Rust toolchain, including Cargo and rustc).</li>";
         }
         return missing;
+    }
+    QProcessEnvironment windowsNativeBuildEnvironment(QString& errorOut) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+#ifdef Q_OS_WIN
+        if (QStandardPaths::findExecutable("cl.exe").isEmpty()) {
+            const QString devCmd = findVisualStudioDevCmd();
+            if (devCmd.isEmpty()) {
+                errorOut = QStringLiteral("Visual Studio C++ x64 build tools (VsDevCmd.bat) could not be located.");
+                return env;
+            }
+            if (!cachedVsBuildEnvReady_ || cachedVsDevCmdPath_ != devCmd) {
+                QProcess proc;
+                const QString comspec = qEnvironmentVariable("ComSpec", QStringLiteral("cmd.exe"));
+                const QString nativeDevCmd = QDir::toNativeSeparators(devCmd);
+                proc.setProgram(comspec);
+                proc.setNativeArguments(
+                    QStringLiteral("/d /s /c \"call \"%1\" -no_logo -arch=amd64 -host_arch=amd64 && set\"")
+                        .arg(nativeDevCmd));
+                proc.start();
+                if (!proc.waitForStarted(5000) || !proc.waitForFinished(30000) || proc.exitCode() != 0) {
+                    errorOut = QStringLiteral("Failed to load Visual Studio compiler environment from %1 (exit %2).")
+                        .arg(nativeDevCmd).arg(proc.exitCode());
+                    return env;
+                }
+                QProcessEnvironment parsed;
+                const QStringList lines = QString::fromLocal8Bit(proc.readAllStandardOutput()).split(QRegularExpression(QStringLiteral("[\r\n]+")), Qt::SkipEmptyParts);
+                for (const QString& line : lines) {
+                    const int eq = line.indexOf(QLatin1Char('='));
+                    if (eq <= 0) continue;
+                    parsed.insert(line.left(eq), line.mid(eq + 1));
+                }
+                if (parsed.value(QStringLiteral("PATH")).isEmpty() && parsed.value(QStringLiteral("Path")).isEmpty()) {
+                    errorOut = QStringLiteral("Visual Studio compiler environment did not report PATH.");
+                    return env;
+                }
+                cachedVsBuildEnv_ = parsed;
+                cachedVsDevCmdPath_ = devCmd;
+                cachedVsBuildEnvReady_ = true;
+                writeDiagnosticMessage(QString("Loaded Visual Studio x64 build environment from %1").arg(devCmd), "native-build");
+            }
+            env = cachedVsBuildEnv_;
+        }
+
+        // Preserve Visual Studio's link.exe ahead of Git's usr/bin/link.exe, and
+        // ensure CMake, Python, Git, and Cargo are reachable even when launched from Explorer.
+        QStringList leadingPaths;
+        const QString python = findPythonExecutable();
+        if (!python.isEmpty()) leadingPaths << QDir::toNativeSeparators(QFileInfo(python).absolutePath());
+        QStringList trailingPaths;
+        const QString cmake = findCMakeExecutable();
+        if (!cmake.isEmpty()) trailingPaths << QDir::toNativeSeparators(QFileInfo(cmake).absolutePath());
+        const QString git = findGitExecutable();
+        if (!git.isEmpty()) {
+            const QDir gitCmdDir(QFileInfo(git).absolutePath());
+            trailingPaths << QDir::toNativeSeparators(gitCmdDir.absolutePath());
+            if (gitCmdDir.dirName().compare(QStringLiteral("cmd"), Qt::CaseInsensitive) == 0) {
+                QDir gitRoot = gitCmdDir;
+                if (gitRoot.cdUp() && gitRoot.exists(QStringLiteral("bin")))
+                    trailingPaths << QDir::toNativeSeparators(gitRoot.filePath(QStringLiteral("bin")));
+            }
+        }
+        const QString cargo = findCargoToolExecutable(QStringLiteral("cargo"));
+        if (!cargo.isEmpty()) trailingPaths << QDir::toNativeSeparators(QFileInfo(cargo).absolutePath());
+
+        const QString existingPath = env.contains(QStringLiteral("Path"))
+            ? env.value(QStringLiteral("Path"))
+            : env.value(QStringLiteral("PATH"));
+        QStringList combined;
+        combined << leadingPaths;
+        for (const QString& raw : existingPath.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            QString clean = raw.trimmed();
+            if (clean.startsWith(QLatin1Char('"')) && clean.endsWith(QLatin1Char('"')) && clean.size() >= 2)
+                clean = clean.mid(1, clean.size() - 2);
+            while (clean.endsWith(QLatin1Char('\\')) || clean.endsWith(QLatin1Char('/'))) clean.chop(1);
+            if (clean.isEmpty()) continue;
+            if (clean.endsWith(QStringLiteral("\\Git\\usr\\bin"), Qt::CaseInsensitive) ||
+                clean.endsWith(QStringLiteral("/Git/usr/bin"), Qt::CaseInsensitive))
+                continue;
+            combined << clean;
+        }
+        combined << trailingPaths;
+        QStringList deduped;
+        QSet<QString> seen;
+        for (QString entry : combined) {
+            while (entry.endsWith(QLatin1Char('\\')) || entry.endsWith(QLatin1Char('/'))) entry.chop(1);
+            if (entry.isEmpty()) continue;
+            const QString key = entry.toLower();
+            if (!seen.contains(key)) {
+                seen.insert(key);
+                deduped << entry;
+            }
+        }
+        const QString joined = deduped.join(QLatin1Char(';'));
+        env.remove(QStringLiteral("PATH"));
+        env.insert(QStringLiteral("Path"), joined);
+        env.insert(QStringLiteral("PYTHONIOENCODING"), QStringLiteral("utf-8"));
+#else
+        Q_UNUSED(errorOut);
+#endif
+        return env;
     }
     bool launchWindowsNativeBuildSetup(const QString& gameId, bool buildAll,
                                        bool includeSnes, bool decompileOnly) {
@@ -6347,7 +6545,7 @@ private:
         list->setOpenExternalLinks(true);
         list->setWordWrap(true);
         layout->addWidget(list);
-        auto* next = new QLabel("After installing them, close and reopen Retro Roulette, then click BUILD NATIVE again. For SNES builds, launch from Developer PowerShell so the Visual Studio compiler is available.");
+        auto* next = new QLabel("After installing them, click BUILD NATIVE again.");
         next->setWordWrap(true);
         layout->addWidget(next);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
@@ -6400,6 +6598,18 @@ private:
         }
         const QString resultPath = buildDir + "/retro-roulette-build-result.json";
         QFile::remove(resultPath);
+        QString envError;
+        const QProcessEnvironment buildEnv = windowsNativeBuildEnvironment(envError);
+        if (!envError.isEmpty()) {
+            writeDiagnosticMessage(envError, "native-build", true);
+            if (closeWhenDone && buildAllRunning_) {
+                buildAllFailures_.append(gameTitle + ": " + envError);
+                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
+            } else {
+                QMessageBox::critical(this, "Windows build environment error", envError);
+            }
+            return;
+        }
 
         auto* dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -6537,6 +6747,7 @@ private:
             "--result", resultPath,
         };
         if (decompileOnly) arguments << "--generate-only";
+        process->setProcessEnvironment(buildEnv);
         process->start(python, arguments);
         if (closeWhenDone) dialog->show();
         else dialog->exec();
@@ -6689,12 +6900,12 @@ private:
             return;
         }
 #ifdef Q_OS_WIN
-        if (!nativeBuildWorkerMode_) {
-            launchWindowsNativeBuildSetup(qs(game->id), false, game->console == "SNES", decompileOnly);
-            return;
-        }
         const QStringList missingTools = missingWindowsBuildToolLinks(game->console == "SNES");
         if (!missingTools.isEmpty()) {
+            if (!nativeBuildWorkerMode_) {
+                launchWindowsNativeBuildSetup(qs(game->id), false, game->console == "SNES", decompileOnly);
+                return;
+            }
             QStringList missingSummary = missingTools;
             for (auto& item : missingSummary) item.remove(QRegularExpression(QStringLiteral("<[^>]*>")));
             writeDiagnosticMessage(QString("Native worker cannot resolve required tools: %1")
@@ -6718,11 +6929,11 @@ private:
                 "The bundled NESRecomp source was not found. Re-clone the project with --recurse-submodules.");
             return;
         }
-        const QString cmake = QStandardPaths::findExecutable("cmake");
+        const QString cmake = findCMakeExecutable();
         if (cmake.isEmpty()) {
 #ifdef Q_OS_WIN
             reportBuildError("CMake is required",
-                "CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload. SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo. Restart Retro Roulette after installing tools.");
+                "CMake was not found on PATH. Install CMake and Visual Studio 2022 Build Tools with the C++ workload. SNES builds additionally need Python 3.11+, Git for Windows (including Git Bash), and Rust/Cargo.");
 #else
             reportBuildError("CMake is required", "CMake was not found on PATH. Install CMake and a C++ toolchain, then retry the native build.");
 #endif
@@ -6760,6 +6971,12 @@ private:
         if (appSupport.isEmpty() || !QFileInfo::exists(audioHook)) {
             reportBuildError("Build support file missing",
                 "Retro Roulette's NESRecomp runner hook could not be found. Reinstall or rebuild the application.");
+            return;
+        }
+        QString envError;
+        const QProcessEnvironment buildEnv = windowsNativeBuildEnvironment(envError);
+        if (!envError.isEmpty()) {
+            reportBuildError("Windows build environment error", envError);
             return;
         }
         auto* dialog = new QDialog(this);
@@ -6900,6 +7117,7 @@ private:
         connect(dialog, &QDialog::rejected, process, [process] {
             if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
         });
+        process->setProcessEnvironment(buildEnv);
         process->start(cmake, {"-S", project, "-B", buildDir,
                                "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
                                "-DCMAKE_PROJECT_NESRecompCycleGame_INCLUDE=" + audioHook,
@@ -6916,17 +7134,17 @@ private:
         const bool includesSnes = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
             return game.console == "SNES";
         });
-        if (!nativeBuildWorkerMode_) {
-            launchWindowsNativeBuildSetup(QString(), true, includesSnes, false);
-            return;
-        }
         const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes);
         if (!missingTools.isEmpty()) {
+            if (!nativeBuildWorkerMode_) {
+                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false);
+                return;
+            }
             showWindowsBuildToolsDialog(missingTools);
             return;
         }
 #else
-        if (QStandardPaths::findExecutable("cmake").isEmpty()) {
+        if (findCMakeExecutable().isEmpty()) {
             QMessageBox::warning(this, "CMake is required",
                 "Build All cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
             return;
@@ -7254,6 +7472,9 @@ private:
     bool buildAllRunning_ = false;
     bool nativeBuildWorkerMode_ = false;
     bool nativeBuildWorkerDecompileOnly_ = false;
+    QProcessEnvironment cachedVsBuildEnv_;
+    QString cachedVsDevCmdPath_;
+    bool cachedVsBuildEnvReady_ = false;
     std::unordered_map<std::string, bool> useSelection_;
     QSpinBox* goalSpin_ = nullptr;
     QSpinBox* livesSpin_ = nullptr;

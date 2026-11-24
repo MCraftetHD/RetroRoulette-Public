@@ -17,10 +17,28 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import urllib.request
+
+
+def rmtree_safe(path: pathlib.Path) -> None:
+    """Remove a directory tree even if Windows marked files read-only."""
+    def clear_readonly(func, target, _exc_info) -> None:
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        def on_exc(func, target, _exc) -> None:
+            clear_readonly(func, target, None)
+        shutil.rmtree(path, onexc=on_exc)
+    else:
+        shutil.rmtree(path, onerror=clear_readonly)
 
 
 def configure_console_encoding() -> None:
@@ -6810,10 +6828,10 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
             (cache / "runner" / "runner.cmake").is_file():
         return cache
     if cache.exists():
-        shutil.rmtree(cache)
+        rmtree_safe(cache)
     temporary = cache.with_name(cache.name + ".copying")
     if temporary.exists():
-        shutil.rmtree(temporary)
+        rmtree_safe(temporary)
     ignore = shutil.ignore_patterns(
         ".git", ".github", "docs", "tests", "_triage", "cosim", "fuzz",
         "__pycache__", "*.pyc", "target",
@@ -8065,7 +8083,7 @@ def main() -> int:
         # project and regenerate from the current ROM so rom_identity.txt and
         # the compiled binary agree.
         if project.exists():
-            shutil.rmtree(project)
+            rmtree_safe(project)
         scaffold_project()
     elif not (project / "CMakeLists.txt").is_file():
         scaffold_project()
