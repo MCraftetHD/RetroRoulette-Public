@@ -207,10 +207,43 @@ bool applyZelda2StageStartupPatch(std::vector<std::uint8_t>& rom) {
 bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
     constexpr std::size_t expectedSize = 16 + 32 * 0x4000 + 32 * 0x2000;
     constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x20, 0x42, 0x00};
+    constexpr std::size_t initOffset = 16 + 0x18 * 0x2000 + 0x0761;
+    constexpr std::size_t initWindowBytes = 153; // Bank 24 ($18) $A761..$A7F9
+    constexpr std::uint8_t origInitPrefix[] = {0xA9, 0xFC, 0x8D, 0xA2, 0x01, 0xA2, 0x00, 0x8E};
+    constexpr std::uint8_t origInitSuffix[] = {0x2F, 0x8D, 0x97, 0x05, 0x8D, 0x96, 0x05, 0x60};
     constexpr std::size_t hookOffset = 16 + 63 * 0x2000 + 0x03EE;
     constexpr std::size_t hookWindowBytes = 76; // $E3EE..$E439
     constexpr std::uint8_t origPrefix[] = {0x20, 0x05, 0xD8, 0x1C, 0xA8, 0x18, 0x90, 0x05};
     constexpr std::uint8_t origSuffix[] = {0xAD, 0xCA, 0x61, 0xF0, 0xBC};
+    // Bank 24 ($18) $A761 (called only by Bank 63 $E3E7): Kirby's stock boot
+    // only clears a sparse list of addresses, leaving the rest of CPU RAM at
+    // NESRecomp's power-on CYC_RAM_PATTERN ($F0/$0F) — causing $058A=$0F
+    // ("PARASOL" dialog instead of HUD), $0552!=0 (no enemies), uninit
+    // $0182..$01A1/$0577/$058C..$059F/$004x, and setting $00F6=$15 (triggers
+    // "WARP STAR STATION" tutorial on Boss stages). Preserve $07C6..$07C9,
+    // zero $0100..$01A1, $0400..$07FF, $40..$4F, $F4, $F6, $79E9/$6601/$66EC,
+    // fill $0200/$0300 OAM with $F0 ($DE2F), restore $07C6..$07C9, set the
+    // required non-zero boot constants, and initialize "KIRBY" ($A81C).
+    constexpr std::uint8_t initCode[] = {
+        0xA2, 0x03, 0xBD, 0xC6, 0x07, 0x48, 0xCA, 0x10, 0xF9,
+        0xA2, 0x00, 0xA9, 0x00,
+        0x9D, 0x00, 0x04, 0x9D, 0x00, 0x05, 0x9D, 0x00, 0x06, 0x9D, 0x00, 0x07,
+        0xE0, 0xA2, 0xB0, 0x03, 0x9D, 0x00, 0x01,
+        0xE8, 0xD0, 0xEA,
+        0xA2, 0x00, 0x68, 0x9D, 0xC6, 0x07, 0xE8, 0xE0, 0x04, 0xD0, 0xF7,
+        0xA9, 0x00, 0xA2, 0x0F, 0x95, 0x40, 0xCA, 0x10, 0xFB,
+        0x85, 0xF4, 0x85, 0xF6,
+        0x8D, 0xE9, 0x79, 0x8D, 0x01, 0x66, 0x8D, 0xEC, 0x66,
+        0x20, 0x2F, 0xDE,
+        0xA9, 0xFC, 0x8D, 0xA2, 0x01,
+        0xA9, 0xFF, 0x8D, 0x63, 0x05,
+        0xA9, 0xEE, 0x8D, 0xEA, 0x05,
+        0xA9, 0x04, 0x8D, 0x99, 0x05,
+        0xA9, 0x2F, 0x8D, 0x97, 0x05, 0x8D, 0x96, 0x05,
+        0x20, 0x1C, 0xA8,
+        0x60,
+    };
+    static_assert(sizeof(initCode) <= initWindowBytes);
     // Bank 63 $E3EE: wait 1 NMI ($C067) so cyc_cheat_tick populates $07C6..$07C9,
     // initialize the task/sprite/OAM/sound tables via $CB71 (Bank 24 $A051,
     // normally called by $E59A before $E452 — without it $6128..$633F remain
@@ -237,11 +270,19 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
     if (rom.size() != expectedSize) return false;
     for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
         if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origInitPrefix); ++i)
+        if (rom[initOffset + i] != origInitPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origInitSuffix); ++i)
+        if (rom[initOffset + initWindowBytes - sizeof(origInitSuffix) + i] != origInitSuffix[i]) return false;
     for (std::size_t i = 0; i < sizeof(origPrefix); ++i)
         if (rom[hookOffset + i] != origPrefix[i]) return false;
     for (std::size_t i = 0; i < sizeof(origSuffix); ++i)
         if (rom[hookOffset + hookWindowBytes - sizeof(origSuffix) + i] != origSuffix[i]) return false;
 
+    for (std::size_t i = 0; i < sizeof(initCode); ++i)
+        rom[initOffset + i] = initCode[i];
+    for (std::size_t i = sizeof(initCode); i < initWindowBytes; ++i)
+        rom[initOffset + i] = 0xEA;
     for (std::size_t i = 0; i < sizeof(hookCode); ++i)
         rom[hookOffset + i] = hookCode[i];
     for (std::size_t i = sizeof(hookCode); i < hookWindowBytes; ++i)
