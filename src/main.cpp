@@ -2012,6 +2012,15 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
 QString gameCardStyle() {
     return QStringLiteral("QFrame#card{background:#1d2b3d;border:0;border-left:3px solid #c5f36b;border-radius:0;}");
 }
+void styleInput(QWidget* widget) {
+    widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#162234;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:8px;font:12px sans-serif;min-height:30px;} QSpinBox::up-button,QSpinBox::down-button{width:20px;border:0;} QComboBox::drop-down{border:0;width:22px;} QComboBox QAbstractItemView{background:#1d2b3d;color:#c5f36b;selection-background-color:#33594e;border:1px solid #3b526c;}");
+}
+void styleCompactNumber(QSpinBox* spin, int width, int fontSize) {
+    styleInput(spin);
+    spin->setAlignment(Qt::AlignCenter);
+    spin->setFixedWidth(width);
+    spin->setStyleSheet(spin->styleSheet() + QString(" QSpinBox{padding:3px;font-size:%1px;font-weight:700;} QSpinBox::up-button,QSpinBox::down-button{width:14px;}").arg(fontSize));
+}
 enum class RunMode { ClassicHearts = 0, SoftcoreMedals = 1 };
 
 /* A heart at unit scale: two lobes and a point, drawn in a 1x1 box so the row
@@ -6723,15 +6732,6 @@ private:
             resumeButton_->setVisible(!softcoreEnabled_);
             resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
         }
-    }
-    void styleInput(QWidget* widget) {
-        widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#162234;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:8px;font:12px sans-serif;min-height:30px;} QSpinBox::up-button,QSpinBox::down-button{width:20px;border:0;} QComboBox::drop-down{border:0;width:22px;} QComboBox QAbstractItemView{background:#1d2b3d;color:#c5f36b;selection-background-color:#33594e;border:1px solid #3b526c;}");
-    }
-    void styleCompactNumber(QSpinBox* spin, int width, int fontSize) {
-        styleInput(spin);
-        spin->setAlignment(Qt::AlignCenter);
-        spin->setFixedWidth(width);
-        spin->setStyleSheet(spin->styleSheet() + QString(" QSpinBox{padding:3px;font-size:%1px;font-weight:700;} QSpinBox::up-button,QSpinBox::down-button{width:14px;}").arg(fontSize));
     }
     void populateTextFilter(QComboBox* combo, const QString& label, QStringList values) {
         const QString previous = combo->currentData().toString();
