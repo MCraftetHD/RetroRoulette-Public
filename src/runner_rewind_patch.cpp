@@ -2,22 +2,32 @@
 
 namespace rr {
 namespace {
-std::optional<std::string> insertAtUnique(std::string_view source, std::string_view anchor,
+std::string normalizeLineEndings(std::string_view source) {
+    std::string out;
+    out.reserve(source.size());
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        if (source[i] == '\r' && i + 1 < source.size() && source[i + 1] == '\n') continue;
+        out.push_back(source[i]);
+    }
+    return out;
+}
+
+std::optional<std::string> insertAtUnique(std::string_view rawSource, std::string_view anchor,
                                           std::string_view insertion, bool before) {
-    const auto at = source.find(anchor);
-    if (at == std::string_view::npos || source.find(anchor, at + anchor.size()) != std::string_view::npos)
+    std::string patched = normalizeLineEndings(rawSource);
+    const auto at = patched.find(anchor);
+    if (at == std::string::npos || patched.find(anchor, at + anchor.size()) != std::string::npos)
         return std::nullopt;
-    std::string patched(source);
     patched.insert(before ? at : at + anchor.size(), insertion.data(), insertion.size());
     return patched;
 }
 
-std::optional<std::string> replaceUnique(std::string_view source, std::string_view anchor,
+std::optional<std::string> replaceUnique(std::string_view rawSource, std::string_view anchor,
                                          std::string_view replacement) {
-    const auto at = source.find(anchor);
-    if (at == std::string_view::npos || source.find(anchor, at + anchor.size()) != std::string_view::npos)
+    std::string patched = normalizeLineEndings(rawSource);
+    const auto at = patched.find(anchor);
+    if (at == std::string::npos || patched.find(anchor, at + anchor.size()) != std::string::npos)
         return std::nullopt;
-    std::string patched(source);
     patched.replace(at, anchor.size(), replacement.data(), replacement.size());
     return patched;
 }

@@ -1,7 +1,21 @@
 #include "runner_audio_patch.hpp"
 
 namespace rr {
-std::optional<std::string> patchFastForwardAudio(std::string_view source) {
+namespace {
+std::string normalizeLineEndings(std::string_view source) {
+    std::string out;
+    out.reserve(source.size());
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        if (source[i] == '\r' && i + 1 < source.size() && source[i + 1] == '\n') continue;
+        out.push_back(source[i]);
+    }
+    return out;
+}
+} // namespace
+
+std::optional<std::string> patchFastForwardAudio(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
     constexpr std::string_view original =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
         "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2)";
@@ -17,7 +31,9 @@ std::optional<std::string> patchFastForwardAudio(std::string_view source) {
     return patched;
 }
 
-std::optional<std::string> patchRunnerVisualHold(std::string_view source) {
+std::optional<std::string> patchRunnerVisualHold(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
     constexpr std::string_view functionAnchor = "static void tcp_window_size(int id, const char *line)\n{";
     constexpr std::string_view registrationAnchor =
         "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);";
@@ -95,7 +111,9 @@ std::optional<std::string> patchRunnerVisualHold(std::string_view source) {
 }
 } // namespace rr
 
-std::optional<std::string> rr::patchRunnerFullPause(std::string_view source) {
+std::optional<std::string> rr::patchRunnerFullPause(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
     constexpr std::string_view handlerAnchor = "static void tcp_window_size(int id, const char *line)\n{";
     constexpr std::string_view registrationAnchor =
         "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);";
@@ -135,7 +153,9 @@ std::optional<std::string> rr::patchRunnerFullPause(std::string_view source) {
     return patched;
 }
 
-std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_view source) {
+std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
     constexpr std::string_view original =
         "    /* A hidden window never has the keyboard focus, and SDL drops controller\n"
         "     * input for an unfocused application unless told otherwise. */\n"
@@ -152,7 +172,9 @@ std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_
     return patched;
 }
 
-std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string_view source) {
+std::optional<std::string> rr::patchWindowInputControllerPassthrough(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
     constexpr std::string_view original =
         "    memcpy(buttons, input_held, count < 4 ? count : 4);\n"
         "    if (disk_event_count) disk_tick(frame);\n"
