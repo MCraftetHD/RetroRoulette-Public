@@ -12,7 +12,7 @@ On Windows 10/11 (64-bit), open **PowerShell** and run one command to install Gi
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
 ```
 
-If you already cloned the repository, run:
+If you already cloned the repository or extracted a downloaded source ZIP, open PowerShell inside that folder and run (builds in-place without re-cloning, and skips any already-installed tools):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1
