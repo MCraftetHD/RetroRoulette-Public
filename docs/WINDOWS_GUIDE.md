@@ -4,20 +4,54 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 
 ## Choose your path
 
-| Situation | What you need |
+| Situation | What you want |
 | --- | --- |
-| You have the Linux-built MinGW ZIP | Extract the whole ZIP folder and run its top-level `retro-roulette.exe`. Qt does not need to be installed separately. |
-| Someone has already given you an MSVC `dist/bin` folder | Windows 10/11 x64; unzip it and run `retro-roulette.exe`. Qt does not need to be installed separately. |
-| You need to compile the launcher yourself | Visual Studio 2022 C++ tools, Qt 6 MSVC x64, Git, CMake, and Python 3.11+. Run `py -3 scripts/build.py --init-submodules` from any PowerShell/CMD. |
-| You want to build a game's native runner | Import your ROM and click **BUILD NATIVE**. If tools are already installed, Retro Roulette builds right inside the launcher; if any tool is missing, a PowerShell window installs it with `winget` first. |
+| Fresh Windows PC, build & install everything automatically | Open PowerShell and run `irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 \| iex`. |
+| Already cloned the repo, want 1-command unattended setup + build | Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1`. |
+| Using a prebuilt Windows ZIP (`RetroRoulette-windows-x64.zip`) | Extract the whole ZIP folder and run `retro-roulette.exe`. Click **BUILD NATIVE** to auto-install game-build tools on demand, or run `scripts\windows-setup.ps1 -RuntimeOnly` upfront. |
+| Tools + Qt 6 already installed | Run `py -3 scripts/build.py --target native --init-submodules` from any PowerShell or Command Prompt. |
 
-The portable launcher runs without a Qt installation. When you click **BUILD NATIVE** or **BUILD ALL NATIVE**:
+## Automatic first-time install (recommended)
+
+`scripts/windows-setup.ps1` installs every required dependency unattended (no Qt account or manual installer clicking; Windows may show a standard UAC prompt for Visual Studio Build Tools):
+
+- **Git for Windows** (Git + Git Bash) via `winget`
+- **CMake 3.21+** via `winget`
+- **Python 3.11+** via `winget`
+- **Visual Studio 2022 Build Tools** (**Desktop development with C++** + Windows SDK) via `winget` / `vs_installer.exe`
+- **Rustup + stable toolchain** via `winget` (for SNES native builds)
+- **Qt 6.8.3 MSVC 2022 64-bit** (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`) via `aqtinstall` (skipped if a compatible Qt 6 MSVC kit is already installed)
+
+Run from anywhere (clones into `%USERPROFILE%\retro-roulette`, initializes submodules, builds, and deploys):
+
+```powershell
+irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
+```
+
+Or from inside an existing clone:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1
+```
+
+Useful switches for `scripts\windows-setup.ps1`:
+- `-Launch` — launch `retro-roulette.exe` automatically when the build finishes.
+- `-RuntimeOnly` — install only the NES/SNES native-game build tools (no Qt 6 SDK or launcher build; ideal for prebuilt ZIP users).
+- `-ToolsOnly` — install all prerequisites including Qt 6 without cloning/building.
+- `-SkipBuild` — install prerequisites and initialize submodules, skip compiling.
+- `-InstallDir PATH` — choose a custom clone directory when running via `irm ... | iex`.
+
+The deployed executable is staged at `build-all\windows-native\dist\bin\retro-roulette.exe`.
+
+## One-click native game builds
+
+When you click **BUILD NATIVE** or **BUILD ALL NATIVE** in the launcher:
 - **If the compiler and tools are already installed**, Retro Roulette loads the Visual Studio x64 environment silently and compiles directly inside the launcher window—no PowerShell popup or duplicate launcher window.
 - **If a required tool is missing**, Retro Roulette opens a separate PowerShell console to install missing build tools via Windows Package Manager (`winget`)—CMake and Visual Studio C++ Build Tools for NES, plus Python 3.11+, Git for Windows/Git Bash, and Rust for SNES—then runs the build and refreshes your library.
 
-The first install downloads the Visual Studio C++ workload and can take several minutes, using multiple gigabytes of disk space. Windows may show a UAC approval prompt for that installer. Keep the PowerShell window open if it appears; it closes automatically after success and pauses on errors. The script uses `winget`; if it is missing, install/update **App Installer** from [aka.ms/getwinget](https://aka.ms/getwinget), then retry. Existing suitable tools are reused and not reinstalled. There is currently no conventional Windows installer in this repository.
+The first install downloads the Visual Studio C++ workload and can take several minutes, using multiple gigabytes of disk space. Windows may show a UAC approval prompt for that installer. Keep the PowerShell window open if it appears; it closes automatically after success and pauses on errors. The script uses `winget`; if it is missing, install/update **App Installer** from [aka.ms/getwinget](https://aka.ms/getwinget), then retry. Existing suitable tools are reused and not reinstalled.
 
-## 1. One-time Windows prerequisites for building the launcher from source
+## 1. Manual Windows prerequisites (if not using `windows-setup.ps1`)
 
 Use **64-bit Windows 10 or 11** and install:
 

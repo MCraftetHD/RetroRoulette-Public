@@ -4,7 +4,25 @@ Retro Roulette is a Qt 6 desktop app for creating randomized NES and SNES game c
 
 ## Get started
 
-1. Follow the [build instructions](docs/BUILDING.md) to install prerequisites and build the launcher.
+### Windows Quick Start (one-command automatic install)
+
+On Windows 10/11 (64-bit), open **PowerShell** and run one command to install Git, CMake, Python, Visual Studio 2022 C++ Build Tools, Rust, and Qt 6 automatically, clone Retro Roulette with submodules, and build a runnable launcher:
+
+```powershell
+irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
+```
+
+If you already cloned the repository, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1
+```
+
+When it finishes, start `build-all\windows-native\dist\bin\retro-roulette.exe`. Using a prebuilt Windows ZIP instead? Run `scripts\windows-setup.ps1 -RuntimeOnly` (or just click **BUILD NATIVE** inside the app) to install only the NES/SNES game-build tools.
+
+### General setup
+
+1. Follow the [build instructions](docs/BUILDING.md) to install prerequisites and build the launcher (on Windows, the quick-start script above handles this for you).
 2. Clone with submodules enabled, or initialize them with `git submodule update --init --recursive`. Both NESRecomp and SNESRecomp are required.
 3. Open Retro Roulette, choose **Add ROMs**, and import a supported exact dump. The app verifies it by content hash; filenames do not affect recognition.
 4. Choose **Build Native** for the imported game, set its run weight if desired, then start a run. Native compilation uses your local compiler toolchain.
