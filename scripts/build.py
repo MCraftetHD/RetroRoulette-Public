@@ -418,6 +418,50 @@ def find_windeployqt(qt_root: str | None, env: dict[str, str]) -> Path | None:
     return Path(found) if found else None
 
 
+def _ensure_qt6_runtime_files(exe_path: Path, qt_root: str | None) -> None:
+    if not qt_root:
+        return
+    qt_prefixes = [Path(entry.strip()) for entry in qt_root.split(";") if entry.strip()]
+    qt_prefix = next((p for p in qt_prefixes if (p / "bin" / "Qt6Core.dll").is_file()), None)
+    if not qt_prefix:
+        return
+    target_dir = exe_path.parent
+    required_dlls = (
+        "Qt6Core.dll",
+        "Qt6Gui.dll",
+        "Qt6Widgets.dll",
+        "Qt6Network.dll",
+        "Qt6Multimedia.dll",
+        "Qt6WebSockets.dll",
+    )
+    for dll_name in required_dlls:
+        dest = target_dir / dll_name
+        src = qt_prefix / "bin" / dll_name
+        if not dest.is_file() and src.is_file():
+            shutil.copy2(src, dest)
+    # Copy any transitive Qt6*.dll / FFmpeg DLLs from Qt bin if needed (e.g. avcodec/swresample).
+    for extra_glob in ("av*.dll", "sw*.dll"):
+        for src in (qt_prefix / "bin").glob(extra_glob):
+            dest = target_dir / src.name
+            if not dest.is_file():
+                shutil.copy2(src, dest)
+    for plugin_subdir in ("platforms", "multimedia", "tls", "styles", "imageformats"):
+        src_dir = qt_prefix / "plugins" / plugin_subdir
+        if not src_dir.is_dir():
+            continue
+        dest_dir = target_dir / plugin_subdir
+        if plugin_subdir == "platforms" and (dest_dir / "qwindows.dll").is_file():
+            continue
+        if dest_dir.is_dir() and any(dest_dir.glob("*.dll")):
+            continue
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for dll in src_dir.glob("*.dll"):
+            # Skip debug *d.dll when deploying a Release build.
+            if dll.stem.endswith("d") and (src_dir / f"{dll.stem[:-1]}.dll").is_file():
+                continue
+            shutil.copy2(dll, dest_dir / dll.name)
+
+
 def deploy_windows_native(
     build_dir: Path, dist_dir: Path, qt_root: str | None, *, env: dict[str, str], using_msvc: bool
 ) -> Path | None:
@@ -428,17 +472,28 @@ def deploy_windows_native(
     if not exe_path.is_file():
         fail(f"cmake --install finished without producing {exe_path}.")
     windeployqt = find_windeployqt(qt_root, env)
-    if not windeployqt:
+    if windeployqt:
+        deploy_cmd = [str(windeployqt), "--release", "--no-translations"]
+        if using_msvc:
+            deploy_cmd.append("--compiler-runtime")
+        deploy_cmd.append(str(exe_path))
+        run(deploy_cmd, env=env)
+        # Also deploy Qt runtime DLLs beside the raw build executable so running
+        # from build-all/windows-native/ directly works without missing DLLs.
+        for raw_exe in (build_dir / "retro-roulette.exe", build_dir / "Release" / "retro-roulette.exe"):
+            if raw_exe.is_file():
+                raw_cmd = [str(windeployqt), "--release", "--no-translations"]
+                if using_msvc:
+                    raw_cmd.append("--compiler-runtime")
+                raw_cmd.append(str(raw_exe))
+                subprocess.run(raw_cmd, env=env, check=False)
+                _ensure_qt6_runtime_files(raw_exe, qt_root)
+    else:
         print(
-            "warning: windeployqt.exe was not found; dist/bin/retro-roulette.exe relies on Qt being on PATH.",
+            "warning: windeployqt.exe was not found; copying Qt 6 runtime DLLs directly from Qt prefix.",
             file=sys.stderr,
         )
-        return None
-    deploy_cmd = [str(windeployqt), "--release", "--no-translations"]
-    if using_msvc:
-        deploy_cmd.append("--compiler-runtime")
-    deploy_cmd.append(str(exe_path))
-    run(deploy_cmd, env=env)
+    _ensure_qt6_runtime_files(exe_path, qt_root)
     return exe_path
 
 
