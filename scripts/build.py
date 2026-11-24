@@ -196,8 +196,26 @@ def check_submodules(*, auto_init: bool = False) -> None:
         )
 
 
+def _env_get(env: dict[str, str], name: str, default: str | None = None) -> str | None:
+    if name in env:
+        return env[name]
+    target = name.lower()
+    for key, value in env.items():
+        if key.lower() == target:
+            return value
+    return default
+
+
+def _env_set(env: dict[str, str], name: str, value: str) -> None:
+    target = name.lower()
+    for existing in [k for k in env if k.lower() == target]:
+        if existing != name:
+            del env[existing]
+    env[name] = value
+
+
 def _prepend_windows_path(env: dict[str, str], entries: list[str]) -> None:
-    current = [p for p in env.get("PATH", "").split(";") if p]
+    current = [p for p in (_env_get(env, "PATH", "") or "").split(";") if p]
     merged: list[str] = []
     seen: set[str] = set()
     for entry in entries + current:
@@ -210,19 +228,20 @@ def _prepend_windows_path(env: dict[str, str], entries: list[str]) -> None:
         if lower not in seen:
             seen.add(lower)
             merged.append(cleaned)
-    env["PATH"] = ";".join(merged)
+    _env_set(env, "PATH", ";".join(merged))
 
 
 def find_windows_cmake(env: dict[str, str]) -> str | None:
-    found = shutil.which("cmake", path=env.get("PATH"))
+    path_val = _env_get(env, "PATH")
+    found = shutil.which("cmake", path=path_val)
     if found:
         return found
     candidates: list[Path] = []
     for var in ("ProgramFiles", "ProgramFiles(x86)"):
-        root = env.get(var)
+        root = _env_get(env, var)
         if root:
             candidates.append(Path(root) / "CMake" / "bin" / "cmake.exe")
-    local_app_data = env.get("LOCALAPPDATA")
+    local_app_data = _env_get(env, "LOCALAPPDATA")
     if local_app_data:
         candidates.append(Path(local_app_data) / "Programs" / "CMake" / "bin" / "cmake.exe")
         candidates.append(Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "cmake.exe")
@@ -238,18 +257,22 @@ def find_windows_cmake(env: dict[str, str]) -> str | None:
 
 
 def find_vswhere(env: dict[str, str]) -> Path | None:
+    roots: list[str] = []
     for var in ("ProgramFiles(x86)", "ProgramFiles"):
-        root = env.get(var)
+        root = _env_get(env, var) or os.environ.get(var)
         if root:
-            candidate = Path(root) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
-            if candidate.is_file():
-                return candidate
-    found = shutil.which("vswhere.exe", path=env.get("PATH"))
+            roots.append(root)
+    roots.extend([r"C:\Program Files (x86)", r"C:\Program Files"])
+    for root in roots:
+        candidate = Path(root) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if candidate.is_file():
+            return candidate
+    found = shutil.which("vswhere.exe", path=_env_get(env, "PATH"))
     return Path(found) if found else None
 
 
 def load_msvc_environment(env: dict[str, str]) -> None:
-    if any(command_exists(tool, path=env.get("PATH")) for tool in ("cl", "clang-cl", "g++")):
+    if any(command_exists(tool, path=_env_get(env, "PATH")) for tool in ("cl", "clang-cl", "g++")):
         return
     vswhere = find_vswhere(env)
     if not vswhere:
@@ -282,11 +305,12 @@ def load_msvc_environment(env: dict[str, str]) -> None:
         )
     print(f"+ Loading Visual Studio x64 environment from {devcmd}", flush=True)
     preserved_tools: list[str] = []
+    path_val = _env_get(env, "PATH")
     for tool in ("cmake", "ninja", "python", "python3"):
-        found = shutil.which(tool, path=env.get("PATH"))
+        found = shutil.which(tool, path=path_val)
         if found:
             preserved_tools.append(str(Path(found).parent))
-    comspec = env.get("ComSpec") or "cmd.exe"
+    comspec = _env_get(env, "ComSpec") or "cmd.exe"
     result = subprocess.run(
         [comspec, "/d", "/s", "/c", f'call "{devcmd}" -no_logo -arch=amd64 -host_arch=amd64 && set'],
         env=env,
@@ -303,7 +327,8 @@ def load_msvc_environment(env: dict[str, str]) -> None:
             continue
         key, value = line.split("=", 1)
         if key:
-            env[key] = value
+            norm_key = "PATH" if key.lower() == "path" else key
+            _env_set(env, norm_key, value)
     _prepend_windows_path(env, preserved_tools)
 
 
@@ -318,10 +343,10 @@ def discover_windows_qt_root(qt_root: str | None, *, using_msvc: bool, env: dict
     search_bases: list[Path] = []
     for drive in ("C:", "D:", "E:"):
         search_bases.append(Path(f"{drive}/Qt"))
-    user_profile = env.get("USERPROFILE")
+    user_profile = _env_get(env, "USERPROFILE")
     if user_profile:
         search_bases.append(Path(user_profile) / "Qt")
-    local_app_data = env.get("LOCALAPPDATA")
+    local_app_data = _env_get(env, "LOCALAPPDATA")
     if local_app_data:
         search_bases.append(Path(local_app_data) / "Qt")
     candidates: list[tuple[tuple[int, ...], int, Path]] = []
@@ -388,7 +413,7 @@ def find_windeployqt(qt_root: str | None, env: dict[str, str]) -> Path | None:
             ):
                 if candidate.is_file():
                     return candidate
-    found = shutil.which("windeployqt.exe", path=env.get("PATH")) or shutil.which("windeployqt", path=env.get("PATH"))
+    found = shutil.which("windeployqt.exe", path=_env_get(env, "PATH")) or shutil.which("windeployqt", path=_env_get(env, "PATH"))
     return Path(found) if found else None
 
 
@@ -455,7 +480,7 @@ def build_native(
         if not find_windows_cmake(env):
             fail("CMake 3.21+ is required. Install it with winget (Kitware.CMake) or from cmake.org.")
         load_msvc_environment(env)
-        using_msvc = command_exists("cl", path=env.get("PATH")) or command_exists("clang-cl", path=env.get("PATH"))
+        using_msvc = command_exists("cl", path=_env_get(env, "PATH")) or command_exists("clang-cl", path=_env_get(env, "PATH"))
         qt_root = discover_windows_qt_root(qt_root, using_msvc=using_msvc, env=env)
         if not qt_root:
             fail(
@@ -465,19 +490,19 @@ def build_native(
             )
     else:
         using_msvc = False
-        if not command_exists("cmake", path=env.get("PATH")):
+        if not command_exists("cmake", path=_env_get(env, "PATH")):
             fail("CMake 3.21+ is required. Install it with your system package manager or from cmake.org.")
-        if not (command_exists("c++", path=env.get("PATH")) or command_exists("g++", path=env.get("PATH")) or command_exists("clang++", path=env.get("PATH"))):
+        if not (command_exists("c++", path=_env_get(env, "PATH")) or command_exists("g++", path=_env_get(env, "PATH")) or command_exists("clang++", path=_env_get(env, "PATH"))):
             fail("A C++ compiler is required. Install your distribution's build-essential / base-devel package group.")
 
     build_dir.mkdir(parents=True, exist_ok=True)
     configure = ["cmake", "-S", str(ROOT), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
-    if not (build_dir / "CMakeCache.txt").exists() and command_exists("ninja", path=env.get("PATH")):
+    if not (build_dir / "CMakeCache.txt").exists() and command_exists("ninja", path=_env_get(env, "PATH")):
         configure += ["-G", "Ninja"]
     if qt_root:
         configure += [f"-DCMAKE_PREFIX_PATH={qt_root}"]
     run(configure, env=env)
-    jobs = env.get("JOBS", str(os.cpu_count() or 2))
+    jobs = _env_get(env, "JOBS", str(os.cpu_count() or 2)) or str(os.cpu_count() or 2)
     run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs], env=env)
     if os.name == "nt":
         run(["ctest", "--test-dir", str(build_dir), "-C", "Release", "--output-on-failure"], env=env)

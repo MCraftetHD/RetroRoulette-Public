@@ -31,12 +31,16 @@ function Write-Step([string]$Message) {
 function Get-PythonCandidateDirs {
     $dirs = @()
     $bases = @()
-    if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs\Python') }
+    if ($env:LOCALAPPDATA) {
+        $bases += (Join-Path $env:LOCALAPPDATA 'Programs\Python')
+        $bases += (Join-Path $env:LOCALAPPDATA 'Python')
+    }
     if ($env:ProgramFiles) { $bases += $env:ProgramFiles }
     if (${env:ProgramFiles(x86)}) { $bases += ${env:ProgramFiles(x86)} }
     foreach ($base in $bases) {
         if (-not (Test-Path -LiteralPath $base)) { continue }
-        $matches = @(Get-ChildItem -LiteralPath $base -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+        $matches = @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'Python3*' -or $_.Name -like 'pythoncore-*' } |
             Sort-Object Name -Descending)
         foreach ($match in $matches) {
             $dirs += $match.FullName
