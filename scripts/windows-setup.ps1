@@ -30,6 +30,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 $script:ScriptFilePath = $PSCommandPath
 $script:Winget = $null
 $script:PythonExecutable = $null
@@ -102,7 +105,7 @@ function Get-Winget {
 
 function Install-WingetPackage([string]$Id, [string]$Override = '') {
     Write-Step "Installing $Id (unattended)"
-    $arguments = @('install', '--exact', '--id', $Id, '--silent', '--accept-source-agreements', '--accept-package-agreements')
+    $arguments = @('install', '--exact', '--id', $Id, '--source', 'winget', '--silent', '--accept-source-agreements', '--accept-package-agreements')
     if ($Override) { $arguments += @('--override', $Override) }
     & $script:Winget @arguments
     $exitCode = $LASTEXITCODE
@@ -333,20 +336,25 @@ function Ensure-Qt6Msvc {
 function Resolve-RepoRoot {
     if ($script:ScriptFilePath) {
         $candidate = Split-Path -Parent (Split-Path -Parent $script:ScriptFilePath)
-        if (Test-Path -LiteralPath (Join-Path $candidate 'CMakeLists.txt')) {
+        if ((Test-Path -LiteralPath (Join-Path $candidate 'CMakeLists.txt')) -and
+            (Test-Path -LiteralPath (Join-Path $candidate '.git'))) {
             return (Resolve-Path -LiteralPath $candidate).Path
+        }
+        if (Test-Path -LiteralPath (Join-Path $candidate 'CMakeLists.txt')) {
+            Write-Host "Detected a source ZIP folder at $candidate (no .git/submodules). Cloning full repository with submodules instead." -ForegroundColor Yellow
         }
     }
     $cwd = (Get-Location).Path
-    if (Test-Path -LiteralPath (Join-Path $cwd 'CMakeLists.txt')) {
+    if ((Test-Path -LiteralPath (Join-Path $cwd 'CMakeLists.txt')) -and
+        (Test-Path -LiteralPath (Join-Path $cwd '.git'))) {
         return $cwd
     }
     if (-not $InstallDir) {
         $InstallDir = Join-Path $env:USERPROFILE 'retro-roulette'
     }
-    $gitCmd = Get-Command 'git.exe' -ErrorAction SilentlyContinue
-    if (-not $gitCmd) { throw 'Git is required to clone Retro Roulette.' }
-    if (Test-Path -LiteralPath (Join-Path $InstallDir 'CMakeLists.txt')) {
+    $gitCmd = Get-Command 'git.exe' -ErrorAction Stop
+    if ((Test-Path -LiteralPath (Join-Path $InstallDir 'CMakeLists.txt')) -and
+        (Test-Path -LiteralPath (Join-Path $InstallDir '.git'))) {
         Write-Step "Updating existing checkout in $InstallDir"
         & $gitCmd.Source -C $InstallDir submodule update --init --recursive
         if ($LASTEXITCODE -ne 0) { throw 'git submodule update failed.' }

@@ -9,7 +9,7 @@ Retro Roulette is a Qt 6 desktop app for creating randomized NES and SNES game c
 On Windows 10/11 (64-bit), open **PowerShell** and run one command to install Git, CMake, Python, Visual Studio 2022 C++ Build Tools, Rust, and Qt 6 automatically, clone Retro Roulette with submodules, and build a runnable launcher:
 
 ```powershell
-irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
 ```
 
 If you already cloned the repository, run:
