@@ -6,7 +6,7 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 
 | Situation | What you want |
 | --- | --- |
-| Fresh Windows PC, build & install everything automatically | Open PowerShell and run `irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 \| iex`. |
+| Fresh Windows PC, build & install everything automatically | Open PowerShell and run `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 \| iex`. |
 | Already cloned the repo, want 1-command unattended setup + build | Run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1`. |
 | Using a prebuilt Windows ZIP (`RetroRoulette-windows-x64.zip`) | Extract the whole ZIP folder and run `retro-roulette.exe`. Click **BUILD NATIVE** to auto-install game-build tools on demand, or run `scripts\windows-setup.ps1 -RuntimeOnly` upfront. |
 | Tools + Qt 6 already installed | Run `py -3 scripts/build.py --target native --init-submodules` from any PowerShell or Command Prompt. |
@@ -25,7 +25,7 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 Run from anywhere (clones into `%USERPROFILE%\retro-roulette`, initializes submodules, builds, and deploys):
 
 ```powershell
-irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/MCraftetHD/retro-roulette/main/scripts/windows-setup.ps1 | iex
 ```
 
 Or from inside an existing clone:
