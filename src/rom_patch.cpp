@@ -204,4 +204,46 @@ bool applyZelda2StageStartupPatch(std::vector<std::uint8_t>& rom) {
     return true;
 }
 
+bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 32 * 0x4000 + 32 * 0x2000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x20, 0x42, 0x00};
+    constexpr std::size_t hookOffset = 16 + 63 * 0x2000 + 0x03EE;
+    constexpr std::size_t hookWindowBytes = 76; // $E3EE..$E439
+    constexpr std::uint8_t origPrefix[] = {0x20, 0x05, 0xD8, 0x1C, 0xA8, 0x18, 0x90, 0x05};
+    constexpr std::uint8_t origSuffix[] = {0xAD, 0xCA, 0x61, 0xF0, 0xBC};
+    // Bank 63 $E3EE: wait 1 NMI ($C067) so cyc_cheat_tick populates $07C6..$07C9,
+    // read (world, doorIndex) when $07C8/$07C9 == $5A/$A5 (else 1-1), seed
+    // world/door/hub-entry state, initialize level vars ($EA87), and jump to
+    // $E452 directly into stage loading without touching SRAM ($BD3E).
+    constexpr std::uint8_t hookCode[] = {
+        0x20, 0x67, 0xC0,
+        0xAD, 0xC8, 0x07, 0xC9, 0x5A, 0xD0, 0x15,
+        0xAD, 0xC9, 0x07, 0xC9, 0xA5, 0xD0, 0x0E,
+        0xA9, 0x00, 0x8D, 0xC8, 0x07,
+        0xAD, 0xC6, 0x07, 0xAE, 0xC7, 0x07,
+        0x18, 0x90, 0x03,
+        0xA9, 0x00, 0xAA,
+        0x8D, 0x58, 0x05, 0x8D, 0x5E, 0x05, 0x8D, 0xE9, 0x79,
+        0x8E, 0x6B, 0x05,
+        0xA9, 0x00, 0x8D, 0x5F, 0x05, 0x8D, 0x00, 0x66,
+        0x20, 0x87, 0xEA,
+        0xA9, 0x01, 0x8D, 0x16, 0x05,
+        0x4C, 0x52, 0xE4,
+    };
+    static_assert(sizeof(hookCode) <= hookWindowBytes);
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origPrefix); ++i)
+        if (rom[hookOffset + i] != origPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origSuffix); ++i)
+        if (rom[hookOffset + hookWindowBytes - sizeof(origSuffix) + i] != origSuffix[i]) return false;
+
+    for (std::size_t i = 0; i < sizeof(hookCode); ++i)
+        rom[hookOffset + i] = hookCode[i];
+    for (std::size_t i = sizeof(hookCode); i < hookWindowBytes; ++i)
+        rom[hookOffset + i] = 0xEA;
+    return true;
+}
+
 } // namespace rr

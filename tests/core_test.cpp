@@ -164,6 +164,42 @@ int main() {
     check(!zeldaClear.observe(0x0B, 3, 2, 2, 0, 0, 0));
     check(zeldaClear.observe(0x0B, 3, 2, 2, 0, 0, 0));
 
+    rr::KirbyAdventureClearDetector kirbyClear;
+    kirbyClear.reset(2, 3); // World 3-4
+    check(!kirbyClear.observe(2, 3, 0xFF, 0x08, 0, 0)); // Ignore hub ($055F == $FF).
+    check(!kirbyClear.observe(2, 3, 0x00, 0x08, 0, 0)); // Ignore already-set clear bit before arming.
+    check(!kirbyClear.observe(1, 3, 0x00, 0x00, 0, 0)); // Ignore different world.
+    check(!kirbyClear.observe(2, 2, 0x00, 0x00, 0, 0)); // Ignore different stage in world.
+    check(!kirbyClear.observe(2, 3, 0x00, 0x00, 0, 0)); // Arm inside selected stage with bit 0.
+    check(!kirbyClear.observe(2, 3, 0xFF, 0x08, 0, 0)); // First clear sample.
+    check(kirbyClear.observe(2, 3, 0xFF, 0x08, 0, 0));  // Two samples confirm clear.
+    check(!kirbyClear.observe(2, 3, 0xFF, 0x08, 0, 0)); // Fires once only.
+
+    kirbyClear.reset(4, 2); // Big Switch stage (World 5-3)
+    check(!kirbyClear.observe(4, 2, 0x01, 0x00, 0x00, 0x00));
+    check(!kirbyClear.observe(4, 2, 0xFF, 0x00, 0x04, 0x00));
+    check(kirbyClear.observe(4, 2, 0xFF, 0x00, 0x04, 0x00));
+
+    kirbyClear.reset(6, 7); // World 7 Boss (Dedede & Nightmare)
+    check(!kirbyClear.observe(6, 7, 0x00, 0x00, 0x00, 0x80)); // Does not arm if already cleared.
+    check(!kirbyClear.observe(6, 7, 0x00, 0x00, 0x00, 0x00)); // Arms in Dedede/Nightmare room.
+    check(!kirbyClear.observe(6, 7, 0xFF, 0x00, 0x00, 0x80));
+    check(kirbyClear.observe(6, 7, 0xFF, 0x00, 0x00, 0x80));
+
+    std::vector<std::uint8_t> kirbyFixture(16 + 32 * 0x4000 + 32 * 0x2000, 0xFF);
+    const std::uint8_t kirbyHeader[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x20, 0x42, 0x00};
+    std::copy(std::begin(kirbyHeader), std::end(kirbyHeader), kirbyFixture.begin());
+    const std::size_t kirbyHookOffset = 16 + 63 * 0x2000 + 0x03EE;
+    const std::uint8_t kirbyOrigPrefix[] = {0x20, 0x05, 0xD8, 0x1C, 0xA8, 0x18, 0x90, 0x05};
+    const std::uint8_t kirbyOrigSuffix[] = {0xAD, 0xCA, 0x61, 0xF0, 0xBC};
+    std::copy(std::begin(kirbyOrigPrefix), std::end(kirbyOrigPrefix), kirbyFixture.begin() + kirbyHookOffset);
+    std::copy(std::begin(kirbyOrigSuffix), std::end(kirbyOrigSuffix), kirbyFixture.begin() + kirbyHookOffset + 76 - 5);
+    check(rr::applyKirbyAdventureStageStartupPatch(kirbyFixture));
+    check(kirbyFixture[kirbyHookOffset] == 0x20 && kirbyFixture[kirbyHookOffset + 1] == 0x67 &&
+          kirbyFixture[kirbyHookOffset + 2] == 0xC0); // JSR $C067 vblank wait
+    check(kirbyFixture[kirbyHookOffset + 75] == 0xEA); // NOP-padded tail
+    check(!rr::applyKirbyAdventureStageStartupPatch(kirbyFixture)); // Second application fails mismatch check.
+
     std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
     patchFixture[0x501] = 0x4C;
     patchFixture[0x502] = 0x50;
@@ -725,8 +761,9 @@ int main() {
         {"tetris", "Tetris", "NES", 2, "", "", ""},
         {"lemmings", "Lemmings", "NES", 3, "", "", ""},
         {"zelda2", "Zelda II: The Adventure of Link", "NES", 5, "", "", ""},
+        {"kirby", "Kirby’s Adventure", "NES", 2, "", "", ""},
     };
-    const int maxLevels[] = {7, 19, 119, 12};
+    const int maxLevels[] = {7, 19, 119, 12, 45};
     for (std::size_t gameIndex = 0; gameIndex < newStageGames.size(); ++gameIndex) {
         const auto run = rr::makeRun(newStageGames, {gameIndex}, 120, "new-stage-ramp");
         int earlyTotal = 0;

@@ -177,6 +177,9 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // Thirteen curated encounters, palace item rooms, palace bosses,
             // and the Great Palace finale (Thunderbird & Dark Link).
             gameLevel = chooseBiasedLevel(12, 2.4, rampProgress, rng);
+        } else if (games[gameIndex].title == "Kirby’s Adventure") {
+            // 46 stages + world bosses across Worlds 1-7 (ordered 1-1 .. 7-Boss).
+            gameLevel = chooseBiasedLevel(45, 8.0, rampProgress, rng);
         } else if (games[gameIndex].title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
             // Ten scenes, zero-based, matching the ten scene records the game
             // selects out of the table at $81:F429 (see

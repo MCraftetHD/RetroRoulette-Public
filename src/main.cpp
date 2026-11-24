@@ -79,6 +79,10 @@
 #include <QUrl>
 #include <QCloseEvent>
 #include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QMoveEvent>
+#include <QScreen>
+#include <QShowEvent>
 #include <QTimer>
 #include <QHostAddress>
 #include <QTcpServer>
@@ -441,6 +445,179 @@ const Zelda2StageSpec* zelda2StageFor(int index) {
     };
     return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
 }
+struct KirbyStageSpec {
+    const char* name;
+    const char* objective;
+    int world;
+    int doorIndex;
+    int stageInWorld;
+};
+const KirbyStageSpec* kirbyStageFor(int index) {
+    static constexpr KirbyStageSpec stages[] = {
+        // World 1: Vegetable Valley (4 stages + Whispy Woods)
+        {"1-1 · Vegetable Valley 1", "Clear the stage & reach the goal", 0, 0, 0},
+        {"1-2 · Vegetable Valley 2", "Clear the stage & reach the goal", 0, 3, 1},
+        {"1-3 · Vegetable Valley 3", "Clear the stage & reach the goal", 0, 4, 2},
+        {"1-4 · Vegetable Valley 4", "Clear the stage & reach the goal", 0, 5, 3},
+        {"1-Boss · Whispy Woods", "Defeat Whispy Woods", 0, 7, 7},
+        // World 2: Ice Cream Island (5 stages + Paint Roller)
+        {"2-1 · Ice Cream Island 1", "Clear the stage & reach the goal", 1, 2, 0},
+        {"2-2 · Ice Cream Island 2", "Clear the stage & reach the goal", 1, 3, 1},
+        {"2-3 · Ice Cream Island 3", "Clear the stage & reach the goal", 1, 5, 2},
+        {"2-4 · Ice Cream Island 4", "Clear the stage & reach the goal", 1, 4, 3},
+        {"2-5 · Ice Cream Island 5", "Clear the stage & reach the goal", 1, 9, 4},
+        {"2-Boss · Paint Roller", "Defeat Paint Roller", 1, 10, 7},
+        // World 3: Butter Building (6 stages + Mr. Shine & Mr. Bright)
+        {"3-1 · Butter Building 1", "Clear the stage & reach the goal", 2, 5, 0},
+        {"3-2 · Butter Building 2", "Clear the stage & reach the goal", 2, 9, 1},
+        {"3-3 · Butter Building 3", "Clear the stage & reach the goal", 2, 4, 2},
+        {"3-4 · Butter Building 4", "Clear the stage & reach the goal", 2, 8, 3},
+        {"3-5 · Butter Building 5", "Clear the stage & reach the goal", 2, 7, 4},
+        {"3-6 · Butter Building 6", "Clear the stage & reach the goal", 2, 6, 5},
+        {"3-Boss · Mr. Shine & Mr. Bright", "Defeat Mr. Shine & Mr. Bright", 2, 10, 7},
+        // World 4: Grape Garden (6 stages + Kracko)
+        {"4-1 · Grape Garden 1", "Clear the stage & reach the goal", 3, 2, 0},
+        {"4-2 · Grape Garden 2", "Clear the stage & reach the goal", 3, 3, 1},
+        {"4-3 · Grape Garden 3", "Clear the stage & reach the goal", 3, 6, 2},
+        {"4-4 · Grape Garden 4", "Clear the stage & reach the goal", 3, 7, 3},
+        {"4-5 · Grape Garden 5", "Clear the stage & reach the goal", 3, 9, 4},
+        {"4-6 · Grape Garden 6", "Clear the stage & reach the goal", 3, 10, 5},
+        {"4-Boss · Kracko", "Defeat Kracko", 3, 12, 7},
+        // World 5: Yogurt Yard (6 stages + Heavy Mole)
+        {"5-1 · Yogurt Yard 1", "Clear the stage & reach the goal", 4, 2, 0},
+        {"5-2 · Yogurt Yard 2", "Clear the stage & reach the goal", 4, 3, 1},
+        {"5-3 · Yogurt Yard 3", "Clear the stage & reach the goal", 4, 4, 2},
+        {"5-4 · Yogurt Yard 4", "Clear the stage & reach the goal", 4, 6, 3},
+        {"5-5 · Yogurt Yard 5", "Clear the stage & reach the goal", 4, 9, 4},
+        {"5-6 · Yogurt Yard 6", "Clear the stage & reach the goal", 4, 11, 5},
+        {"5-Boss · Heavy Mole", "Defeat Heavy Mole", 4, 13, 7},
+        // World 6: Orange Ocean (6 stages + Meta Knight)
+        {"6-1 · Orange Ocean 1", "Clear the stage & reach the goal", 5, 2, 0},
+        {"6-2 · Orange Ocean 2", "Clear the stage & reach the goal", 5, 3, 1},
+        {"6-3 · Orange Ocean 3", "Clear the stage & reach the goal", 5, 5, 2},
+        {"6-4 · Orange Ocean 4", "Clear the stage & reach the goal", 5, 8, 3},
+        {"6-5 · Orange Ocean 5", "Clear the stage & reach the goal", 5, 9, 4},
+        {"6-6 · Orange Ocean 6", "Clear the stage & reach the goal", 5, 12, 5},
+        {"6-Boss · Meta Knight", "Defeat Meta Knight", 5, 10, 7},
+        // World 7: Rainbow Resort (6 stages + King Dedede & Nightmare)
+        {"7-1 · Rainbow Resort 1", "Clear the stage & reach the goal", 6, 2, 0},
+        {"7-2 · Rainbow Resort 2", "Clear the stage & reach the goal", 6, 3, 1},
+        {"7-3 · Rainbow Resort 3", "Clear the stage & reach the goal", 6, 5, 2},
+        {"7-4 · Rainbow Resort 4", "Clear the stage & reach the goal", 6, 6, 3},
+        {"7-5 · Rainbow Resort 5", "Clear the stage & reach the goal", 6, 7, 4},
+        {"7-6 · Rainbow Resort 6", "Clear the stage & reach the goal", 6, 9, 5},
+        {"7-Boss · Fountain of Dreams", "Defeat King Dedede & Nightmare", 6, 8, 7},
+    };
+    return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
+}
+enum class WindowPositionMemory { Off = 0, SessionOnly = 1, Persistent = 2 };
+
+struct WindowPlacementStore {
+    std::optional<QPoint> mainPos;
+    std::optional<QPoint> runPos;
+    std::optional<QPoint> gamePos;
+};
+
+WindowPlacementStore& windowPlacementStore() {
+    static WindowPlacementStore store;
+    return store;
+}
+
+WindowPositionMemory configuredWindowPositionMemory() {
+    const int raw = QSettings().value("graphics/windowPositionMemory",
+                                      static_cast<int>(WindowPositionMemory::Persistent)).toInt();
+    return static_cast<WindowPositionMemory>(std::clamp(raw, 0, 2));
+}
+
+QPoint clampWindowPosition(const QPoint& pos, const QSize& windowSize) {
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    if (screens.isEmpty()) return pos;
+    const QSize effectiveSize(std::max(160, windowSize.width()), std::max(120, windowSize.height()));
+    const QRect candidateRect(pos, effectiveSize);
+    QScreen* bestScreen = nullptr;
+    qint64 bestOverlap = -1;
+    for (QScreen* screen : screens) {
+        if (!screen) continue;
+        const QRect inter = screen->availableGeometry().intersected(candidateRect);
+        const qint64 area = static_cast<qint64>(inter.width()) * static_cast<qint64>(inter.height());
+        if (area > bestOverlap) {
+            bestOverlap = area;
+            bestScreen = screen;
+        }
+    }
+    if (!bestScreen) bestScreen = QGuiApplication::primaryScreen();
+    if (!bestScreen) return pos;
+    const QRect avail = bestScreen->availableGeometry();
+    const int minVisibleW = std::min(160, effectiveSize.width());
+    const int minVisibleH = std::min(80, effectiveSize.height());
+    const int minX = avail.left() - (effectiveSize.width() - minVisibleW);
+    const int maxX = avail.right() - minVisibleW + 1;
+    const int minY = avail.top();
+    const int maxY = avail.bottom() - minVisibleH + 1;
+    return QPoint(std::clamp(pos.x(), minX, std::max(minX, maxX)),
+                  std::clamp(pos.y(), minY, std::max(minY, maxY)));
+}
+
+std::optional<QPoint> loadRememberedWindowPos(const char* settingsKey, const std::optional<QPoint>& sessionPos) {
+    const auto mode = configuredWindowPositionMemory();
+    if (mode == WindowPositionMemory::Off) return std::nullopt;
+    if (sessionPos.has_value()) return sessionPos;
+    if (mode == WindowPositionMemory::Persistent) {
+        const QVariant stored = QSettings().value(QStringLiteral("windows/%1").arg(QLatin1String(settingsKey)));
+        if (stored.canConvert<QPoint>()) return stored.toPoint();
+    }
+    return std::nullopt;
+}
+
+void saveRememberedWindowPos(const char* settingsKey, std::optional<QPoint>& sessionPos, const QPoint& pos) {
+    const auto mode = configuredWindowPositionMemory();
+    if (mode == WindowPositionMemory::Off) return;
+    sessionPos = pos;
+    if (mode == WindowPositionMemory::Persistent) {
+        QSettings().setValue(QStringLiteral("windows/%1").arg(QLatin1String(settingsKey)), pos);
+    }
+}
+
+void clearRememberedWindowPositions(bool clearPersistent) {
+    auto& store = windowPlacementStore();
+    store.mainPos.reset();
+    store.runPos.reset();
+    store.gamePos.reset();
+    if (clearPersistent) {
+        QSettings settings;
+        settings.remove(QStringLiteral("windows/mainPos"));
+        settings.remove(QStringLiteral("windows/runPos"));
+        settings.remove(QStringLiteral("windows/gamePos"));
+    }
+}
+
+#ifdef Q_OS_WIN
+struct ProcessWindowSearch {
+    DWORD pid = 0;
+    HWND found = nullptr;
+};
+BOOL CALLBACK findProcessWindowProc(HWND hwnd, LPARAM lParam) {
+    auto* search = reinterpret_cast<ProcessWindowSearch*>(lParam);
+    DWORD windowPid = 0;
+    GetWindowThreadProcessId(hwnd, &windowPid);
+    if (windowPid != search->pid) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+    const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TOOLWINDOW) != 0) return TRUE;
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc) || (rc.right - rc.left) < 100 || (rc.bottom - rc.top) < 100)
+        return TRUE;
+    search->found = hwnd;
+    return FALSE;
+}
+HWND findProcessMainWindow(DWORD pid) {
+    ProcessWindowSearch search{pid, nullptr};
+    EnumWindows(findProcessWindowProc, reinterpret_cast<LPARAM>(&search));
+    return search.found;
+}
+#endif
+
 struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; };
 std::optional<RomHashes> hashRomFile(const QString& path) {
     QFile file(path);
@@ -489,6 +666,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
     if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
     if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Kirby’s Adventure") return QStringLiteral("kirby-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
@@ -817,7 +995,8 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool punchOut = game.title == "Mike Tyson’s Punch-Out!!";
     const bool tmnt4 = game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
     const bool zelda2 = game.title == "Zelda II: The Adventure of Link";
-    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2) {
+    const bool kirby = game.title == "Kirby’s Adventure";
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2 && !kirby) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
@@ -830,6 +1009,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : ghostsNgUs ? rr::applyGhostsNGoblinsStageStartupPatch(patched)
         : punchOut ? rr::applyPunchOutOpponentStartupPatch(patched)
         : zelda2 ? rr::applyZelda2StageStartupPatch(patched)
+        : kirby ? rr::applyKirbyAdventureStageStartupPatch(patched)
         : rr::applyTmnt4AreaPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
@@ -844,6 +1024,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : ghostsNgUs ? QStringLiteral("ghosts-stage-select")
         : punchOut ? QStringLiteral("punchout-opponent-select")
         : zelda2 ? QStringLiteral("zelda2-stage-select")
+        : kirby ? QStringLiteral("kirby-stage-select")
         : QStringLiteral("tmnt4-area");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName +
         (tmnt4 ? QStringLiteral(".sfc") : QStringLiteral(".nes"));
@@ -1127,6 +1308,31 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         const QByteArray schedule = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Zelda II startup schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (game.title == "Kirby’s Adventure") {
+        const auto* spec = kirbyStageFor(stage.gameLevel);
+        if (!spec) {
+            error = "The selected Kirby’s Adventure stage is outside the supported 46-stage pool.";
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private Kirby’s Adventure startup schedule.";
+            return false;
+        }
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral(
+            "0 HOLD 07C6 %1\n0 HOLD 07C7 %2\n0 HOLD 07C8 5A\n0 HOLD 07C9 A5\n300 UNHOLD 07C6-07C9\n")
+            .arg(spec->world, 2, 16, QChar('0'))
+            .arg(spec->doorIndex, 2, 16, QChar('0'))
+            .toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = "Could not write the private Kirby’s Adventure startup schedule.";
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -1687,7 +1893,7 @@ public:
               int resumeLives = -1, QString resumeStatePath = {}, qint64 elapsedMs = 0,
               RunMode mode = RunMode::ClassicHearts, int survivalTargetSeconds = 300,
               int resumeLevelsCleared = -1)
-        : QDialog(parent), stage_(resumeStage),
+        : QDialog(nullptr, Qt::Window), stage_(resumeStage),
           levelsCleared_(resumeLevelsCleared < 0 ? std::min(static_cast<int>(resumeStage), goal) : resumeLevelsCleared),
           goal_(goal), startingLives_(startingLives), lives_(resumeLives < 0 ? startingLives : resumeLives),
           seed_(seed), blindMode_(blindMode), runSettings_(runSettings), mode_(mode),
@@ -1696,6 +1902,7 @@ public:
           tetrisGoalLines_(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100)),
           resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs),
           experimentalAutoAdvance_(QSettings().value("experimental/autoAdvance", false).toBool()) {
+        Q_UNUSED(parent);
         for (auto index : selected) games_.push_back(games.at(index));
         const int retryStages = mode_ == RunMode::ClassicHearts ? std::max(0, startingLives_ - 1) : 0;
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings, retryStages);
@@ -1913,6 +2120,10 @@ public:
                              ? zelda2StageFor(stage.gameLevel) : nullptr)
                     statusLabel_->setText(QString("Zelda II · %1 · %2")
                         .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
+                else if (const auto* spec = games_.at(stage.gameIndex).title == "Kirby’s Adventure"
+                             ? kirbyStageFor(stage.gameLevel) : nullptr)
+                    statusLabel_->setText(QString("Kirby’s Adventure · %1 · %2")
+                        .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 if (experimentalAutoAdvance_ && games_.at(stage.gameIndex).title != "Tetris") {
@@ -1920,7 +2131,8 @@ public:
                     const bool hasRamDetector =
                         (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
                          title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra" ||
-                         title == "Dr. Mario" || title == "Zelda II: The Adventure of Link")) ||
+                         title == "Dr. Mario" || title == "Zelda II: The Adventure of Link" ||
+                         title == "Kirby’s Adventure")) ||
                         title == "Castlevania";
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
@@ -1941,10 +2153,14 @@ public:
             pollSuperMarioBrosCompletion();
             pollDrMarioCompletion();
             pollZelda2Completion();
+            pollKirbyCompletion();
             pollYoshiMode();
             pollWarioMode();
             pollTetrisChallenge();
         });
+#ifdef Q_OS_WIN
+        connect(&gameWindowTrackTimer_, &QTimer::timeout, this, [this] { trackGameWindow(); });
+#endif
         tetrisCountdownTimer_.setInterval(1000);
         connect(&tetrisCountdownTimer_, &QTimer::timeout, this, [this] {
             if (!tetrisChallengeMonitoring_ || !tetrisTimerStarted_ || paused_ || tetrisGameOverPending_) return;
@@ -2148,6 +2364,20 @@ public:
                         pollZelda2Completion();
                     }
                 }
+            } else if (game.title == "Kirby’s Adventure" && stage.gameLevel >= 0) {
+                if (const auto* spec = kirbyStageFor(stage.gameLevel)) {
+                    kirbyClearDetector_.reset(spec->world, spec->stageInWorld);
+                    kirbyCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                    sendStageOverlay(true, QString("KIRBY’S ADVENTURE · %1").arg(QString::fromLatin1(spec->name).toUpper()),
+                                     QString::fromLatin1(spec->objective));
+                    statusLabel_->setText(QString("Kirby’s Adventure · %1 · %2")
+                        .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
+                    if (kirbyCompletionMonitoring_) {
+                        levelPollTimer_.setInterval(100);
+                        levelPollTimer_.start();
+                        pollKirbyCompletion();
+                    }
+                }
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1) {
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
@@ -2341,6 +2571,12 @@ public:
                     warioCompletionArmed_ = false;
                     warioExpectedRound_ = -1;
                     warioStartPhase_ = 0;
+                    kirbyReadPending_ = false;
+                    kirbyCompletionMonitoring_ = false;
+#ifdef Q_OS_WIN
+                    gameWindowTrackTimer_.stop();
+                    gameWindowHwnd_ = nullptr;
+#endif
                     gameSignalTriggered_ = false;
                     startupSocket_.abort();
                     if (!expectedExit_) {
@@ -2349,6 +2585,10 @@ public:
                         reopenButton_->show();
                     }
                 });
+        if (const auto remembered = loadRememberedWindowPos("runPos", windowPlacementStore().runPos)) {
+            adjustSize();
+            move(clampWindowPosition(*remembered, sizeHint().expandedTo(minimumSize())));
+        }
         updateDisplay();
     }
 
@@ -2386,7 +2626,22 @@ public:
     }
 
 protected:
+    void showEvent(QShowEvent* event) override {
+        QDialog::showEvent(event);
+        if (!positionTrackingReady_) {
+            QTimer::singleShot(0, this, [this] { positionTrackingReady_ = true; });
+        }
+    }
+    void moveEvent(QMoveEvent* event) override {
+        QDialog::moveEvent(event);
+        if (positionTrackingReady_ && isVisible() && !isMinimized() && !isMaximized()) {
+            saveRememberedWindowPos("runPos", windowPlacementStore().runPos, pos());
+        }
+    }
     void closeEvent(QCloseEvent* event) override {
+        if (isVisible() && !isMinimized() && !isMaximized()) {
+            saveRememberedWindowPos("runPos", windowPlacementStore().runPos, pos());
+        }
         stopGame();
         QDialog::closeEvent(event);
     }
@@ -2548,6 +2803,67 @@ private:
             zelda2StateReadPending_ = true;
         }
     }
+    void pollKirbyCompletion() {
+        if (!kirbyCompletionMonitoring_ || kirbyReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        kirbyReadPending_ = true;
+        // One contiguous read covers $0521..$0527 (normal clears), $0529..$052F
+        // (Big Switch clears), $0531..$0537 (boss clears), and $0558..$055F
+        // (world, stage-in-world, and hub/level room high byte).
+        kirbyReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0521}, {"len", 0x3F}});
+    }
+#ifdef Q_OS_WIN
+    void trackGameWindow() {
+        if (process_.state() != QProcess::Running) {
+            gameWindowTrackTimer_.stop();
+            gameWindowHwnd_ = nullptr;
+            return;
+        }
+        const qint64 pid64 = process_.processId();
+        if (pid64 <= 0) return;
+        const DWORD pid = static_cast<DWORD>(pid64);
+        if (!gameWindowHwnd_ || !IsWindow(gameWindowHwnd_)) {
+            gameWindowHwnd_ = findProcessMainWindow(pid);
+            if (!gameWindowHwnd_) return;
+            gameWindowTrackTimer_.setInterval(350);
+        }
+        if (!gameWindowPositioned_) {
+            gameWindowPositioned_ = true;
+            if (const auto remembered = loadRememberedWindowPos("gamePos", windowPlacementStore().gamePos)) {
+                RECT rc{};
+                if (GetWindowRect(gameWindowHwnd_, &rc)) {
+                    const QSize size(rc.right - rc.left, rc.bottom - rc.top);
+                    const QPoint clamped = clampWindowPosition(*remembered, size);
+                    SetWindowPos(gameWindowHwnd_, nullptr, clamped.x(), clamped.y(), 0, 0,
+                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+        if (!gameWindowRaised_) {
+            gameWindowRaised_ = true;
+            const HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg) GetWindowThreadProcessId(fg, &fgPid);
+            if (!fg || fgPid == GetCurrentProcessId() || fgPid == pid) {
+                if (IsIconic(gameWindowHwnd_)) ShowWindow(gameWindowHwnd_, SW_RESTORE);
+                SetWindowPos(gameWindowHwnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                SetForegroundWindow(gameWindowHwnd_);
+            }
+        }
+        if (!IsIconic(gameWindowHwnd_) && !IsZoomed(gameWindowHwnd_)) {
+            RECT rc{};
+            if (GetWindowRect(gameWindowHwnd_, &rc)) {
+                const QPoint currentPos(rc.left, rc.top);
+                if (!gameWindowLastPos_.has_value()) {
+                    gameWindowLastPos_ = currentPos;
+                } else if (*gameWindowLastPos_ != currentPos) {
+                    gameWindowLastPos_ = currentPos;
+                    saveRememberedWindowPos("gamePos", windowPlacementStore().gamePos, currentPos);
+                }
+            }
+        }
+    }
+#endif
     void updateTetrisDisplay() {
         const int minutes = std::max(0, tetrisSecondsRemaining_) / 60;
         const int seconds = std::max(0, tetrisSecondsRemaining_) % 60;
@@ -2626,7 +2942,8 @@ private:
         if (stage.gameLevel >= 0 &&
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra" ||
-             game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link")) return true;
+             game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link" ||
+             game.title == "Kirby’s Adventure")) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -2984,6 +3301,51 @@ private:
                     levelPollTimer_.stop();
                     sendStageOverlay(false);
                     statusLabel_->setText("Zelda II · stage objective cleared · advancing");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
+            if (kirbyReadPending_ && responseId == kirbyReadRequestId_) {
+                kirbyReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    kirbyCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Kirby’s Adventure · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x3F * 2) {
+                    kirbyCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Kirby’s Adventure · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                bool worldOk = false, stageOk = false, roomHiOk = false;
+                const int world = memory.mid(0x37 * 2, 2).toInt(&worldOk, 16);
+                const int stageInWorld = memory.mid(0x38 * 2, 2).toInt(&stageOk, 16);
+                const int roomHi = memory.mid(0x3E * 2, 2).toInt(&roomHiOk, 16);
+                const auto* spec = stage_ < stages_.size() ? kirbyStageFor(stages_.at(stage_).gameLevel) : nullptr;
+                if (!worldOk || !stageOk || !roomHiOk || !spec) continue;
+                bool stageBitsOk = false, switchBitsOk = false, bossBitsOk = false;
+                const int stageBits = memory.mid(spec->world * 2, 2).toInt(&stageBitsOk, 16);
+                const int switchBits = memory.mid((8 + spec->world) * 2, 2).toInt(&switchBitsOk, 16);
+                const int bossBits = memory.mid((16 + spec->world) * 2, 2).toInt(&bossBitsOk, 16);
+                if (!stageBitsOk || !switchBitsOk || !bossBitsOk) continue;
+                if (kirbyCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
+                    kirbyClearDetector_.observe(world, stageInWorld, roomHi, stageBits, switchBits, bossBits)) {
+                    kirbyCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    sendStageOverlay(false);
+                    statusLabel_->setText("Kirby’s Adventure · stage cleared · advancing");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -3380,6 +3742,15 @@ private:
                 subtitleLabel_->setText(QString("NES · Zelda II stage %1 · catalog stars %2/5 (reference) · pressure %3/5")
                     .arg(stage.gameLevel + 1).arg(game.difficulty).arg(stage.pressure));
             }
+        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Kirby’s Adventure") {
+            if (const auto* spec = kirbyStageFor(stage.gameLevel)) {
+                subtitleLabel_->setText(QString("NES · %1 · %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                    .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective),
+                         QString::number(game.difficulty), QString::number(stage.pressure)));
+            } else {
+                subtitleLabel_->setText(QString("NES · Kirby’s Adventure stage %1 · catalog stars %2/5 (reference) · pressure %3/5")
+                    .arg(stage.gameLevel + 1).arg(game.difficulty).arg(stage.pressure));
+            }
         } else if (mode_ != RunMode::SoftcoreMedals) {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -3480,6 +3851,9 @@ private:
         zelda2Enemy0Hp_ = 0;
         zelda2Enemy5State_ = 0;
         zelda2ClearDetector_.reset(rr::Zelda2ClearDetector::Objective::BossDefeat);
+        kirbyReadPending_ = false;
+        kirbyCompletionMonitoring_ = false;
+        kirbyClearDetector_.reset(-1, -1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -3512,7 +3886,8 @@ private:
         if ((game.title == "Donkey Kong Classics" || game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
              game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
              game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins (USA)" || game.title == "Contra" || game.title == "Tetris" ||
-             game.title == "Teenage Mutant Hero Turtles" || game.title == "Zelda II: The Adventure of Link") &&
+             game.title == "Teenage Mutant Hero Turtles" || game.title == "Zelda II: The Adventure of Link" ||
+             game.title == "Kirby’s Adventure") &&
             resumeStatePath_.isEmpty()) {
             QString inputPath;
             QString inputError;
@@ -4057,12 +4432,27 @@ private:
         triage_ = NativeRunTriage();
         triageCarry_.clear();
         process_.start();
+#ifdef Q_OS_WIN
+        if (const qint64 pid = process_.processId(); pid > 0) {
+            AllowSetForegroundWindow(static_cast<DWORD>(pid));
+        }
+        gameWindowHwnd_ = nullptr;
+        gameWindowPositioned_ = false;
+        gameWindowRaised_ = false;
+        gameWindowLastPos_.reset();
+        gameWindowTrackTimer_.setInterval(50);
+        gameWindowTrackTimer_.start();
+#endif
         statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
     }
     void stopGame() {
         setRunClockActive(false);
         if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
-        if (zelda2CompletionMonitoring_) sendStageOverlay(false);
+        if (zelda2CompletionMonitoring_ || kirbyCompletionMonitoring_) sendStageOverlay(false);
+#ifdef Q_OS_WIN
+        gameWindowTrackTimer_.stop();
+        gameWindowHwnd_ = nullptr;
+#endif
         tetrisCountdownTimer_.stop();
         tetrisGameOverTimer_.stop();
         tetrisChallengeMonitoring_ = false;
@@ -4108,6 +4498,9 @@ private:
         zelda2Enemy0Hp_ = 0;
         zelda2Enemy5State_ = 0;
         zelda2ClearDetector_.reset(rr::Zelda2ClearDetector::Objective::BossDefeat);
+        kirbyReadPending_ = false;
+        kirbyCompletionMonitoring_ = false;
+        kirbyClearDetector_.reset(-1, -1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -4344,6 +4737,10 @@ private:
     int zelda2Enemy0Hp_ = 0;
     int zelda2Enemy5State_ = 0;
     rr::Zelda2ClearDetector zelda2ClearDetector_;
+    bool kirbyReadPending_ = false;
+    bool kirbyCompletionMonitoring_ = false;
+    int kirbyReadRequestId_ = 0;
+    rr::KirbyAdventureClearDetector kirbyClearDetector_;
     bool drMarioCompletionMonitoring_ = false;
     bool drMarioModePending_ = false;
     bool drMarioCountPending_ = false;
@@ -4390,6 +4787,14 @@ private:
     QTimer tetrisGameOverTimer_;
     QTimer runDisplayTimer_;
     QTimer twitchAlertTimer_;
+    bool positionTrackingReady_ = false;
+#ifdef Q_OS_WIN
+    QTimer gameWindowTrackTimer_;
+    HWND gameWindowHwnd_ = nullptr;
+    bool gameWindowPositioned_ = false;
+    bool gameWindowRaised_ = false;
+    std::optional<QPoint> gameWindowLastPos_;
+#endif
     QProcess process_;
     NativeRunTriage triage_;
     QByteArray triageCarry_;
@@ -4650,9 +5055,39 @@ public:
         setMinimumSize(1024, 620);
         loadLibrary();
         applyWindowPreset();
+        if (windowSizePreset_ != 2) {
+            if (const auto remembered = loadRememberedWindowPos("mainPos", windowPlacementStore().mainPos)) {
+                move(clampWindowPosition(*remembered, size()));
+            }
+        }
         buildUi();
         refreshTable();
     }
+
+protected:
+    void showEvent(QShowEvent* event) override {
+        QMainWindow::showEvent(event);
+        if (!positionTrackingReady_) {
+            QTimer::singleShot(0, this, [this] { positionTrackingReady_ = true; });
+        }
+    }
+    void moveEvent(QMoveEvent* event) override {
+        QMainWindow::moveEvent(event);
+        if (positionTrackingReady_ && isVisible() && !isMinimized() && !isMaximized()) {
+            saveRememberedWindowPos("mainPos", windowPlacementStore().mainPos, pos());
+        }
+    }
+    void closeEvent(QCloseEvent* event) override {
+        if (isVisible() && !isMinimized() && !isMaximized()) {
+            saveRememberedWindowPos("mainPos", windowPlacementStore().mainPos, pos());
+        }
+        if (activeRun_) {
+            activeRun_->close();
+        }
+        QMainWindow::closeEvent(event);
+    }
+
+public:
 
     void startNativeBuildWorker(const QString& gameId, bool buildAll, bool decompileOnly) {
 #ifdef Q_OS_WIN
@@ -5008,11 +5443,20 @@ private:
         windowSize->addItem("Maximized", 2);
         windowSize->setCurrentIndex(std::max(0, windowSize->findData(windowSizePreset_)));
         styleInput(windowSize);
+        auto* windowPositionMemory = new QComboBox;
+        windowPositionMemory->addItem("Off · always center/default", static_cast<int>(WindowPositionMemory::Off));
+        windowPositionMemory->addItem("Session only · reset when closed", static_cast<int>(WindowPositionMemory::SessionOnly));
+        windowPositionMemory->addItem("On · remember across launches", static_cast<int>(WindowPositionMemory::Persistent));
+        windowPositionMemory->setCurrentIndex(std::max(0, windowPositionMemory->findData(
+            static_cast<int>(configuredWindowPositionMemory()))));
+        styleInput(windowPositionMemory);
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
         displayForm->addRow("Launcher window", windowSize);
+        displayForm->addRow("Window positions", windowPositionMemory);
         displayForm->addRow(QString(), alwaysOnTop);
         displayCard->addLayout(displayForm);
+        displayCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and game window."));
         avPage->addStretch();
 
         // ── 3. Controls ───────────────────────────────────────────────────────
@@ -5160,7 +5604,7 @@ private:
 
         auto* autoAdvanceCheck = new QCheckBox("Auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, and Castlevania use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, Castlevania, Zelda II, and Kirby's Adventure use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         expCard->addWidget(autoAdvanceCheck);
         expCard->addWidget(makeHint("Uses RAM signals for supported NES titles and scene-change heuristics elsewhere; hover for details."));
         libraryPage->addStretch();
@@ -5194,6 +5638,9 @@ private:
         rampStyle_ = rampControl->currentData().toInt();
         cueVolumePercent_ = volumeSlider->value();
         windowSizePreset_ = windowSize->currentData().toInt();
+        const auto previousPosMode = configuredWindowPositionMemory();
+        const int newPosModeInt = windowPositionMemory->currentData().toInt();
+        const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
         runPanelOnTop_ = alwaysOnTop->isChecked();
         nativeBuildMode_ = nativeBuildMode->currentData().toInt();
         const bool experimentalAutoAdvance = autoAdvanceCheck->isChecked();
@@ -5211,11 +5658,27 @@ private:
         settings.setValue("twitch/rewindCost", rewindCost->value());
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
+        settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", true);
         settings.setValue("library/nativeBuildMode", nativeBuildMode_);
         settings.setValue("experimental/autoAdvance", experimentalAutoAdvance);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
+        if (newPosMode == WindowPositionMemory::Off) {
+            clearRememberedWindowPositions(true);
+        } else if (newPosMode == WindowPositionMemory::SessionOnly && previousPosMode == WindowPositionMemory::Persistent) {
+            if (!isMaximized() && !isMinimized()) windowPlacementStore().mainPos = pos();
+            if (activeRun_ && !activeRun_->isMinimized() && !activeRun_->isMaximized()) {
+                windowPlacementStore().runPos = activeRun_->pos();
+            }
+        } else if (newPosMode == WindowPositionMemory::Persistent) {
+            if (!isMaximized() && !isMinimized()) {
+                saveRememberedWindowPos("mainPos", windowPlacementStore().mainPos, pos());
+            }
+            if (activeRun_ && !activeRun_->isMinimized() && !activeRun_->isMaximized()) {
+                saveRememberedWindowPos("runPos", windowPlacementStore().runPos, activeRun_->pos());
+            }
+        }
         settings.sync();
         if (softcoreStatusLabel_) {
             softcoreStatusLabel_->setVisible(softcoreEnabled_);
@@ -7452,7 +7915,7 @@ private:
         settings.rampStyle = package->rampStyle;
         const QString seed = QString::fromUtf8(package->seed.data(), static_cast<qsizetype>(package->seed.size()));
         auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
-                                  seed, settings, this, true);
+                                  seed, settings, nullptr, true);
         run->setAttribute(Qt::WA_DeleteOnClose);
         activeRun_ = run;
         run->begin();
@@ -7518,7 +7981,7 @@ private:
         rr::RunSettings settings;
         settings.rampStyle = static_cast<rr::RampStyle>(ramp);
         auto* run = new RunWindow(runGames, indexes, goal, startingLives, root.value("seed").toString(), settings,
-            this, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
+            nullptr, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
             std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()),
             RunMode::ClassicHearts, 300, levelsCleared);
         run->setAttribute(Qt::WA_DeleteOnClose);
@@ -7556,7 +8019,7 @@ private:
         runMode_ = softcoreEnabled_ ? RunMode::SoftcoreMedals : RunMode::ClassicHearts;
         const int courseGoal = softcoreEnabled_ ? 1 : goalSpin_->value();
         auto* run = new RunWindow(runGames, selected, courseGoal, livesSpin_->value(),
-            seedInput_->text().trimmed(), runSettings, this, false, 0, -1, {}, 0,
+            seedInput_->text().trimmed(), runSettings, nullptr, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
         run->setAttribute(Qt::WA_DeleteOnClose);
         activeRun_ = run;
@@ -7616,6 +8079,7 @@ private:
     bool runPanelOnTop_ = true;
     int nativeBuildMode_ = 0;
     bool hideMissingGames_ = false;
+    bool positionTrackingReady_ = false;
 };
 } // namespace
 

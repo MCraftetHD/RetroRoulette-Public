@@ -407,4 +407,57 @@ private:
     int clearSamples_ = 0;
 };
 
+class KirbyAdventureClearDetector {
+public:
+    void reset(int expectedWorld, int expectedStageInWorld) {
+        expectedWorld_ = expectedWorld;
+        expectedStageInWorld_ = expectedStageInWorld;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // Kirby's Adventure sets $0558 (world 0..6), $0559 (stage 0..5, or 7 for
+    // boss), and $055F ($FF on world hub, != $FF inside a stage). Bank 24 $A7FA
+    // and Bank 63 $E507 mark clears with $CABE[X] = (1 << stage) in $0521+w
+    // (normal stage), $0529+w (Big Switch stage), or $0531+w & $80 (boss).
+    bool observe(int world, int stageInWorld, int roomHi, int stageBits, int switchBits, int bossBits) {
+        if (completed_ || expectedWorld_ < 0 || expectedWorld_ > 6) return false;
+        if (world < 0 || stageInWorld < 0 || roomHi < 0 ||
+            stageBits < 0 || switchBits < 0 || bossBits < 0) {
+            return false;
+        }
+        const bool isBoss = (expectedStageInWorld_ == 7);
+        const int mask = isBoss ? 0x80 : (1 << expectedStageInWorld_);
+        const int observedBits = isBoss ? bossBits : (stageBits | switchBits);
+        if (!armed_) {
+            if (world == expectedWorld_ && stageInWorld == expectedStageInWorld_ &&
+                roomHi != 0xFF && (observedBits & mask) == 0) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        if ((observedBits & mask) != 0) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+    bool armed() const { return armed_; }
+    bool cleared() const { return completed_; }
+
+private:
+    int expectedWorld_ = -1;
+    int expectedStageInWorld_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
 } // namespace rr
