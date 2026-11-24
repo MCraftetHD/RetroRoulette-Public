@@ -35,9 +35,10 @@ bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom);
 // $06E0..$06FD so one native executable can launch any curated stage.
 bool applyZelda2StageStartupPatch(std::vector<std::uint8_t>& rom);
 // On the exact USA PRG 1 Kirby's Adventure image, clean-initialize CPU RAM in
-// Bank 24 ($18) $A761 (preserving $07C6..$07C9 and leaving $00F6=0 to bypass
-// first-time tutorial popups), bypass the title/file-select loop at Bank 63
-// $E3EE, wait one clean NMI ($C067) so --window-input HOLD bytes $07C6..$07C9
-// are live, and jump directly into the chosen stage via Bank 63 $E452.
+// Bank 24 ($18) $A761 (preserving $07C6..$07C9, leaving $00F6=0 to bypass
+// first-time tutorial popups, and re-initializing the sound driver via $F804),
+// bypass the title/file-select loop at Bank 63 $E3EE, wait one clean NMI
+// ($C067) so --window-input HOLD bytes $07C6..$07C9 are live, and jump directly
+// into the chosen stage via Bank 63 $E452.
 bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

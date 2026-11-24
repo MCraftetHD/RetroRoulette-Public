@@ -202,7 +202,8 @@ int main() {
     std::copy(std::begin(kirbyOrigSuffix), std::end(kirbyOrigSuffix), kirbyFixture.begin() + kirbyHookOffset + 76 - 5);
     check(rr::applyKirbyAdventureStageStartupPatch(kirbyFixture));
     check(kirbyFixture[kirbyInitOffset] == 0xA2 && kirbyFixture[kirbyInitOffset + 1] == 0x03); // Save $07C6..$07C9
-    check(kirbyFixture[kirbyInitOffset + 102] == 0x60); // RTS at end of clean RAM init
+    check(kirbyFixture[kirbyInitOffset + 102] == 0x4C && kirbyFixture[kirbyInitOffset + 103] == 0x04 &&
+          kirbyFixture[kirbyInitOffset + 104] == 0xF8); // JMP $F804 re-init sound driver
     check(kirbyFixture[kirbyInitOffset + 152] == 0xEA); // NOP-padded tail
     check(kirbyFixture[kirbyHookOffset] == 0x20 && kirbyFixture[kirbyHookOffset + 1] == 0x67 &&
           kirbyFixture[kirbyHookOffset + 2] == 0xC0); // JSR $C067 vblank wait
