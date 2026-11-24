@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -18,7 +19,13 @@
 #include <vector>
 
 namespace {
-void check(bool condition) { if (!condition) std::abort(); }
+#define check(condition)                                                                             \
+    do {                                                                                             \
+        if (!(condition)) {                                                                          \
+            std::fprintf(stderr, "roulette-core-test failed at line %d: %s\n", __LINE__, #condition); \
+            std::abort();                                                                            \
+        }                                                                                            \
+    } while (0)
 #ifdef RR_SUPPORT_DIR
 std::string readSource(const std::string& relativePath) {
     std::ifstream input(std::string(RR_SUPPORT_DIR) + "/" + relativePath, std::ios::binary);
@@ -377,6 +384,18 @@ int main() {
     check(rewindTcp && rewindTcp->find("seconds < 1 || seconds > 60") != std::string::npos);
     const auto overlayHeader = rr::patchRunnerTetrisOverlayUiHeader("bool cyc_state_ui_is_open(void);\n");
     check(overlayHeader && overlayHeader->find("cyc_state_ui_tetris_overlay_active") != std::string::npos);
+    // CRLF checkouts (default Git on Windows) must patch cleanly too.
+    const auto crlfVisual = rr::patchRunnerVisualHold(
+        "static void tcp_window_size(int id, const char *line)\r\n{\r\n}\r\n"
+        "    cyc_tcp_register(\"window_size\", \"resize the window (Fit follows its drawable): w, h\", tcp_window_size);\r\n"
+        "            cyc_run_frame();\r\n            cyc_session_frame_end();\r\n"
+        "    if(!gpu_texture)pic=picture(&w,&h);\r\n#ifdef CYC_WITH_RECOMP_UI\r\n");
+    check(crlfVisual && crlfVisual->find("tcp_visual_hold") != std::string::npos);
+    const auto crlfRewindTcp = rr::patchRunnerRewindTcp(
+        "static void tcp_setup(void)\r\n{\r\n"
+        "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);\r\n"
+        "}\r\n");
+    check(crlfRewindTcp && crlfRewindTcp->find("cyc_tcp_register(\"rewind\"") != std::string::npos);
 #ifdef RR_SUPPORT_DIR
     // Exercise the actual pinned NESRecomp sources too, not only hand-written
     // snippets: each native game build must preserve standard SDL controller
