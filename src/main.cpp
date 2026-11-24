@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMouseEvent>
@@ -67,10 +68,10 @@
 #include <QJsonObject>
 #include <QSpinBox>
 #include <QSlider>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTableWidget>
-#include <QTabWidget>
 #include <QToolButton>
 #include <QWidgetAction>
 #include <QVBoxLayout>
@@ -4768,43 +4769,128 @@ private:
 
     void openGeneralSettings() {
         QDialog dialog(this);
-        dialog.setWindowTitle("Retro Roulette · General Settings");
-        dialog.setMinimumWidth(500);
-        dialog.setStyleSheet("QDialog{background:#141e2d;color:#f4f1e9;} QLabel{color:#f4f1e9;}");
-        auto* root = new QVBoxLayout(&dialog);
-        root->setContentsMargins(18, 16, 18, 14);
-        auto* tabs = new QTabWidget;
-        root->addWidget(tabs);
+        dialog.setWindowTitle("Retro Roulette · Settings");
+        dialog.setMinimumSize(780, 560);
+        dialog.resize(820, 600);
+        dialog.setStyleSheet(
+            "QDialog{background:#141e2d;color:#f4f1e9;}"
+            "QLabel{color:#f4f1e9;}"
+            "QScrollArea{background:transparent;border:0;}"
+            "QScrollArea > QWidget > QWidget{background:transparent;}"
+            "QListWidget#settingsNav{background:#182436;border:0;border-right:1px solid #283a50;outline:0;padding:8px 0;font-size:12px;font-weight:600;}"
+            "QListWidget#settingsNav::item{color:#b7c2d0;padding:12px 16px;border-left:3px solid transparent;}"
+            "QListWidget#settingsNav::item:hover{background:#1e2e44;color:#f4f1e9;}"
+            "QListWidget#settingsNav::item:selected{background:#23364c;color:#c5f36b;border-left:3px solid #c5f36b;font-weight:700;}"
+            "QFrame#settingsCard{background:#1b2838;border:1px solid #2b3f56;border-left:3px solid #c5f36b;border-radius:0;}"
+            "QFrame#settingsCardAmber{background:#1b2838;border:1px solid #2b3f56;border-left:3px solid #e6a84b;border-radius:0;}");
 
-        auto* gameplayPage = new QWidget;
-        auto* gameplayLayout = new QVBoxLayout(gameplayPage);
+        auto* root = new QVBoxLayout(&dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+
+        auto* header = new QFrame;
+        header->setStyleSheet("QFrame{background:#182436;border-bottom:1px solid #283a50;}");
+        auto* headerLayout = new QVBoxLayout(header);
+        headerLayout->setContentsMargins(20, 14, 20, 12);
+        headerLayout->setSpacing(2);
+        auto* headerTitle = new QLabel("SETTINGS");
+        headerTitle->setStyleSheet("font-size:17px;font-weight:800;letter-spacing:1.2px;color:#f4f1e9;");
+        auto* headerSubtitle = new QLabel("Configure run rules, audio and display, controller layouts, Twitch rewards, and library behavior.");
+        headerSubtitle->setStyleSheet("color:#93a4b8;font-size:11px;");
+        headerLayout->addWidget(headerTitle);
+        headerLayout->addWidget(headerSubtitle);
+        root->addWidget(header);
+
+        auto* body = new QHBoxLayout;
+        body->setContentsMargins(0, 0, 0, 0);
+        body->setSpacing(0);
+
+        auto* nav = new QListWidget;
+        nav->setObjectName("settingsNav");
+        nav->setFixedWidth(196);
+        nav->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        nav->addItems({
+            QStringLiteral("Run & Rules"),
+            QStringLiteral("Audio & Display"),
+            QStringLiteral("Controls"),
+            QStringLiteral("Twitch"),
+            QStringLiteral("Library & Advanced"),
+        });
+
+        auto* stack = new QStackedWidget;
+        body->addWidget(nav);
+        body->addWidget(stack, 1);
+        root->addLayout(body, 1);
+
+        auto makePage = [stack]() -> QVBoxLayout* {
+            auto* page = new QWidget;
+            auto* layout = new QVBoxLayout(page);
+            layout->setContentsMargins(20, 18, 20, 18);
+            layout->setSpacing(14);
+            auto* scroll = new QScrollArea;
+            scroll->setWidgetResizable(true);
+            scroll->setFrameShape(QFrame::NoFrame);
+            scroll->setWidget(page);
+            stack->addWidget(scroll);
+            return layout;
+        };
+
+        auto makeCard = [](QVBoxLayout* parent, const QString& title, const QString& subtitle, bool amber = false) -> QVBoxLayout* {
+            auto* card = new QFrame;
+            card->setObjectName(amber ? QStringLiteral("settingsCardAmber") : QStringLiteral("settingsCard"));
+            auto* cardLayout = new QVBoxLayout(card);
+            cardLayout->setContentsMargins(16, 13, 16, 14);
+            cardLayout->setSpacing(10);
+            auto* titleLabel = new QLabel(title);
+            titleLabel->setStyleSheet(QString("font-size:12px;font-weight:800;letter-spacing:.8px;color:%1;")
+                .arg(amber ? QStringLiteral("#e6a84b") : QStringLiteral("#c5f36b")));
+            cardLayout->addWidget(titleLabel);
+            if (!subtitle.isEmpty()) {
+                auto* subLabel = new QLabel(subtitle);
+                subLabel->setWordWrap(true);
+                subLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
+                cardLayout->addWidget(subLabel);
+            }
+            parent->addWidget(card);
+            return cardLayout;
+        };
+
+        auto makeHint = [](const QString& text) -> QLabel* {
+            auto* label = new QLabel(text);
+            label->setWordWrap(true);
+            label->setStyleSheet("color:#8f9fb2;font-size:11px;");
+            return label;
+        };
+
+        // ── 1. Run & Rules ────────────────────────────────────────────────────
+        auto* runPage = makePage();
+
+        auto* modeCard = makeCard(runPage, "RUN MODE & PACING",
+            "Choose between timed Softcore Medals or Classic Hearts difficulty ramping.");
         auto* softcoreCheck = new QCheckBox("Enable Softcore Medals mode");
         softcoreCheck->setChecked(softcoreEnabled_);
-        auto* softcoreHelp = new QLabel("When enabled, new runs use timed survival and the launcher shows its target and per-game medal records.");
-        softcoreHelp->setWordWrap(true);
-        softcoreHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        gameplayLayout->addWidget(softcoreCheck);
-        gameplayLayout->addWidget(softcoreHelp);
+        softcoreCheck->setStyleSheet("font-weight:600;");
+        modeCard->addWidget(softcoreCheck);
+        modeCard->addWidget(makeHint("Timed survival runs with per-game Bronze, Silver, and Gold medal records."));
+
         auto* targetRow = new QWidget;
         auto* targetLayout = new QHBoxLayout(targetRow);
-        targetLayout->setContentsMargins(0, 0, 0, 0);
+        targetLayout->setContentsMargins(26, 2, 0, 2);
+        targetLayout->setSpacing(10);
         targetLayout->addWidget(new QLabel("Gold medal target"));
         auto* targetSpin = new QSpinBox;
         targetSpin->setRange(1, 180);
-        targetSpin->setSuffix(" minutes");
+        targetSpin->setSuffix(" min");
         targetSpin->setValue(survivalMinutes_);
         styleInput(targetSpin);
+        auto* medalHint = makeHint("Bronze unlocks at 1/3 and Silver at 2/3 of this target.");
         targetLayout->addWidget(targetSpin);
-        targetLayout->addStretch();
-        gameplayLayout->addWidget(targetRow);
-        auto* medalHint = new QLabel("Bronze and Silver unlock at one-third and two-thirds of this time.");
-        medalHint->setWordWrap(true);
-        medalHint->setStyleSheet("color:#898e97;font-size:10px;");
-        gameplayLayout->addWidget(medalHint);
-        auto* rampRow = new QWidget;
-        auto* rampLayout = new QHBoxLayout(rampRow);
-        rampLayout->setContentsMargins(0, 6, 0, 0);
-        rampLayout->addWidget(new QLabel("Stage ramp pace · Classic Hearts"));
+        targetLayout->addWidget(medalHint, 1);
+        modeCard->addWidget(targetRow);
+
+        auto* rampRow = new QHBoxLayout;
+        rampRow->setSpacing(12);
+        auto* rampLabel = new QLabel("Stage ramp pace (Classic Hearts)");
         auto* rampControl = new QComboBox;
         rampControl->addItem("Steady", static_cast<int>(rr::RampStyle::Steady));
         rampControl->addItem("Gentle", static_cast<int>(rr::RampStyle::Gentle));
@@ -4816,20 +4902,24 @@ private:
                                 "Country's level lists its stages are drawn from. No ramp draws every level evenly.");
         rampControl->setEnabled(!softcoreEnabled_);
         styleInput(rampControl);
-        rampLayout->addWidget(rampControl, 1);
-        gameplayLayout->addWidget(rampRow);
+        rampRow->addWidget(rampLabel);
+        rampRow->addWidget(rampControl, 1);
+        modeCard->addLayout(rampRow);
 
-        auto* tetrisChallengeLabel = new QLabel("Tetris Challenge (Classic Hearts)");
-        tetrisChallengeLabel->setStyleSheet("font-weight:700;font-size:12px;margin-top:8px;");
-        gameplayLayout->addWidget(tetrisChallengeLabel);
-        auto* tetrisChallengeHelp = new QLabel("Tetris stages require the target number of lines before the clock expires. Timer and line progress are rendered over the native game. A timeout shows the game's own Game Over curtain, costs one life, then advances to the next seeded game.");
-        tetrisChallengeHelp->setWordWrap(true);
-        tetrisChallengeHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        gameplayLayout->addWidget(tetrisChallengeHelp);
-        auto* tetrisChallengeForm = new QFormLayout;
+        targetRow->setVisible(softcoreEnabled_);
+        connect(softcoreCheck, &QCheckBox::toggled, this, [targetRow, rampControl](bool enabled) {
+            targetRow->setVisible(enabled);
+            rampControl->setEnabled(!enabled);
+        });
+
+        auto* tetrisCard = makeCard(runPage, "TETRIS CHALLENGE (CLASSIC HEARTS)",
+            "Tetris stages require the line goal before time expires; timeout costs one life.");
+        auto* tetrisGrid = new QGridLayout;
+        tetrisGrid->setHorizontalSpacing(14);
+        tetrisGrid->setVerticalSpacing(6);
         auto* tetrisTimeLimit = new QSpinBox;
         tetrisTimeLimit->setRange(30, 600);
-        tetrisTimeLimit->setSuffix(" seconds");
+        tetrisTimeLimit->setSuffix(" s");
         tetrisTimeLimit->setValue(std::clamp(QSettings().value("tetris/timeLimitSeconds", 180).toInt(), 30, 600));
         styleInput(tetrisTimeLimit);
         auto* tetrisGoalLines = new QSpinBox;
@@ -4837,17 +4927,22 @@ private:
         tetrisGoalLines->setSuffix(" lines");
         tetrisGoalLines->setValue(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100));
         styleInput(tetrisGoalLines);
-        tetrisChallengeForm->addRow("Time limit", tetrisTimeLimit);
-        tetrisChallengeForm->addRow("Line goal", tetrisGoalLines);
-        gameplayLayout->addLayout(tetrisChallengeForm);
+        tetrisGrid->addWidget(new QLabel("Time limit"), 0, 0);
+        tetrisGrid->addWidget(new QLabel("Line goal"), 0, 1);
+        tetrisGrid->addWidget(tetrisTimeLimit, 1, 0);
+        tetrisGrid->addWidget(tetrisGoalLines, 1, 1);
+        tetrisGrid->setColumnStretch(0, 1);
+        tetrisGrid->setColumnStretch(1, 1);
+        tetrisCard->addLayout(tetrisGrid);
 
+        auto* rewindCard = makeCard(runPage, "NES REWIND HISTORY",
+            "Rolling snapshot buffer used by the NES host and Twitch Rewind rewards (4 snapshots/s).");
         QSettings rewindSettings;
         auto* rewindEnabledCheck = new QCheckBox("Enable rewind history for NES games");
         rewindEnabledCheck->setChecked(rewindSettings.value("rewind/enabled", true).toBool());
-        auto* rewindHelp = new QLabel("Choose the rolling rewind window used by the native NES host and the Twitch Rewind reward. Four snapshots per second are kept. SNES hosts do not currently expose rewind controls.");
-        rewindHelp->setWordWrap(true);
-        rewindHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        rewindEnabledCheck->setStyleSheet("font-weight:600;");
         auto* rewindRow = new QHBoxLayout;
+        rewindRow->setSpacing(12);
         auto* rewindSlider = new QSlider(Qt::Horizontal);
         rewindSlider->setRange(1, 60);
         rewindSlider->setValue(std::clamp(rewindSettings.value("rewind/seconds", 10).toInt(), 1, 60));
@@ -4856,6 +4951,7 @@ private:
         rewindValue->setSuffix(" s");
         rewindValue->setValue(rewindSlider->value());
         styleInput(rewindValue);
+        rewindRow->addWidget(new QLabel("Window"));
         rewindRow->addWidget(rewindSlider, 1);
         rewindRow->addWidget(rewindValue);
         connect(rewindSlider, &QSlider::valueChanged, rewindValue, &QSpinBox::setValue);
@@ -4864,47 +4960,48 @@ private:
         connect(rewindEnabledCheck, &QCheckBox::toggled, rewindValue, &QSpinBox::setEnabled);
         rewindSlider->setEnabled(rewindEnabledCheck->isChecked());
         rewindValue->setEnabled(rewindEnabledCheck->isChecked());
-        gameplayLayout->addSpacing(10);
-        gameplayLayout->addWidget(rewindEnabledCheck);
-        gameplayLayout->addLayout(rewindRow);
-        gameplayLayout->addWidget(rewindHelp);
-        gameplayLayout->addStretch();
-        targetRow->setVisible(softcoreEnabled_);
-        medalHint->setVisible(softcoreEnabled_);
-        connect(softcoreCheck, &QCheckBox::toggled, this, [targetRow, medalHint, rampControl](bool enabled) {
-            targetRow->setVisible(enabled);
-            medalHint->setVisible(enabled);
-            rampControl->setEnabled(!enabled);
-        });
-        tabs->addTab(gameplayPage, "Gameplay");
+        rewindCard->addWidget(rewindEnabledCheck);
+        rewindCard->addLayout(rewindRow);
+        rewindCard->addWidget(makeHint("SNES hosts do not currently expose rewind controls."));
+        runPage->addStretch();
 
-        auto* audioPage = new QWidget;
-        auto* audioLayout = new QVBoxLayout(audioPage);
-        auto* audioTitle = new QLabel("Custom sound cue volume");
-        audioTitle->setStyleSheet("font-weight:700;font-size:13px;");
-        auto* audioHelp = new QLabel("Controls the level-clear, lost-life, and run-won sounds you assign in the soundboard.");
-        audioHelp->setWordWrap(true);
-        audioHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        // ── 2. Audio & Display ────────────────────────────────────────────────
+        auto* avPage = makePage();
+
+        auto* audioCard = makeCard(avPage, "SOUND & CUES",
+            "Volume and custom sound files for level clears, lost lives, and run victories.");
         auto* volumeRow = new QHBoxLayout;
+        volumeRow->setSpacing(12);
         auto* volumeSlider = new QSlider(Qt::Horizontal);
         volumeSlider->setRange(0, 100);
         volumeSlider->setValue(cueVolumePercent_);
         auto* volumeValue = new QLabel(QString("%1%").arg(cueVolumePercent_));
         volumeValue->setMinimumWidth(44);
+        volumeValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        volumeValue->setStyleSheet("color:#c5f36b;font-weight:700;");
+        volumeRow->addWidget(new QLabel("Cue volume"));
         volumeRow->addWidget(volumeSlider, 1);
         volumeRow->addWidget(volumeValue);
         connect(volumeSlider, &QSlider::valueChanged, volumeValue, [volumeValue](int value) {
             volumeValue->setText(QString("%1%").arg(value));
         });
-        audioLayout->addWidget(audioTitle);
-        audioLayout->addWidget(audioHelp);
-        audioLayout->addLayout(volumeRow);
-        audioLayout->addStretch();
-        tabs->addTab(audioPage, "Audio");
+        audioCard->addLayout(volumeRow);
+        auto* soundboardRow = new QHBoxLayout;
+        soundboardRow->setSpacing(12);
+        soundboardRow->addWidget(makeHint("Assign or preview custom WAV, MP3, OGG, or FLAC clips."), 1);
+        auto* openSoundboard = new QPushButton("CUSTOM SOUNDBOARD…");
+        openSoundboard->setObjectName("secondary");
+        soundboardRow->addWidget(openSoundboard);
+        connect(openSoundboard, &QPushButton::clicked, this, [this] {
+            SoundboardDialog soundboard(this);
+            soundboard.exec();
+        });
+        audioCard->addLayout(soundboardRow);
 
-        auto* displayPage = new QWidget;
-        auto* displayLayout = new QVBoxLayout(displayPage);
+        auto* displayCard = makeCard(avPage, "WINDOW & OVERLAY",
+            "Launcher dimensions and live run panel placement during gameplay.");
         auto* displayForm = new QFormLayout;
+        displayForm->setSpacing(10);
         auto* windowSize = new QComboBox;
         windowSize->addItem("720p · 1280 × 720", 0);
         windowSize->addItem("900p · 1600 × 900", 1);
@@ -4914,44 +5011,85 @@ private:
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
         displayForm->addRow("Launcher window", windowSize);
-        displayForm->addRow(alwaysOnTop);
-        displayLayout->addLayout(displayForm);
-        displayLayout->addStretch();
-        tabs->addTab(displayPage, "Display");
+        displayForm->addRow(QString(), alwaysOnTop);
+        displayCard->addLayout(displayForm);
+        avPage->addStretch();
 
-        auto* twitchPage = new QWidget;
-        auto* twitchLayout = new QVBoxLayout(twitchPage);
-        auto* twitchHelp = new QLabel("Connect the channel owner account to create or reuse two Channel Points rewards: Reset Game and Rewind. Redemptions arrive over Twitch EventSub WebSocket. OAuth tokens remain in memory and are not saved. Register a Twitch app Client ID with redirect URL http://localhost:43870/twitch-auth/.");
-        twitchHelp->setWordWrap(true);
-        twitchHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        // ── 3. Controls ───────────────────────────────────────────────────────
+        auto* controlsPage = makePage();
+
+        auto* nesCard = makeCard(controlsPage, "NES CONTROLLER",
+            "Standard SDL gamepad button mapping for native NES games.");
+        auto* nesRow = new QHBoxLayout;
+        nesRow->setSpacing(12);
+        nesRow->addWidget(makeHint("Changes apply the next time an NES game starts."), 1);
+        auto* nesRemap = new QPushButton("NES BUTTON REMAPPING…");
+        nesRemap->setObjectName("secondary");
+        nesRow->addWidget(nesRemap);
+        connect(nesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("NES")); });
+        nesCard->addLayout(nesRow);
+
+        auto* snesCard = makeCard(controlsPage, "SNES CONTROLLER",
+            "Standard SDL gamepad buttons and hold-to-fast-forward trigger (R2 by default).");
+        auto* snesRow = new QHBoxLayout;
+        snesRow->setSpacing(12);
+        snesRow->addWidget(makeHint("Background gamepad input stays active behind the run panel where supported."), 1);
+        auto* snesRemap = new QPushButton("SNES BUTTON REMAPPING…");
+        snesRemap->setObjectName("secondary");
+        snesRow->addWidget(snesRemap);
+        connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
+        snesCard->addLayout(snesRow);
+        controlsPage->addStretch();
+
+        // ── 4. Twitch ─────────────────────────────────────────────────────────
+        auto* twitchPage = makePage();
+
+        auto* twitchCard = makeCard(twitchPage, "CHANNEL POINTS INTEGRATION",
+            "Connect your channel to manage Reset Game and Rewind rewards via EventSub WebSocket.");
         auto* twitchForm = new QFormLayout;
+        twitchForm->setSpacing(10);
         auto* twitchClientId = new QLineEdit(QSettings().value("twitch/clientId").toString());
         twitchClientId->setPlaceholderText("Twitch Developer Application Client ID");
         styleInput(twitchClientId);
         auto* resetCost = new QSpinBox;
         resetCost->setRange(1, 1000000);
         resetCost->setValue(std::clamp(QSettings().value("twitch/resetCost", 1000).toInt(), 1, 1000000));
-        resetCost->setSuffix(" points");
+        resetCost->setSuffix(" pts");
         styleInput(resetCost);
         auto* rewindCost = new QSpinBox;
         rewindCost->setRange(1, 1000000);
         rewindCost->setValue(std::clamp(QSettings().value("twitch/rewindCost", 1000).toInt(), 1, 1000000));
-        rewindCost->setSuffix(" points");
+        rewindCost->setSuffix(" pts");
         styleInput(rewindCost);
+        auto* costsRow = new QHBoxLayout;
+        costsRow->setSpacing(12);
+        costsRow->addWidget(new QLabel("Reset Game"));
+        costsRow->addWidget(resetCost, 1);
+        costsRow->addWidget(new QLabel("Rewind"));
+        costsRow->addWidget(rewindCost, 1);
         twitchForm->addRow("Client ID", twitchClientId);
-        twitchForm->addRow("Reset Game cost", resetCost);
-        twitchForm->addRow("Rewind cost", rewindCost);
+        twitchForm->addRow("Reward costs", costsRow);
+        twitchCard->addLayout(twitchForm);
+        twitchCard->addWidget(makeHint("Redirect URL: http://localhost:43870/twitch-auth/ · OAuth tokens stay in memory only."));
+
         auto* twitchActions = new QHBoxLayout;
+        twitchActions->setSpacing(10);
         auto* twitchConnect = new QPushButton("CONNECT & CREATE REWARDS");
         auto* twitchDisconnect = new QPushButton("DISCONNECT");
         twitchConnect->setObjectName("secondary");
         twitchDisconnect->setObjectName("secondary");
-        twitchActions->addWidget(twitchConnect);
-        twitchActions->addWidget(twitchDisconnect);
         auto* twitchStatusLabel = new QLabel(twitchStatus_);
         twitchStatusLabel->setWordWrap(true);
-        twitchStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;");
+        twitchStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:600;");
+        twitchActions->addWidget(twitchConnect);
+        twitchActions->addWidget(twitchDisconnect);
+        twitchActions->addWidget(twitchStatusLabel, 1);
+        twitchCard->addLayout(twitchActions);
+
+        auto* overlayCard = makeCard(twitchPage, "OBS BROWSER SOURCE OVERLAY",
+            "Localhost-only alert overlay for live Twitch redemptions.");
         auto* overlayRow = new QHBoxLayout;
+        overlayRow->setSpacing(10);
         auto* overlayUrl = new QLineEdit(twitchIntegration_.overlayUrl());
         overlayUrl->setReadOnly(true);
         styleInput(overlayUrl);
@@ -4959,18 +5097,9 @@ private:
         copyOverlay->setObjectName("secondary");
         overlayRow->addWidget(overlayUrl, 1);
         overlayRow->addWidget(copyOverlay);
-        auto* overlayHelp = new QLabel("Add this URL as an OBS Browser Source. The alert overlay is served only on this computer at localhost.");
-        overlayHelp->setWordWrap(true);
-        overlayHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        twitchLayout->addWidget(twitchHelp);
-        twitchLayout->addLayout(twitchForm);
-        twitchLayout->addLayout(twitchActions);
-        twitchLayout->addWidget(twitchStatusLabel);
-        twitchLayout->addSpacing(8);
-        twitchLayout->addWidget(new QLabel("OBS browser-source overlay"));
-        twitchLayout->addLayout(overlayRow);
-        twitchLayout->addWidget(overlayHelp);
-        twitchLayout->addStretch();
+        overlayCard->addLayout(overlayRow);
+        twitchPage->addStretch();
+
         connect(&twitchIntegration_, &TwitchIntegration::statusChanged, twitchStatusLabel, &QLabel::setText);
         connect(twitchConnect, &QPushButton::clicked, this, [this, twitchClientId, resetCost, rewindCost, twitchStatusLabel] {
             QSettings settings;
@@ -4985,81 +5114,78 @@ private:
             twitchIntegration_.disconnectAccount();
             twitchStatusLabel->setText(twitchIntegration_.status());
         });
-        connect(copyOverlay, &QPushButton::clicked, this, [this, overlayUrl] {
+        connect(copyOverlay, &QPushButton::clicked, this, [this] {
             QApplication::clipboard()->setText(twitchIntegration_.overlayUrl());
             statusBar()->showMessage("OBS overlay URL copied.", 4000);
         });
-        tabs->addTab(twitchPage, "Twitch");
 
-        auto* libraryPage = new QWidget;
-        auto* libraryLayout = new QVBoxLayout(libraryPage);
-        libraryLayout->setSpacing(8);
-        auto* buildAvailabilityHelp = new QLabel("Native game builds are available for supported games. Per-game roulette weights start at 100%; adjust a game's weight in the library table when you want to change its odds.");
-        buildAvailabilityHelp->setWordWrap(true);
-        buildAvailabilityHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
+        // ── 5. Library & Advanced ─────────────────────────────────────────────
+        auto* libraryPage = makePage();
+
+        auto* catalogCard = makeCard(libraryPage, "CARTRIDGE LIBRARY",
+            "Control how unimported catalog entries appear in your library table.");
         auto* hideMissingCheck = new QCheckBox("Hide supported games whose ROMs are not installed");
         hideMissingCheck->setChecked(hideMissingGames_);
-        auto* hideMissingHelp = new QLabel("When unchecked, unavailable catalog games appear greyed out until you import the exact supported ROM.");
-        hideMissingHelp->setWordWrap(true);
-        hideMissingHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        auto* controllerHelp = new QLabel("Gamepads use SDL’s standard mapping. Set up separate NES and SNES layouts with the remapping buttons below; changes apply when the next game starts. SNES titles also bind a hold-to-fast-forward button (R2 by default): keep it held to run the game unpaced. Input remains active while the game is behind the always-on-top run panel where the host supports background events.");
-        controllerHelp->setWordWrap(true);
-        controllerHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        libraryLayout->addWidget(buildAvailabilityHelp);
-        auto* experimentalTitle = new QLabel("Experimental");
-        experimentalTitle->setStyleSheet("color:#e6a84b;font-weight:700;font-size:12px;margin-top:8px;");
+        catalogCard->addWidget(hideMissingCheck);
+        catalogCard->addWidget(makeHint("When unchecked, unavailable catalog games appear greyed out until you add the matching ROM."));
+
+        auto* diagCard = makeCard(libraryPage, "DIAGNOSTICS & LOGS",
+            "Inspect launcher, build, and native host logs in per-user application data.");
+        auto* diagRow = new QHBoxLayout;
+        diagRow->setSpacing(12);
+        diagRow->addWidget(makeHint("One log file per launch is retained automatically (newest ten)."), 1);
+        auto* openLogs = new QPushButton("OPEN LOG FOLDER");
+        openLogs->setObjectName("secondary");
+        openLogs->setToolTip("Open Retro Roulette's per-user application data folder, where one log file per launch is kept (newest ten).");
+        diagRow->addWidget(openLogs);
+        connect(openLogs, &QPushButton::clicked, this, [this] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
+        });
+        diagCard->addLayout(diagRow);
+
+        auto* expCard = makeCard(libraryPage, "EXPERIMENTAL",
+            "Opt-in features that trade memory or manual control for convenience.", true);
+        auto* buildModeRow = new QHBoxLayout;
+        buildModeRow->setSpacing(12);
         auto* nativeBuildMode = new QComboBox;
         nativeBuildMode->addItem("Sequential · one native build at a time", 0);
         nativeBuildMode->addItem("Simultaneous · up to 2 native builds", 1);
         nativeBuildMode->setCurrentIndex(std::max(0, nativeBuildMode->findData(nativeBuildMode_)));
         nativeBuildMode->setToolTip("Experimental: concurrent CMake configurations and builds can use substantially more CPU and memory.");
         styleInput(nativeBuildMode);
-        auto* nativeBuildModeHelp = new QLabel("The simultaneous option is experimental and may use considerably more memory. It affects BUILD ALL NATIVE; each individual build remains unchanged.");
-        auto* autoAdvanceCheck = new QCheckBox("Experimental: auto-advance on detected completion");
-        autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("Experimental and opt-in. Pac-Man, Super Mario Bros., Wario’s Woods, Yoshi’s Cookie, Contra, and Castlevania use game-specific RAM signals; other games use a generic screen-change heuristic.");
-        auto* autoAdvanceHelp = new QLabel("When enabled, Pac-Man advances one second after its remaining-pellet counter reaches zero, Super Mario Bros. after its displayed stage/world changes (or its world-clear mode), Wario’s Woods promptly after the next round starts, Yoshi’s Cookie after its stage-clear state, Contra after a stage boss-clear signal, and Castlevania after its score/map interstitial or ending. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
-        autoAdvanceHelp->setWordWrap(true);
-        autoAdvanceHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        nativeBuildModeHelp->setWordWrap(true);
-        nativeBuildModeHelp->setStyleSheet("color:#a2a6ae;font-size:11px;");
-        libraryLayout->addWidget(experimentalTitle);
-        libraryLayout->addWidget(nativeBuildMode);
-        libraryLayout->addWidget(nativeBuildModeHelp);
-        libraryLayout->addWidget(autoAdvanceCheck);
-        libraryLayout->addWidget(autoAdvanceHelp);
-        libraryLayout->addSpacing(12);
-        libraryLayout->addWidget(hideMissingCheck);
-        libraryLayout->addWidget(hideMissingHelp);
-        libraryLayout->addSpacing(12);
-        libraryLayout->addWidget(new QLabel("Controller controls"));
-        libraryLayout->addWidget(controllerHelp);
-        auto* nesRemap = new QPushButton("NES BUTTON REMAPPING…");
-        auto* snesRemap = new QPushButton("SNES BUTTON REMAPPING…");
-        nesRemap->setObjectName("secondary");
-        snesRemap->setObjectName("secondary");
-        libraryLayout->addWidget(nesRemap);
-        libraryLayout->addWidget(snesRemap);
-        connect(nesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("NES")); });
-        connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
-        auto* openLogs = new QPushButton("OPEN LOG FOLDER");
-        openLogs->setObjectName("secondary");
-        openLogs->setToolTip("Open Retro Roulette's per-user application data folder, where one log file per launch is kept (newest ten).");
-        libraryLayout->addWidget(openLogs);
-        connect(openLogs, &QPushButton::clicked, this, [this] {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
-        });
-        libraryLayout->addStretch();
-        auto* libraryScroll = new QScrollArea;
-        libraryScroll->setWidgetResizable(true);
-        libraryScroll->setFrameShape(QFrame::NoFrame);
-        libraryScroll->setWidget(libraryPage);
-        tabs->addTab(libraryScroll, "Library tools");
+        buildModeRow->addWidget(new QLabel("BUILD ALL NATIVE mode"));
+        buildModeRow->addWidget(nativeBuildMode, 1);
+        expCard->addLayout(buildModeRow);
+        expCard->addWidget(makeHint("Simultaneous builds use considerably more memory and CPU; single-game builds are unchanged."));
 
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-        root->addWidget(buttons);
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        auto* autoAdvanceCheck = new QCheckBox("Auto-advance on detected completion");
+        autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
+        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, and Castlevania use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        expCard->addWidget(autoAdvanceCheck);
+        expCard->addWidget(makeHint("Uses RAM signals for supported NES titles and scene-change heuristics elsewhere; hover for details."));
+        libraryPage->addStretch();
+
+        connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
+        nav->setCurrentRow(0);
+
+        // ── Footer ────────────────────────────────────────────────────────────
+        auto* footer = new QFrame;
+        footer->setStyleSheet("QFrame{background:#182436;border-top:1px solid #283a50;}");
+        auto* footerLayout = new QHBoxLayout(footer);
+        footerLayout->setContentsMargins(20, 12, 20, 12);
+        footerLayout->setSpacing(10);
+        footerLayout->addWidget(makeHint("Saved settings apply to new runs and the next launched game."), 1);
+        auto* cancelButton = new QPushButton("CANCEL");
+        cancelButton->setObjectName("secondary");
+        auto* saveButton = new QPushButton("SAVE SETTINGS");
+        saveButton->setObjectName("primary");
+        saveButton->setMinimumWidth(148);
+        footerLayout->addWidget(cancelButton);
+        footerLayout->addWidget(saveButton);
+        connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
+        connect(saveButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+        root->addWidget(footer);
+
         if (dialog.exec() != QDialog::Accepted) return;
 
         softcoreEnabled_ = softcoreCheck->isChecked();
@@ -5103,7 +5229,7 @@ private:
             resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
         }
         if (table_) {
-            table_->setColumnHidden(6, !softcoreEnabled_);
+            table_->setColumnHidden(GameColumnMedal, !softcoreEnabled_);
             refreshTable();
         }
         applyWindowPreset();

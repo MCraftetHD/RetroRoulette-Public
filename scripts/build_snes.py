@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-yi-superfx-host-54"
+_FRAMEWORK_PATCH_REVISION = "rr-dkc-win-stack-nmi-55"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6363,15 +6363,18 @@ static int rr_nested_restore(void) {
      * cut into, while a suspended IRQ crossing VBlank (like Yoshi's Island's
      * V=216 DMA) lets VBlank NMI fire as soon as NMITIMEN enables it.
      *
-     * The mask is read as "NMITIMEN at entry OR now" for an NMI. A handler is
-     * free to clear the NMI bit for a critical section and put it back itself,
-     * and hardware latches the edge from whatever the mask says at V=225 --
-     * but a handler still running when the edge arrives is one this driver has
-     * stretched across a whole field, so the only field that can carry that
-     * latch is a resumed one. */
+     * When the guest has cleared NMITIMEN ($4200), respect the mask while the
+     * handler is still making progress (e.g. DKC's multi-field $8A:B517 SPC
+     * upload right after the Nintendo logo, which leaves NMI off and would
+     * otherwise re-enter $80:A97A and reset S=$01FF via $80A9). Only fall back
+     * to s_interrupt_mask_at_entry when the suspended NMI is actually stalled
+     * at the same PC with no APU port progress (TMNT IV's $008331 wait). */
     if (s_interrupt_slice_pause &&
         (suspended_nmi
-             ? ((g_snes->nmiEnabled || s_interrupt_mask_at_entry) &&
+             ? ((g_snes->nmiEnabled ||
+                 (s_interrupt_mask_at_entry &&
+                  s_rr_idle_age >= 1u &&
+                  s_interrupt_stalled_fields >= 1u)) &&
                 s_interrupt_age >= 1u)
              : g_snes->nmiEnabled) &&
         rr_nested_save()) {
@@ -6821,6 +6824,34 @@ def patch_framework_off_rails(framework: pathlib.Path) -> None:
     )
 
 
+def patch_framework_windows_stack(framework: pathlib.Path) -> None:
+    """Give MSVC desktop executables an 8 MiB thread stack like Linux.
+
+    Windows defaults to a 1 MiB stack while _interp_run_core allocates ~10 KiB
+    per nested call and RecompStackPush recurses through AOT <-> interpreter
+    bridges (especially in HiROM titles like Donkey Kong Country with sparse CFG
+    hints). Without an explicit /STACK reserve, deep post-logo dispatches hit
+    0xC00000FD (STATUS_STACK_OVERFLOW).
+    """
+    path = framework / "runner" / "runner.cmake"
+    source = path.read_text(encoding="utf-8")
+    old = """    if(NOT MSVC)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+    snesrecomp_guard_header_shadowing(${target})"""
+    new = """    if(MSVC)
+        target_link_options(${target} PRIVATE "/STACK:8388608")
+    else()
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+    snesrecomp_guard_header_shadowing(${target})"""
+    if source.count(old) != 1:
+        raise RuntimeError(
+            f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one MSVC link site in {path}, found {source.count(old)}"
+        )
+    path.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -6860,6 +6891,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_field_baseline(temporary)
     patch_framework_superfx_and_ppu(temporary)
     patch_framework_yi_host(temporary)
+    patch_framework_windows_stack(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
