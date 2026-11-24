@@ -311,12 +311,13 @@ def load_msvc_environment(env: dict[str, str]) -> None:
         if found:
             preserved_tools.append(str(Path(found).parent))
     comspec = _env_get(env, "ComSpec") or "cmd.exe"
+    cmdline = f'"{comspec}" /d /s /c "call "{devcmd}" -no_logo -arch=amd64 -host_arch=amd64 && set"'
     result = subprocess.run(
-        [comspec, "/d", "/s", "/c", f'call "{devcmd}" -no_logo -arch=amd64 -host_arch=amd64 && set'],
+        cmdline,
         env=env,
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding="oem" if os.name == "nt" else "utf-8",
         errors="replace",
         check=False,
     )
