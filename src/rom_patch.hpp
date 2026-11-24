@@ -29,4 +29,9 @@ bool applyGhostsNGoblinsStageStartupPatch(std::vector<std::uint8_t>& rom);
 // filter answers $1786 reads with the drawn scene index, so area = scene + 1
 // and the game loads the drawn scene through its own startup code.
 bool applyTmnt4AreaPatch(std::vector<std::uint8_t>& rom);
+// On the exact Europe (PRG 2) Zelda II image, fix iNES1 WRAM size (8 KiB so
+// CHR bank >= $10 in Palaces 3-6 does not switch WRAM bank), pre-register slot 0
+// ("LINK    "), and hook b0:$AA3F to read stage/loadout parameters from
+// $06E0..$06FD so one native executable can launch any curated stage.
+bool applyZelda2StageStartupPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

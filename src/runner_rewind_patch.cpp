@@ -191,4 +191,97 @@ std::optional<std::string> patchRunnerRewindTcp(std::string_view source) {
     if (!withHandler) return std::nullopt;
     return insertAtUnique(*withHandler, stateRegistration, registration, false);
 }
+
+std::optional<std::string> patchRunnerStageOverlayUiHeader(std::string_view source) {
+    constexpr std::string_view anchor = "bool cyc_state_ui_tetris_overlay_active(void);";
+    constexpr std::string_view declaration =
+        "\nvoid cyc_state_ui_stage_overlay(int active, const char *title, const char *objective);"
+        "\nbool cyc_state_ui_stage_overlay_active(void);";
+    return insertAtUnique(source, anchor, declaration, false);
+}
+
+std::optional<std::string> patchRunnerStageOverlayUi(std::string_view source) {
+    constexpr std::string_view stateAnchor = "int tetris_overlay_goal = 10;\n";
+    constexpr std::string_view state =
+        "bool stage_overlay_active;\n"
+        "char stage_overlay_title[128];\n"
+        "char stage_overlay_objective[160];\n";
+    auto withState = insertAtUnique(source, stateAnchor, state, false);
+    if (!withState) return std::nullopt;
+    constexpr std::string_view apiAnchor =
+        "extern \"C\" bool cyc_state_ui_tetris_overlay_active(void) { return tetris_overlay_active; }\n";
+    constexpr std::string_view api =
+        "extern \"C\" void cyc_state_ui_stage_overlay(int active, const char *title, const char *objective) {\n"
+        "    stage_overlay_active = active != 0;\n"
+        "    std::snprintf(stage_overlay_title, sizeof(stage_overlay_title), \"%s\", title ? title : \"\");\n"
+        "    std::snprintf(stage_overlay_objective, sizeof(stage_overlay_objective), \"%s\", objective ? objective : \"\");\n"
+        "}\n"
+        "extern \"C\" bool cyc_state_ui_stage_overlay_active(void) { return stage_overlay_active; }\n";
+    auto withApi = insertAtUnique(*withState, apiAnchor, api, false);
+    if (!withApi) return std::nullopt;
+    constexpr std::string_view renderAnchor =
+        "            if (font) ImGui::PopFont();\n"
+        "        }\n"
+        "        return;";
+    constexpr std::string_view render =
+        "            if (font) ImGui::PopFont();\n"
+        "        } else if (stage_overlay_active) {\n"
+        "            if (font) ImGui::PushFont(font);\n"
+        "            ImGuiViewport *vp = ImGui::GetMainViewport();\n"
+        "            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 22.f, vp->WorkPos.y + 22.f), ImGuiCond_Always);\n"
+        "            ImGui::SetNextWindowBgAlpha(.86f);\n"
+        "            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(.035f,.055f,.085f,.90f));\n"
+        "            ImGui::Begin(\"RETRO ROULETTE · STAGE\", nullptr,\n"
+        "                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |\n"
+        "                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |\n"
+        "                ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs);\n"
+        "            ImGui::TextColored(ImVec4(.77f,.95f,.42f,1.f), \"%s\", stage_overlay_title);\n"
+        "            if (stage_overlay_objective[0])\n"
+        "                ImGui::Text(\"%s\", stage_overlay_objective);\n"
+        "            ImGui::End();\n"
+        "            ImGui::PopStyleColor();\n"
+        "            if (font) ImGui::PopFont();\n"
+        "        }\n"
+        "        return;";
+    return replaceUnique(*withApi, renderAnchor, render);
+}
+
+std::optional<std::string> patchRunnerStageOverlayImgui(std::string_view source) {
+    constexpr std::string_view anchor =
+        "!cyc_state_ui_is_open() && !cyc_state_ui_tetris_overlay_active()) {";
+    constexpr std::string_view replacement =
+        "!cyc_state_ui_is_open() && !cyc_state_ui_tetris_overlay_active() &&\n"
+        "        !cyc_state_ui_stage_overlay_active()) {";
+    return replaceUnique(source, anchor, replacement);
+}
+
+std::optional<std::string> patchRunnerStageOverlayTcp(std::string_view source) {
+    constexpr std::string_view setupAnchor = "static void tcp_setup(void)\n{";
+    constexpr std::string_view handler =
+        "#ifdef CYC_WITH_RECOMP_UI\n"
+        "static void tcp_stage_overlay(int id, const char *line)\n"
+        "{\n"
+        "    bool active = false;\n"
+        "    char title[128] = {0}, objective[160] = {0};\n"
+        "    if (!cyc_tcp_bool(line, \"active\", &active) ||\n"
+        "        !cyc_tcp_str(line, \"title\", title, sizeof(title)) ||\n"
+        "        !cyc_tcp_str(line, \"objective\", objective, sizeof(objective))) {\n"
+        "        cyc_tcp_err(id, \"stage_overlay: active, title, objective\");\n"
+        "        return;\n"
+        "    }\n"
+        "    cyc_state_ui_stage_overlay(active ? 1 : 0, title, objective);\n"
+        "    cyc_tcp_ok(id, NULL);\n"
+        "}\n"
+        "#endif\n\n";
+    auto withHandler = insertAtUnique(source, setupAnchor, handler, true);
+    if (!withHandler) return std::nullopt;
+    constexpr std::string_view stateRegistration =
+        "    cyc_tcp_register(\"tetris_overlay\", \"native Tetris timer and line goal overlay\", tcp_tetris_overlay);\n"
+        "#endif";
+    constexpr std::string_view registration =
+        "    cyc_tcp_register(\"tetris_overlay\", \"native Tetris timer and line goal overlay\", tcp_tetris_overlay);\n"
+        "    cyc_tcp_register(\"stage_overlay\", \"native stage title and objective overlay\", tcp_stage_overlay);\n"
+        "#endif";
+    return replaceUnique(*withHandler, stateRegistration, registration);
+}
 } // namespace rr

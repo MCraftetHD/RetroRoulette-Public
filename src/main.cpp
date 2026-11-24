@@ -399,6 +399,47 @@ int ghostsStageCode(int index) {
     static constexpr int codes[] = {1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13};
     return index >= 0 && index < 11 ? codes[index] : 1;
 }
+struct Zelda2StageSpec {
+    const char* name;
+    const char* objective;
+    std::uint8_t world;
+    std::uint8_t type;
+    std::uint8_t palace;
+    std::uint8_t room;
+    std::uint8_t screen;
+    std::uint8_t entrance;
+    std::uint8_t overworldLoc;
+    std::uint8_t gpBank;
+    std::uint8_t attack;
+    std::uint8_t magic;
+    std::uint8_t life;
+    std::uint8_t containers;
+    std::uint8_t spells;     // bit 0..7 -> Shield, Jump, Life, Fairy, Fire, Reflect, Spell, Thunder
+    std::uint8_t items;      // bit 7..0 -> Candle, Glove, Raft, Boots, Flute, Cross, Hammer, MagicKey
+    std::uint8_t keys;
+    std::uint8_t techFlags;  // $04 Upstab, $10 Downstab, $01 Thunderbird cleared
+    std::uint8_t mpHp;
+    rr::Zelda2ClearDetector::Objective clearObjective;
+    int itemIndex;
+};
+const Zelda2StageSpec* zelda2StageFor(int index) {
+    static constexpr Zelda2StageSpec stages[] = {
+        {"West Hyrule · Forest", "Cross the forest encounter to exit", 0, 0, 0, 0x0D, 0, 0, 0xFF, 0, 2, 2, 2, 4, 0x03, 0x80, 0, 0x00, 0x7F, rr::Zelda2ClearDetector::Objective::EncounterExit, -1},
+        {"Parapa Palace · Candle", "Pick up the Candle",                 0, 3, 0, 0x08, 0, 1, 0x34, 0, 2, 2, 2, 4, 0x03, 0x00, 1, 0x00, 0x7F, rr::Zelda2ClearDetector::Objective::ItemPickup, 0},
+        {"Parapa Palace · Horsehead", "Defeat Horsehead",                0, 3, 0, 0x0D, 1, 0, 0x34, 0, 3, 2, 3, 5, 0x07, 0x80, 2, 0x00, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Midoro Palace · Glove", "Pick up the Power Glove",             0, 3, 1, 0x14, 0, 1, 0x35, 0, 3, 3, 3, 5, 0x0F, 0x80, 2, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::ItemPickup, 1},
+        {"Midoro Palace · Helmethead", "Defeat Helmethead",              0, 3, 1, 0x22, 1, 0, 0x35, 0, 4, 3, 4, 5, 0x0F, 0xC0, 2, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Island Palace · Rebonack", "Defeat Rebonack",                  0, 4, 2, 0x0E, 1, 0, 0x36, 0, 4, 4, 4, 6, 0x1F, 0xE0, 2, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Maze Island · Carock", "Defeat Carock",                        1, 4, 0, 0x1C, 1, 0, 0x34, 0, 5, 5, 5, 6, 0x3F, 0xF0, 3, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"East Hyrule · Bridge", "Cross the bridge encounter to exit",   2, 0, 0, 0x13, 0, 0, 0xFF, 0, 5, 5, 5, 7, 0x3F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::EncounterExit, -1},
+        {"Ocean Palace · Flute", "Pick up the Flute",                    2, 3, 0, 0x3D, 0, 1, 0x34, 0, 6, 5, 6, 7, 0x7F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::ItemPickup, 4},
+        {"Ocean Palace · Gooma", "Defeat Gooma",                         2, 3, 0, 0x29, 1, 0, 0x34, 0, 6, 6, 6, 7, 0x7F, 0xFF, 4, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Three-Eye Rock · Barba", "Jump the lava ledge & defeat Barba", 2, 4, 1, 0x3A, 0, 0, 0x35, 0, 7, 7, 7, 8, 0xFF, 0xFF, 4, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Great Palace · Thunderbird", "Defeat Thunderbird",             2, 5, 2, 0x35, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Great Palace · Dark Link", "Walk right & defeat Dark Link",    2, 5, 2, 0x36, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x15, 0xFF, rr::Zelda2ClearDetector::Objective::DarkLinkDefeat, -1},
+    };
+    return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
+}
 struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; };
 std::optional<RomHashes> hashRomFile(const QString& path) {
     QFile file(path);
@@ -446,7 +487,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
     if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
     if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-start-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
@@ -774,7 +815,8 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool ghostsNgUs = game.title == "Ghosts’n Goblins (USA)";
     const bool punchOut = game.title == "Mike Tyson’s Punch-Out!!";
     const bool tmnt4 = game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
-    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4) {
+    const bool zelda2 = game.title == "Zelda II: The Adventure of Link";
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
@@ -786,6 +828,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : metroid ? rr::applyMetroidAreaStartupPatch(patched)
         : ghostsNgUs ? rr::applyGhostsNGoblinsStageStartupPatch(patched)
         : punchOut ? rr::applyPunchOutOpponentStartupPatch(patched)
+        : zelda2 ? rr::applyZelda2StageStartupPatch(patched)
         : rr::applyTmnt4AreaPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
@@ -799,6 +842,7 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : metroid ? QStringLiteral("metroid-area-select")
         : ghostsNgUs ? QStringLiteral("ghosts-stage-select")
         : punchOut ? QStringLiteral("punchout-opponent-select")
+        : zelda2 ? QStringLiteral("zelda2-stage-select")
         : QStringLiteral("tmnt4-area");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName +
         (tmnt4 ? QStringLiteral(".sfc") : QStringLiteral(".nes"));
@@ -1034,39 +1078,50 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         return true;
     }
     if (game.title == "Zelda II: The Adventure of Link") {
+        const auto* spec = zelda2StageFor(stage.gameLevel);
+        if (!spec) {
+            error = "The selected Zelda II stage is outside the supported 13-stage pool.";
+            return false;
+        }
         const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
-            QStringLiteral("-new-game.input");
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
             error = "Could not create the private Zelda II startup schedule.";
             return false;
         }
-        const QString executablePath = qs(game.executablePath);
-        const QString savePath = QFileInfo(executablePath).absolutePath() + "/saves/" +
-            QFileInfo(qs(game.romPath)).completeBaseName() + ".sav";
-        const bool hasRegisteredSave = QFileInfo::exists(savePath) && QFileInfo(savePath).size() > 0;
         QStringList lines;
-        auto tap = [&lines](int frame, const QString& button) {
-            lines << QStringLiteral("%1 %2").arg(frame).arg(button);
-            lines << QStringLiteral("%1 -").arg(frame + 1);
+        auto poke = [&lines](int addr, std::uint8_t val) {
+            lines << QStringLiteral("25 POKE %1 %2")
+                .arg(addr, 4, 16, QChar('0'))
+                .arg(val, 2, 16, QChar('0'))
+                .toUpper();
         };
-        tap(2700, QStringLiteral("START")); // title -> file selection
-        if (hasRegisteredSave) {
-            tap(6200, QStringLiteral("START")); // load the existing default save
-        } else {
-            tap(6200, QStringLiteral("A"));
-            tap(8200, QStringLiteral("START")); // open name registration
-            tap(10200, QStringLiteral("A"));
-            tap(10210, QStringLiteral("A"));
-            tap(10220, QStringLiteral("A"));
-            int frame = 10300;
-            for (int i = 0; i < 3; ++i, frame += 10) tap(frame, QStringLiteral("DOWN"));
-            for (int i = 0; i < 10; ++i, frame += 10) tap(frame, QStringLiteral("RIGHT"));
-            tap(frame, QStringLiteral("A")); // choose END after AAA
-            frame += 10;
-            for (int i = 0; i < 3; ++i, frame += 10) tap(frame, QStringLiteral("SELECT"));
-            tap(frame, QStringLiteral("START")); // register the file
-            tap(13200, QStringLiteral("START")); // start North Palace
-        }
+        poke(0x06E0, spec->world);
+        poke(0x06E1, spec->type);
+        poke(0x06E2, spec->palace);
+        poke(0x06E3, spec->room);
+        poke(0x06E4, spec->screen);
+        poke(0x06E5, spec->entrance);
+        poke(0x06E6, spec->overworldLoc);
+        poke(0x06E7, spec->attack);
+        poke(0x06E8, spec->magic);
+        poke(0x06E9, spec->life);
+        for (int s = 0; s < 8; ++s)
+            poke(0x06EA + s, (spec->spells & (1u << s)) ? 1 : 0);
+        poke(0x06F2, spec->containers);
+        poke(0x06F3, spec->containers);
+        poke(0x06F4, spec->items);
+        poke(0x06F5, spec->keys);
+        poke(0x06F6, spec->techFlags);
+        poke(0x06F7, spec->mpHp);
+        poke(0x06F8, spec->mpHp);
+        poke(0x06F9, 0x00);
+        poke(0x06FA, spec->gpBank);
+        poke(0x06FB, 0x00);
+        poke(0x06FC, 0x5A);
+        poke(0x06FD, 0xA5);
+        lines << QStringLiteral("30 START") << QStringLiteral("31 -")
+              << QStringLiteral("90 START") << QStringLiteral("91 -");
         QSaveFile output(destination);
         const QByteArray schedule = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
@@ -1161,8 +1216,9 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         return false;
     }
     const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*rewindTcpPatched);
-    if (!tetrisTcpPatched) {
-        error = "The pinned NESRecomp Tetris-overlay TCP hook did not match the expected source; no upstream file was modified.";
+    const auto stageTcpPatched = tetrisTcpPatched ? rr::patchRunnerStageOverlayTcp(*tetrisTcpPatched) : std::nullopt;
+    if (!stageTcpPatched) {
+        error = "The pinned NESRecomp stage-overlay TCP hook did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -1175,7 +1231,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(tetrisTcpPatched->data(), static_cast<qint64>(tetrisTcpPatched->size())) != static_cast<qint64>(tetrisTcpPatched->size()) ||
+        output.write(stageTcpPatched->data(), static_cast<qint64>(stageTcpPatched->size())) != static_cast<qint64>(stageTcpPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -1192,19 +1248,24 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     const QByteArray stateUiHeaderBytes = stateUiHeaderSource.readAll();
     const auto rewindStateUi = rr::patchRunnerRewindStateUi(
         std::string_view(stateUiBytes.constData(), static_cast<std::size_t>(stateUiBytes.size())));
-    const auto stateUiPatched = rewindStateUi ? rr::patchRunnerTetrisOverlayUi(*rewindStateUi) : std::nullopt;
+    const auto tetrisUiPatched = rewindStateUi ? rr::patchRunnerTetrisOverlayUi(*rewindStateUi) : std::nullopt;
+    const auto stateUiPatched = tetrisUiPatched ? rr::patchRunnerStageOverlayUi(*tetrisUiPatched) : std::nullopt;
     const auto rewindStateUiHeader = rr::patchRunnerRewindStateUiHeader(
         std::string_view(stateUiHeaderBytes.constData(), static_cast<std::size_t>(stateUiHeaderBytes.size())));
-    const auto stateUiHeaderPatched = rewindStateUiHeader
+    const auto tetrisUiHeaderPatched = rewindStateUiHeader
         ? rr::patchRunnerTetrisOverlayUiHeader(*rewindStateUiHeader) : std::nullopt;
+    const auto stateUiHeaderPatched = tetrisUiHeaderPatched
+        ? rr::patchRunnerStageOverlayUiHeader(*tetrisUiHeaderPatched) : std::nullopt;
     QFile uiImguiSource(nesrecompRoot() + "/runner/cyc/cyc_ui_imgui.cpp");
     if (!stateUiPatched || !stateUiHeaderPatched || !uiImguiSource.open(QIODevice::ReadOnly)) {
         error = "The pinned NESRecomp rewind/Tetris overlay hooks did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QByteArray uiImguiBytes = uiImguiSource.readAll();
-    const auto uiImguiPatched = rr::patchRunnerTetrisOverlayImgui(
+    const auto tetrisImguiPatched = rr::patchRunnerTetrisOverlayImgui(
         std::string_view(uiImguiBytes.constData(), static_cast<std::size_t>(uiImguiBytes.size())));
+    const auto uiImguiPatched = tetrisImguiPatched
+        ? rr::patchRunnerStageOverlayImgui(*tetrisImguiPatched) : std::nullopt;
     if (!uiImguiPatched) {
         error = "The pinned NESRecomp ImGui overlay hook did not match the expected source; no upstream file was modified.";
         return false;
@@ -1784,6 +1845,10 @@ public:
                 else if (games_.at(stage.gameIndex).title == "Super Mario Bros." && stage.gameLevel >= 0)
                     statusLabel_->setText(QString("Super Mario Bros. · World %1-%2 selected; gamepad and keyboard controls are active")
                         .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1));
+                else if (const auto* spec = games_.at(stage.gameIndex).title == "Zelda II: The Adventure of Link"
+                             ? zelda2StageFor(stage.gameLevel) : nullptr)
+                    statusLabel_->setText(QString("Zelda II · %1 · %2")
+                        .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 if (experimentalAutoAdvance_ && games_.at(stage.gameIndex).title != "Tetris") {
@@ -1791,7 +1856,7 @@ public:
                     const bool hasRamDetector =
                         (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
                          title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra" ||
-                         title == "Dr. Mario")) ||
+                         title == "Dr. Mario" || title == "Zelda II: The Adventure of Link")) ||
                         title == "Castlevania";
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
@@ -1811,6 +1876,7 @@ public:
             pollPacManCompletion();
             pollSuperMarioBrosCompletion();
             pollDrMarioCompletion();
+            pollZelda2Completion();
             pollYoshiMode();
             pollWarioMode();
             pollTetrisChallenge();
@@ -2000,6 +2066,23 @@ public:
                     levelPollTimer_.setInterval(17);
                     levelPollTimer_.start();
                     pollSuperMarioBrosCompletion();
+                }
+            } else if (game.title == "Zelda II: The Adventure of Link" && stage.gameLevel >= 0) {
+                if (const auto* spec = zelda2StageFor(stage.gameLevel)) {
+                    zelda2ClearDetector_.reset(spec->clearObjective, spec->itemIndex);
+                    zelda2CompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                    zelda2Enemy0State_ = 0;
+                    zelda2Enemy0Hp_ = 0;
+                    zelda2Enemy5State_ = 0;
+                    sendStageOverlay(true, QString("ZELDA II · %1").arg(QString::fromLatin1(spec->name).toUpper()),
+                                     QString::fromLatin1(spec->objective));
+                    statusLabel_->setText(QString("Zelda II · %1 · %2")
+                        .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
+                    if (zelda2CompletionMonitoring_) {
+                        levelPollTimer_.setInterval(100);
+                        levelPollTimer_.start();
+                        pollZelda2Completion();
+                    }
                 }
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1) {
                 // The stage is the game's own index ($7E:1782); it is drawn and
@@ -2384,6 +2467,23 @@ private:
         sendDebugRequest(QJsonObject{{"cmd", "tetris_overlay"}, {"active", active},
             {"seconds", tetrisSecondsRemaining_}, {"lines", tetrisLines_}, {"goal", tetrisGoalLines_}});
     }
+    void sendStageOverlay(bool active, const QString& title = {}, const QString& objective = {}) {
+        if (startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        sendDebugRequest(QJsonObject{{"cmd", "stage_overlay"}, {"active", active},
+            {"title", title}, {"objective", objective}});
+    }
+    void pollZelda2Completion() {
+        if (!zelda2CompletionMonitoring_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        if (!zelda2ZeroReadPending_) {
+            zelda2ZeroReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x00B6}, {"len", 0x0D}});
+            zelda2ZeroReadPending_ = true;
+        }
+        if (!zelda2StateReadPending_) {
+            zelda2StateReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0700}, {"len", 0x8E}});
+            zelda2StateReadPending_ = true;
+        }
+    }
     void updateTetrisDisplay() {
         const int minutes = std::max(0, tetrisSecondsRemaining_) / 60;
         const int seconds = std::max(0, tetrisSecondsRemaining_) % 60;
@@ -2462,7 +2562,7 @@ private:
         if (stage.gameLevel >= 0 &&
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra" ||
-             game.title == "Dr. Mario")) return true;
+             game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link")) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -2759,6 +2859,72 @@ private:
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                     const auto completedStage = stage_;
                     QTimer::singleShot(500, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
+            if (zelda2ZeroReadPending_ && responseId == zelda2ZeroReadRequestId_) {
+                zelda2ZeroReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    zelda2CompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Zelda II · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x0D * 2) continue;
+                bool e0Ok = false, e5Ok = false, hp0Ok = false;
+                const int e0 = memory.mid(0, 2).toInt(&e0Ok, 16);
+                const int e5 = memory.mid(5 * 2, 2).toInt(&e5Ok, 16);
+                const int hp0 = memory.mid(0x0C * 2, 2).toInt(&hp0Ok, 16);
+                if (e0Ok && e5Ok && hp0Ok) {
+                    zelda2Enemy0State_ = e0;
+                    zelda2Enemy5State_ = e5;
+                    zelda2Enemy0Hp_ = hp0;
+                }
+                continue;
+            }
+            if (zelda2StateReadPending_ && responseId == zelda2StateReadRequestId_) {
+                zelda2StateReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    zelda2CompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Zelda II · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x8E * 2) {
+                    zelda2CompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Zelda II · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                bool livesOk = false, lockOk = false, modeOk = false;
+                const int lives = memory.mid(0, 2).toInt(&livesOk, 16);
+                const int bossLock = memory.mid(0x28 * 2, 2).toInt(&lockOk, 16);
+                const int gameMode = memory.mid(0x36 * 2, 2).toInt(&modeOk, 16);
+                const auto* spec = stage_ < stages_.size() ? zelda2StageFor(stages_.at(stage_).gameLevel) : nullptr;
+                int itemByte = 0;
+                bool itemOk = true;
+                if (spec && spec->itemIndex >= 0 && spec->itemIndex < 8)
+                    itemByte = memory.mid((0x85 + spec->itemIndex) * 2, 2).toInt(&itemOk, 16);
+                if (!livesOk || !lockOk || !modeOk || !itemOk) continue;
+                if (zelda2CompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
+                    zelda2ClearDetector_.observe(gameMode, lives, bossLock, zelda2Enemy0State_,
+                                                 zelda2Enemy0Hp_, zelda2Enemy5State_, itemByte)) {
+                    zelda2CompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    sendStageOverlay(false);
+                    statusLabel_->setText("Zelda II · stage objective cleared · advancing");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
                         if (stage_ == completedStage) completeClearStage();
                     });
                 }
@@ -3142,8 +3308,14 @@ private:
             subtitleLabel_->setText(QString("Planned Lemmings level %1 · startup password/state injection is not implemented")
                 .arg(stage.gameLevel + 1));
         } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Zelda II: The Adventure of Link") {
-            subtitleLabel_->setText(QString("Planned Zelda II area %1 · current startup route still enters North Palace")
-                .arg(stage.gameLevel == 0 ? QStringLiteral("opening") : QString::number(stage.gameLevel)));
+            if (const auto* spec = zelda2StageFor(stage.gameLevel)) {
+                subtitleLabel_->setText(QString("NES · %1 · %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                    .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective),
+                         QString::number(game.difficulty), QString::number(stage.pressure)));
+            } else {
+                subtitleLabel_->setText(QString("NES · Zelda II stage %1 · catalog stars %2/5 (reference) · pressure %3/5")
+                    .arg(stage.gameLevel + 1).arg(game.difficulty).arg(stage.pressure));
+            }
         } else if (mode_ != RunMode::SoftcoreMedals) {
             subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
                 .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
@@ -3237,6 +3409,13 @@ private:
         drMarioClearConfirmed_ = false;
         drMarioSawViruses_ = false;
         drMarioClearDetector_.reset();
+        zelda2ZeroReadPending_ = false;
+        zelda2StateReadPending_ = false;
+        zelda2CompletionMonitoring_ = false;
+        zelda2Enemy0State_ = 0;
+        zelda2Enemy0Hp_ = 0;
+        zelda2Enemy5State_ = 0;
+        zelda2ClearDetector_.reset(rr::Zelda2ClearDetector::Objective::BossDefeat);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -3819,6 +3998,7 @@ private:
     void stopGame() {
         setRunClockActive(false);
         if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
+        if (zelda2CompletionMonitoring_) sendStageOverlay(false);
         tetrisCountdownTimer_.stop();
         tetrisGameOverTimer_.stop();
         tetrisChallengeMonitoring_ = false;
@@ -3857,6 +4037,13 @@ private:
         drMarioClearConfirmed_ = false;
         drMarioSawViruses_ = false;
         drMarioClearDetector_.reset();
+        zelda2ZeroReadPending_ = false;
+        zelda2StateReadPending_ = false;
+        zelda2CompletionMonitoring_ = false;
+        zelda2Enemy0State_ = 0;
+        zelda2Enemy0Hp_ = 0;
+        zelda2Enemy5State_ = 0;
+        zelda2ClearDetector_.reset(rr::Zelda2ClearDetector::Objective::BossDefeat);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -4048,6 +4235,15 @@ private:
     bool smbCompletionMonitoring_ = false;
     rr::SuperMarioBrosClearDetector smbClearDetector_;
     rr::DrMarioClearDetector drMarioClearDetector_;
+    bool zelda2ZeroReadPending_ = false;
+    bool zelda2StateReadPending_ = false;
+    bool zelda2CompletionMonitoring_ = false;
+    int zelda2ZeroReadRequestId_ = 0;
+    int zelda2StateReadRequestId_ = 0;
+    int zelda2Enemy0State_ = 0;
+    int zelda2Enemy0Hp_ = 0;
+    int zelda2Enemy5State_ = 0;
+    rr::Zelda2ClearDetector zelda2ClearDetector_;
     bool drMarioCompletionMonitoring_ = false;
     bool drMarioModePending_ = false;
     bool drMarioCountPending_ = false;
