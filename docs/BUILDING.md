@@ -12,7 +12,7 @@ cd retro-roulette
 python3 scripts/build.py --target native
 ```
 
-For an existing checkout, run `git submodule update --init --recursive` first. Both NESRecomp and SNESRecomp are required for launcher builds and packaging, so a missing submodule stops configuration instead of silently omitting a console's native-build support. The launcher and core tests are built; tests run automatically. On Windows, use **Developer PowerShell for Visual Studio 2022** with the MSVC x64 workload and a matching Qt 6 MSVC kit on `CMAKE_PREFIX_PATH` (or pass `--qt-root`). See [Windows source-build steps](WINDOWS_GUIDE.md) for the Qt installer setup.
+For an existing checkout, run `git submodule update --init --recursive` first (or pass `--init-submodules` to `scripts/build.py`). Both NESRecomp and SNESRecomp are required for launcher builds and packaging, so a missing submodule stops configuration instead of silently omitting a console's native-build support. The launcher and core tests are built; tests run automatically. On Windows, `scripts/build.py` works from a regular PowerShell or Command Prompt—it automatically loads the Visual Studio x64 environment (`VsDevCmd.bat`), locates your Qt 6 MSVC kit (or pass `--qt-root`), builds, runs tests, and stages a runnable portable `dist/` folder with `windeployqt`. See [Windows source-build steps](WINDOWS_GUIDE.md) for details.
 
 ### Linux prerequisites by distribution
 
@@ -47,14 +47,17 @@ python3 scripts/build.py --target all
 python3 scripts/build.py --target windows
 ```
 
-On Windows, `--target all` means the native Windows build; cross-compiling Linux binaries requires a Linux host. Build output goes under `build-all/` by default; override it with `--build-root PATH`. The native Windows build expects a configured MSVC Developer PowerShell and Qt 6 MSVC kit. For example:
+On Windows, `--target all` means the native Windows build; cross-compiling Linux binaries requires a Linux host. Build output goes under `build-all/` by default; override it with `--build-root PATH`. On Windows, `scripts/build.py` automatically loads Visual Studio's MSVC x64 environment and discovers Qt 6 under `C:\Qt\6.*` (override with `--qt-root` or `CMAKE_PREFIX_PATH`), then stages a portable `dist/` folder via `windeployqt`:
 
 ```powershell
-$env:CMAKE_PREFIX_PATH = 'C:/Qt/6.8.3/msvc2022_64'
-py -3.11 scripts/build.py --target native
+# Regular PowerShell or Command Prompt (auto-detects VS 2022 + Qt 6 MSVC kit)
+py -3 scripts/build.py --init-submodules
+
+# Optional: specify Qt root and produce a portable Windows ZIP
+py -3 scripts/build.py --qt-root 'C:/Qt/6.8.3/msvc2022_64' --package-dir release
 ```
 
-For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The launcher executable is under `build-all/windows-native/` (with a `Release/` subfolder for Visual Studio generators). See the [Windows Guide](WINDOWS_GUIDE.md) for portable deployment with `windeployqt`, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
+For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The runnable deployed launcher is under `build-all/windows-native/dist/bin/retro-roulette.exe` (and raw build output under `build-all/windows-native/`). Pass `--no-deploy` to skip `windeployqt` staging. See the [Windows Guide](WINDOWS_GUIDE.md) for manual CMake steps, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
 
 ## Linux-to-Windows cross-build
 

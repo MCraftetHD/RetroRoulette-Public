@@ -85,6 +85,9 @@ if(BUILD_TESTING)
   add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/shared_seed.cpp src/shared_seed.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  if(MSVC)
+    target_compile_options(roulette-core-test PRIVATE /utf-8)
+  endif()
   add_test(NAME roulette-core COMMAND roulette-core-test)
   # The hosted SNES modules are C that scripts/build_snes.py writes into the
   # pinned host, so there is no library to link a C++ test against. This test

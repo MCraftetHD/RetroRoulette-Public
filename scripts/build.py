@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -25,8 +28,8 @@ def fail(message: str) -> NoReturn:
     raise SystemExit(2)
 
 
-def command_exists(name: str) -> bool:
-    return shutil.which(name) is not None
+def command_exists(name: str, *, path: str | None = None) -> bool:
+    return shutil.which(name, path=path) is not None
 
 
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
@@ -115,7 +118,7 @@ def install_linux_deps(target: str) -> None:
         run(prefix + [executable, "--non-interactive", "install", *packages])
 
 
-def check_submodules() -> None:
+def check_submodules(*, auto_init: bool = False) -> None:
     required = {
         "NESRecomp": ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt",
         "NESRecomp recomp-net": ROOT / "third_party" / "nesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
@@ -125,32 +128,310 @@ def check_submodules() -> None:
         "SNESRecomp rbengine": ROOT / "third_party" / "snesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
     }
     missing = [name for name, marker in required.items() if not marker.is_file()]
+    if missing and auto_init:
+        if not command_exists("git"):
+            fail("Git is required to initialize submodules. Install Git and retry.")
+        run(["git", "submodule", "update", "--init", "--recursive"])
+        missing = [name for name, marker in required.items() if not marker.is_file()]
     if missing:
-        fail(f"Required recompilation submodule(s) missing: {', '.join(missing)}. Run: git submodule update --init --recursive")
+        fail(
+            f"Required recompilation submodule(s) missing: {', '.join(missing)}. "
+            "Run: git submodule update --init --recursive (or pass --init-submodules)."
+        )
 
 
-def build_native(build_dir: Path, qt_root: str | None) -> None:
-    if not command_exists("cmake"):
-        fail("CMake 3.21+ is required. Install it with your system package manager or from cmake.org.")
+def _prepend_windows_path(env: dict[str, str], entries: list[str]) -> None:
+    current = [p for p in env.get("PATH", "").split(";") if p]
+    merged: list[str] = []
+    seen: set[str] = set()
+    for entry in entries + current:
+        cleaned = entry.strip().strip('"').rstrip("\\/")
+        if not cleaned:
+            continue
+        lower = cleaned.lower()
+        if lower.endswith("\\git\\usr\\bin") or lower.endswith("/git/usr/bin"):
+            continue
+        if lower not in seen:
+            seen.add(lower)
+            merged.append(cleaned)
+    env["PATH"] = ";".join(merged)
+
+
+def find_windows_cmake(env: dict[str, str]) -> str | None:
+    found = shutil.which("cmake", path=env.get("PATH"))
+    if found:
+        return found
+    candidates: list[Path] = []
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        root = env.get(var)
+        if root:
+            candidates.append(Path(root) / "CMake" / "bin" / "cmake.exe")
+    local_app_data = env.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Programs" / "CMake" / "bin" / "cmake.exe")
+        candidates.append(Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "cmake.exe")
+        winget_packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+        if winget_packages.is_dir():
+            for pkg in winget_packages.glob("Kitware.CMake*"):
+                candidates.extend(pkg.rglob("cmake.exe"))
+    for candidate in candidates:
+        if candidate.is_file():
+            _prepend_windows_path(env, [str(candidate.parent)])
+            return str(candidate)
+    return None
+
+
+def find_vswhere(env: dict[str, str]) -> Path | None:
+    for var in ("ProgramFiles(x86)", "ProgramFiles"):
+        root = env.get(var)
+        if root:
+            candidate = Path(root) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+            if candidate.is_file():
+                return candidate
+    found = shutil.which("vswhere.exe", path=env.get("PATH"))
+    return Path(found) if found else None
+
+
+def load_msvc_environment(env: dict[str, str]) -> None:
+    if any(command_exists(tool, path=env.get("PATH")) for tool in ("cl", "clang-cl", "g++")):
+        return
+    vswhere = find_vswhere(env)
+    if not vswhere:
+        fail(
+            "No C++ compiler found on PATH and Visual Studio Installer (vswhere.exe) was not found. "
+            "Install Visual Studio 2022 or Build Tools with 'Desktop development with C++', "
+            "or run from Developer PowerShell for VS 2022."
+        )
+    query = subprocess.run(
+        [
+            str(vswhere),
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property",
+            "installationPath",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    install_path = query.stdout.strip().splitlines()[0].strip() if query.stdout.strip() else ""
+    devcmd = Path(install_path) / "Common7" / "Tools" / "VsDevCmd.bat" if install_path else None
+    if not devcmd or not devcmd.is_file():
+        fail(
+            "Visual Studio was found, but the C++ x64 build tools (VsDevCmd.bat) are missing. "
+            "In Visual Studio Installer, add the 'Desktop development with C++' workload."
+        )
+    print(f"+ Loading Visual Studio x64 environment from {devcmd}", flush=True)
+    preserved_tools: list[str] = []
+    for tool in ("cmake", "ninja", "python", "python3"):
+        found = shutil.which(tool, path=env.get("PATH"))
+        if found:
+            preserved_tools.append(str(Path(found).parent))
+    comspec = env.get("ComSpec") or "cmd.exe"
+    result = subprocess.run(
+        [comspec, "/d", "/s", "/c", f'call "{devcmd}" -no_logo -arch=amd64 -host_arch=amd64 && set'],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode != 0:
+        fail(f"VsDevCmd.bat failed with exit code {result.returncode}: {result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key:
+            env[key] = value
+    _prepend_windows_path(env, preserved_tools)
+
+
+def _qt_version_key(path: Path) -> tuple[int, ...]:
+    parts = [int(p) for p in re.findall(r"\d+", path.name)]
+    return tuple(parts) if parts else (0,)
+
+
+def discover_windows_qt_root(qt_root: str | None, *, using_msvc: bool, env: dict[str, str]) -> str | None:
+    if qt_root:
+        return qt_root
+    search_bases: list[Path] = []
+    for drive in ("C:", "D:", "E:"):
+        search_bases.append(Path(f"{drive}/Qt"))
+    user_profile = env.get("USERPROFILE")
+    if user_profile:
+        search_bases.append(Path(user_profile) / "Qt")
+    local_app_data = env.get("LOCALAPPDATA")
+    if local_app_data:
+        search_bases.append(Path(local_app_data) / "Qt")
+    candidates: list[tuple[tuple[int, ...], int, Path]] = []
+    for base in search_bases:
+        if not base.is_dir():
+            continue
+        for version_dir in base.iterdir():
+            if not version_dir.is_dir() or not version_dir.name.startswith("6."):
+                continue
+            ver_key = _qt_version_key(version_dir)
+            for kit_dir in version_dir.iterdir():
+                if not kit_dir.is_dir():
+                    continue
+                if not (kit_dir / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake").is_file():
+                    continue
+                name = kit_dir.name.lower()
+                if using_msvc:
+                    if "mingw" in name or "arm" in name:
+                        continue
+                    kit_score = 3 if "msvc2022_64" in name else 2 if "msvc" in name and "64" in name else 1
+                else:
+                    if "msvc" in name or "arm" in name:
+                        continue
+                    kit_score = 2 if "mingw" in name and "64" in name else 1
+                candidates.append((ver_key, kit_score, kit_dir))
+    for vcpkg_candidate in [env.get("VCPKG_ROOT"), "C:/vcpkg"]:
+        if vcpkg_candidate:
+            prefix = Path(vcpkg_candidate) / "installed" / "x64-windows"
+            if (prefix / "share" / "qt6" / "Qt6Config.cmake").is_file() or (
+                prefix / "lib" / "cmake" / "Qt6" / "Qt6Config.cmake"
+            ).is_file():
+                candidates.append(((6, 0, 0), 0, prefix))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    chosen = candidates[0][2]
+    cmake_qt6 = chosen / "lib" / "cmake" / "Qt6"
+    if not cmake_qt6.is_dir():
+        cmake_qt6 = chosen / "share" / "qt6"
+    missing_mods = [
+        mod for mod in ("Qt6Multimedia", "Qt6WebSockets")
+        if not (cmake_qt6.parent / mod / f"{mod}Config.cmake").is_file()
+        and not (chosen / "share" / mod.lower() / f"{mod}Config.cmake").is_file()
+    ]
+    if missing_mods:
+        print(
+            f"warning: auto-detected Qt 6 kit at {chosen}, but {', '.join(missing_mods)} was not found alongside Qt6Config.cmake.",
+            file=sys.stderr,
+        )
+    print(f"+ Auto-detected Qt 6 kit: {chosen}", flush=True)
+    return str(chosen)
+
+
+def find_windeployqt(qt_root: str | None, env: dict[str, str]) -> Path | None:
+    if qt_root:
+        for entry in qt_root.split(";"):
+            entry = entry.strip()
+            if not entry:
+                continue
+            prefix = Path(entry)
+            for candidate in (
+                prefix / "bin" / "windeployqt.exe",
+                prefix / "tools" / "qt6" / "bin" / "windeployqt.exe",
+            ):
+                if candidate.is_file():
+                    return candidate
+    found = shutil.which("windeployqt.exe", path=env.get("PATH")) or shutil.which("windeployqt", path=env.get("PATH"))
+    return Path(found) if found else None
+
+
+def deploy_windows_native(
+    build_dir: Path, dist_dir: Path, qt_root: str | None, *, env: dict[str, str], using_msvc: bool
+) -> Path | None:
+    if dist_dir.exists():
+        shutil.rmtree(dist_dir)
+    run(["cmake", "--install", str(build_dir), "--config", "Release", "--prefix", str(dist_dir)], env=env)
+    exe_path = dist_dir / "bin" / "retro-roulette.exe"
+    if not exe_path.is_file():
+        fail(f"cmake --install finished without producing {exe_path}.")
+    windeployqt = find_windeployqt(qt_root, env)
+    if not windeployqt:
+        print(
+            "warning: windeployqt.exe was not found; dist/bin/retro-roulette.exe relies on Qt being on PATH.",
+            file=sys.stderr,
+        )
+        return None
+    deploy_cmd = [str(windeployqt), "--release", "--no-translations"]
+    if using_msvc:
+        deploy_cmd.append("--compiler-runtime")
+    deploy_cmd.append(str(exe_path))
+    run(deploy_cmd, env=env)
+    return exe_path
+
+
+def package_windows_native(dist_dir: Path, output_zip: Path) -> None:
+    bin_dir = dist_dir / "bin"
+    exe_path = bin_dir / "retro-roulette.exe"
+    if not exe_path.is_file():
+        fail(f"No staged Windows launcher found at {exe_path}.")
+    with tempfile.TemporaryDirectory(prefix="rr-win-pkg-") as temp_root:
+        package_root = Path(temp_root) / "RetroRoulette"
+        package_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(bin_dir, package_root, dirs_exist_ok=True)
+        share_dir = dist_dir / "share"
+        if share_dir.is_dir():
+            shutil.copytree(share_dir, package_root / "share", dirs_exist_ok=True)
+        shutil.copy2(ROOT / "README.md", package_root / "README.md")
+        shutil.copy2(ROOT / "docs" / "WINDOWS_GUIDE.md", package_root / "WINDOWS_GUIDE.md")
+        for leaked in package_root.rglob("*"):
+            if leaked.is_file() and leaked.suffix.lower() in {".nes", ".sfc", ".smc"}:
+                fail(f"Refusing to package: ROM file found in release staging folder: {leaked}")
+        output_zip.parent.mkdir(parents=True, exist_ok=True)
+        if output_zip.exists():
+            output_zip.unlink()
+        with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for item in sorted(package_root.rglob("*")):
+                if item.is_file():
+                    archive.write(item, item.relative_to(Path(temp_root)))
+    print(f"Portable Windows release package: {output_zip}")
+
+
+def build_native(
+    build_dir: Path,
+    qt_root: str | None,
+    *,
+    deploy: bool = False,
+    package_zip: Path | None = None,
+) -> None:
+    env = os.environ.copy()
     if os.name == "nt":
-        if not (command_exists("cl") or command_exists("clang-cl") or command_exists("g++")):
-            fail("No C++ compiler found. On Windows, run this from Developer PowerShell for Visual Studio or install a supported C++ toolchain.")
-    elif not (command_exists("c++") or command_exists("g++") or command_exists("clang++")):
-        fail("A C++ compiler is required. Install your distribution's build-essential / base-devel package group.")
+        if not find_windows_cmake(env):
+            fail("CMake 3.21+ is required. Install it with winget (Kitware.CMake) or from cmake.org.")
+        load_msvc_environment(env)
+        using_msvc = command_exists("cl", path=env.get("PATH")) or command_exists("clang-cl", path=env.get("PATH"))
+        qt_root = discover_windows_qt_root(qt_root, using_msvc=using_msvc, env=env)
+        if not qt_root:
+            fail(
+                "Qt 6 (Core, Gui, Widgets, Network, Multimedia, WebSockets) was not found. "
+                "Install the Qt 6 MSVC 2022 64-bit kit and pass --qt-root C:/Qt/<ver>/msvc2022_64 "
+                "(or set CMAKE_PREFIX_PATH)."
+            )
+    else:
+        using_msvc = False
+        if not command_exists("cmake", path=env.get("PATH")):
+            fail("CMake 3.21+ is required. Install it with your system package manager or from cmake.org.")
+        if not (command_exists("c++", path=env.get("PATH")) or command_exists("g++", path=env.get("PATH")) or command_exists("clang++", path=env.get("PATH"))):
+            fail("A C++ compiler is required. Install your distribution's build-essential / base-devel package group.")
 
     build_dir.mkdir(parents=True, exist_ok=True)
     configure = ["cmake", "-S", str(ROOT), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
-    if not (build_dir / "CMakeCache.txt").exists() and command_exists("ninja"):
+    if not (build_dir / "CMakeCache.txt").exists() and command_exists("ninja", path=env.get("PATH")):
         configure += ["-G", "Ninja"]
     if qt_root:
         configure += [f"-DCMAKE_PREFIX_PATH={qt_root}"]
-    run(configure)
-    jobs = os.environ.get("JOBS", str(os.cpu_count() or 2))
-    run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs])
+    run(configure, env=env)
+    jobs = env.get("JOBS", str(os.cpu_count() or 2))
+    run(["cmake", "--build", str(build_dir), "--config", "Release", "--parallel", jobs], env=env)
     if os.name == "nt":
-        run(["ctest", "--test-dir", str(build_dir), "-C", "Release", "--output-on-failure"])
+        run(["ctest", "--test-dir", str(build_dir), "-C", "Release", "--output-on-failure"], env=env)
+        if deploy or package_zip is not None:
+            dist_dir = build_dir / "dist"
+            deploy_windows_native(build_dir, dist_dir, qt_root, env=env, using_msvc=using_msvc)
+            if package_zip is not None:
+                package_windows_native(dist_dir, package_zip)
     else:
-        run(["ctest", "--test-dir", str(build_dir), "--output-on-failure"])
+        run(["ctest", "--test-dir", str(build_dir), "--output-on-failure"], env=env)
 
 
 def prepare_vcpkg(target: str, root_value: str | None, bootstrap: bool) -> str | None:
@@ -210,12 +491,16 @@ def main() -> None:
                         help="Qt 6 prefix for a native build (or set QT_ROOT/CMAKE_PREFIX_PATH)")
     parser.add_argument("--install-deps", action="store_true",
                         help="install supported Linux prerequisites using the detected package manager (requires sudo)")
+    parser.add_argument("--init-submodules", action="store_true",
+                        help="initialize/update required git submodules automatically before building")
+    parser.add_argument("--no-deploy", action="store_true",
+                        help="on Windows, skip staging the portable dist/ folder with windeployqt")
     parser.add_argument("--package-dir", type=Path, metavar="DIR",
                         help="create ZIPs for the requested target(s) in this directory (with --target all, creates Linux and Windows ZIPs)")
     parser.add_argument("--package-linux", type=Path, metavar="ZIP",
                         help="after a Linux build, create a Linux launcher ZIP at this path (Qt runtime is system-provided)")
     parser.add_argument("--package-windows", type=Path, metavar="ZIP",
-                        help="after a Linux MinGW cross-build, create a portable Windows ZIP at this path")
+                        help="after a Windows native build or Linux MinGW cross-build, create a portable Windows ZIP at this path")
     args = parser.parse_args()
 
     target = args.target
@@ -228,16 +513,22 @@ def main() -> None:
     if target == "all" and on_windows:
         print("Windows host detected: 'all' means the native Windows build; cross-compiling Linux requires a Linux host.")
         target = "windows"
-    if args.package_dir and (not on_linux or target not in ("linux", "windows", "all")):
-        fail("--package-dir is available on Linux after a Linux build, Windows cross-build, or --target all.")
+    if args.package_dir and not (
+        (on_linux and target in ("linux", "windows", "all"))
+        or (on_windows and target in ("native", "windows"))
+    ):
+        fail("--package-dir requires target linux, windows, or all on Linux, or native/windows on Windows.")
     if args.package_dir and (args.package_linux or args.package_windows):
         fail("Use --package-dir or the per-platform --package-linux/--package-windows options, not both.")
     if args.package_linux and (not on_linux or target not in ("linux", "all")):
         fail("--package-linux is available only after a Linux build on a Linux host (target linux or all).")
-    if args.package_windows and (not on_linux or target not in ("windows", "all")):
-        fail("--package-windows is available only after a Linux MinGW Windows cross-build (target windows or all).")
+    if args.package_windows and not (
+        (on_linux and target in ("windows", "all"))
+        or (on_windows and target in ("native", "windows"))
+    ):
+        fail("--package-windows requires target windows or all on Linux, or native/windows on Windows.")
 
-    check_submodules()
+    check_submodules(auto_init=args.init_submodules)
     if args.install_deps:
         if not on_linux:
             fail("--install-deps is supported on Linux only; see README.md for Windows setup.")
@@ -254,7 +545,12 @@ def main() -> None:
         args.package_dir.resolve() / "RetroRoulette-windows-x64.zip" if args.package_dir else None
     )
     if target == "native":
-        build_native(root / ("windows-native" if on_windows else "linux-native"), args.qt_root)
+        build_native(
+            root / ("windows-native" if on_windows else "linux-native"),
+            args.qt_root,
+            deploy=on_windows and not args.no_deploy,
+            package_zip=package_windows_zip if on_windows else None,
+        )
     elif target == "linux":
         build_dir = root / "linux"
         build_native(build_dir, args.qt_root)
@@ -269,7 +565,12 @@ def main() -> None:
                 run([str(ROOT / "scripts" / "package-windows-mingw.sh"), str(build_dir),
                      str(args.vcpkg_root), str(package_windows_zip)])
         else:
-            build_native(root / "windows", args.qt_root)
+            build_native(
+                root / "windows",
+                args.qt_root,
+                deploy=not args.no_deploy,
+                package_zip=package_windows_zip,
+            )
     else:  # all on Linux: native Linux and MinGW Windows cross-build
         linux_build_dir = root / "linux"
         build_native(linux_build_dir, args.qt_root)
