@@ -223,7 +223,10 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
     // "WARP STAR STATION" tutorial on Boss stages). Preserve $07C6..$07C9,
     // zero $0100..$01A1, $0400..$07FF, $40..$4F, $F4, $F6, $79E9/$6601/$66EC,
     // fill $0200/$0300 OAM with $F0 ($DE2F), restore $07C6..$07C9, set the
-    // required non-zero boot constants, and initialize "KIRBY" ($A81C).
+    // required non-zero boot constants, initialize "KIRBY" ($A81C), and
+    // tail-call $F804 to re-initialize the sound driver ($0600..$06FF,
+    // $0781=$FF, $0783=$FF, $4015=$0F) which $0600..$07FF zeroing wiped after
+    // Bank 24 $A000's earlier $F804 call.
     constexpr std::uint8_t initCode[] = {
         0xA2, 0x03, 0xBD, 0xC6, 0x07, 0x48, 0xCA, 0x10, 0xF9,
         0xA2, 0x00, 0xA9, 0x00,
@@ -241,7 +244,7 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
         0xA9, 0x04, 0x8D, 0x99, 0x05,
         0xA9, 0x2F, 0x8D, 0x97, 0x05, 0x8D, 0x96, 0x05,
         0x20, 0x1C, 0xA8,
-        0x60,
+        0x4C, 0x04, 0xF8,
     };
     static_assert(sizeof(initCode) <= initWindowBytes);
     // Bank 63 $E3EE: wait 1 NMI ($C067) so cyc_cheat_tick populates $07C6..$07C9,
