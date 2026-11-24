@@ -16,4 +16,5 @@ std::optional<std::string> patchRunnerStageOverlayUiHeader(std::string_view sour
 std::optional<std::string> patchRunnerStageOverlayUi(std::string_view source);
 std::optional<std::string> patchRunnerStageOverlayImgui(std::string_view source);
 std::optional<std::string> patchRunnerStageOverlayTcp(std::string_view source);
+std::optional<std::string> patchRunnerIgnoreSigpipe(std::string_view source);
 } // namespace rr
