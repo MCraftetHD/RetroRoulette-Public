@@ -5279,8 +5279,10 @@ public:
     }
 
     void setQueuedCount(int queued) {
-        queuedCount_ = std::max(0, queued);
-        updateSummary();
+        const int clamped = std::max(0, queued);
+        if (queuedCount_ == clamped) return;
+        queuedCount_ = clamped;
+        updateSummary(false);
     }
 
     int activeCount() const {
@@ -5489,7 +5491,7 @@ private:
         updateSummary();
     }
 
-    void updateSummary() {
+    void updateSummary(bool notify = true) {
         int running = 0;
         int finished = 0;
         for (const auto& entry : entries_) {
@@ -5510,7 +5512,7 @@ private:
                     .arg(maxSimultaneous()));
             }
         }
-        if (onStateChanged) onStateChanged();
+        if (notify && onStateChanged) onStateChanged();
     }
 
     std::vector<BuildEntry> entries_;
@@ -5559,6 +5561,16 @@ public:
         }
         buildUi();
         refreshTable();
+    }
+    ~MainWindow() override {
+        shuttingDown_ = true;
+        if (compileManager_) {
+            compileManager_->onStateChanged = {};
+            compileManager_->onConcurrencyChanged = {};
+            compileManager_->stopAllBuilds();
+            delete compileManager_.data();
+            compileManager_.clear();
+        }
     }
 
 protected:
@@ -7900,6 +7912,8 @@ private:
     }
 
     void updateBuildButtonsState() {
+        if (shuttingDown_ || updatingBuildButtons_) return;
+        updatingBuildButtons_ = true;
         const int outdated = countOutdatedBuilds();
         const int active = compileManager_ ? compileManager_->activeCount() : static_cast<int>(buildAllActive_);
         const int queued = static_cast<int>(buildQueue_.size());
@@ -7919,6 +7933,7 @@ private:
         if (buildAllNativeButton_) {
             buildAllNativeButton_->setEnabled(!games_.empty());
         }
+        updatingBuildButtons_ = false;
     }
 
     bool isGameQueuedForBuild(const std::string& id) const {
@@ -8528,6 +8543,7 @@ private:
         pumpBuildQueue();
     }
     void pumpBuildQueue() {
+        if (shuttingDown_) return;
         const std::size_t concurrency = static_cast<std::size_t>(std::clamp(maxSimultaneousBuilds_, 1, kMaxSimultaneousBuilds));
         while (buildAllActive_ < concurrency && !buildQueue_.empty()) {
             const QueuedBuild next = buildQueue_.front();
@@ -8538,6 +8554,7 @@ private:
             ++buildAllActive_;
             buildNative(next.id, next.decompileOnly,
                 [this, gameTitle](bool ok, const QString& error) {
+                    if (shuttingDown_) return;
                     if (!ok && !error.isEmpty()) buildAllFailures_.append(gameTitle + ": " + error);
                     if (buildAllActive_ > 0) --buildAllActive_;
                     QTimer::singleShot(0, this, [this] { pumpBuildQueue(); });
@@ -9080,6 +9097,8 @@ private:
     QStringList buildAllFailures_;
     std::size_t buildAllActive_ = 0;
     bool batchSummaryPending_ = false;
+    bool updatingBuildButtons_ = false;
+    bool shuttingDown_ = false;
     bool nativeBuildWorkerMode_ = false;
     QProcessEnvironment cachedVsBuildEnv_;
     QString cachedVsDevCmdPath_;
