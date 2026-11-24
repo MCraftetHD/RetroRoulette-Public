@@ -212,11 +212,15 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
     constexpr std::uint8_t origPrefix[] = {0x20, 0x05, 0xD8, 0x1C, 0xA8, 0x18, 0x90, 0x05};
     constexpr std::uint8_t origSuffix[] = {0xAD, 0xCA, 0x61, 0xF0, 0xBC};
     // Bank 63 $E3EE: wait 1 NMI ($C067) so cyc_cheat_tick populates $07C6..$07C9,
-    // read (world, doorIndex) when $07C8/$07C9 == $5A/$A5 (else 1-1), seed
-    // world/door/hub-entry state, initialize level vars ($EA87), and jump to
-    // $E452 directly into stage loading without touching SRAM ($BD3E).
+    // initialize the task/sprite/OAM/sound tables via $CB71 (Bank 24 $A051,
+    // normally called by $E59A before $E452 — without it $6128..$633F remain
+    // zeroed and $E638->$D655->$D6B9 hangs at $D6CB), read (world, doorIndex)
+    // when $07C8/$07C9 == $5A/$A5 (else 1-1), seed world/door/hub-entry state,
+    // clear $0516 so $E466 plays stage music, initialize level vars ($EA87),
+    // and jump to $E452 directly into stage loading without touching SRAM ($BD3E).
     constexpr std::uint8_t hookCode[] = {
         0x20, 0x67, 0xC0,
+        0x20, 0x71, 0xCB,
         0xAD, 0xC8, 0x07, 0xC9, 0x5A, 0xD0, 0x15,
         0xAD, 0xC9, 0x07, 0xC9, 0xA5, 0xD0, 0x0E,
         0xA9, 0x00, 0x8D, 0xC8, 0x07,
@@ -225,9 +229,8 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
         0xA9, 0x00, 0xAA,
         0x8D, 0x58, 0x05, 0x8D, 0x5E, 0x05, 0x8D, 0xE9, 0x79,
         0x8E, 0x6B, 0x05,
-        0xA9, 0x00, 0x8D, 0x5F, 0x05, 0x8D, 0x00, 0x66,
+        0xA9, 0x00, 0x8D, 0x5F, 0x05, 0x8D, 0x00, 0x66, 0x8D, 0x16, 0x05,
         0x20, 0x87, 0xEA,
-        0xA9, 0x01, 0x8D, 0x16, 0x05,
         0x4C, 0x52, 0xE4,
     };
     static_assert(sizeof(hookCode) <= hookWindowBytes);
