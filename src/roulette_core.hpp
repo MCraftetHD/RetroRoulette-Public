@@ -21,10 +21,11 @@ struct Game {
     int releaseYear = 0;
     std::vector<std::string> genres = {};
     // What produced the native binary: the generation flavour plus a digest of
-    // the build scripts and the launcher version that drove them. A build whose
-    // stamp does not match the running launcher is not launched; see
-    // nativeBuildStampFor in main.cpp.
+    // the build scripts and the launcher version that drove them.
     std::string buildStamp = {};
+    // Human-readable runner build version (e.g. "v18" for NES, "v56" for SNES).
+    // Launching is allowed whenever this matches what Retro Roulette requires.
+    std::string buildVersion = {};
 };
 
 struct Stage {
