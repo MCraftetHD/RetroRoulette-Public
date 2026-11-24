@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
@@ -26,6 +27,18 @@ header = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+static int rr_test_setenv(const char *name, const char *value, int overwrite) {
+  (void)overwrite;
+  return _putenv_s(name, value ? value : "");
+}
+static int rr_test_unsetenv(const char *name) {
+  return _putenv_s(name, "");
+}
+#define setenv rr_test_setenv
+#define unsetenv rr_test_unsetenv
+#endif
 
 typedef uint8_t uint8;
 typedef uint32_t uint32;
@@ -142,16 +155,51 @@ int main(void) {
 }
 """
 
-with tempfile.TemporaryDirectory() as tmp:
-    c = pathlib.Path(tmp) / "yi_host_test.c"
-    exe = pathlib.Path(tmp) / "yi_host_test"
-    c.write_text(header + module + harness, encoding="utf-8")
-    subprocess.run(
-        ["cc", "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)],
-        check=True,
-    )
-    res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-    lines = res.stdout.splitlines()
-    assert lines == ["[rr_yi] level_complete"], f"unexpected stdout: {lines!r}"
+def _find_c_compiler() -> tuple[str, bool] | None:
+    env_cc = os.environ.get("CC")
+    if env_cc:
+        resolved = shutil.which(env_cc) or (env_cc if pathlib.Path(env_cc).is_file() else None)
+        if resolved:
+            is_msvc = pathlib.Path(resolved).name.lower() in ("cl", "cl.exe")
+            return resolved, is_msvc
+    candidates = ("cl", "cc", "gcc", "clang") if os.name == "nt" else ("cc", "gcc", "clang")
+    for name in candidates:
+        resolved = shutil.which(name)
+        if resolved:
+            return resolved, (name == "cl")
+    return None
 
-print("Yoshi's Island host module state tests passed")
+
+def main() -> int:
+    compiler_info = _find_c_compiler()
+    if compiler_info is None:
+        print("Skipping yi-host-state: no C compiler found on PATH.")
+        return 0
+    compiler, is_msvc = compiler_info
+    with tempfile.TemporaryDirectory() as tmp:
+        c = pathlib.Path(tmp) / "yi_host_test.c"
+        suffix = ".exe" if os.name == "nt" else ""
+        exe = pathlib.Path(tmp) / f"yi_host_test{suffix}"
+        c.write_text(header + module + harness, encoding="utf-8")
+        if is_msvc:
+            obj = pathlib.Path(tmp) / "yi_host_test.obj"
+            cmd = [
+                compiler, "/nologo", "/W3", "/D_CRT_SECURE_NO_WARNINGS",
+                f"/Fo{obj}", f"/Fe{exe}", str(c),
+            ]
+        else:
+            cmd = [
+                compiler, "-std=c99", "-D_POSIX_C_SOURCE=200809L",
+                "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe),
+            ]
+        subprocess.run(cmd, check=True)
+        res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+        lines = res.stdout.splitlines()
+        assert lines == ["[rr_yi] level_complete"], f"unexpected stdout: {lines!r}"
+
+    print("Yoshi's Island host module state tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

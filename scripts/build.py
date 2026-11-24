@@ -118,6 +118,50 @@ def install_linux_deps(target: str) -> None:
         run(prefix + [executable, "--non-interactive", "install", *packages])
 
 
+def _pinned_submodule_specs() -> list[tuple[Path, str, str]]:
+    cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    nes_match = re.search(r'set\s*\(\s*RR_NESRECOMP_REF\s+"([0-9a-fA-F]{40})"\s*\)', cmake_text)
+    snes_match = re.search(r'set\s*\(\s*RR_SNESRECOMP_REF\s+"([0-9a-fA-F]{40})"\s*\)', cmake_text)
+    nes_ref = nes_match.group(1) if nes_match else "4f11ad150189d78709a3da2893e19a0045edcd6c"
+    snes_ref = snes_match.group(1) if snes_match else "80a41241e39bfffd384506fbe7ca65b386e03050"
+    urls = {
+        "third_party/nesrecomp": "https://github.com/mstan/nesrecomp.git",
+        "third_party/snesrecomp": "https://github.com/RetroPortingToolKit/snesrecomp.git",
+    }
+    gitmodules = ROOT / ".gitmodules"
+    if gitmodules.is_file():
+        current_path: str | None = None
+        for line in gitmodules.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("path ="):
+                current_path = stripped.split("=", 1)[1].strip()
+            elif stripped.startswith("url =") and current_path in urls:
+                urls[current_path] = stripped.split("=", 1)[1].strip()
+    return [
+        (ROOT / "third_party" / "nesrecomp", urls["third_party/nesrecomp"], nes_ref),
+        (ROOT / "third_party" / "snesrecomp", urls["third_party/snesrecomp"], snes_ref),
+    ]
+
+
+def _find_git_executable() -> str | None:
+    found = shutil.which("git")
+    if found:
+        return found
+    if os.name == "nt":
+        for var in ("ProgramFiles", "ProgramFiles(x86)"):
+            root = os.environ.get(var)
+            if root:
+                candidate = Path(root) / "Git" / "cmd" / "git.exe"
+                if candidate.is_file():
+                    return str(candidate)
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidate = Path(local_app_data) / "Programs" / "Git" / "cmd" / "git.exe"
+            if candidate.is_file():
+                return str(candidate)
+    return None
+
+
 def check_submodules(*, auto_init: bool = False) -> None:
     required = {
         "NESRecomp": ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt",
@@ -129,9 +173,21 @@ def check_submodules(*, auto_init: bool = False) -> None:
     }
     missing = [name for name, marker in required.items() if not marker.is_file()]
     if missing and auto_init:
-        if not command_exists("git"):
+        git = _find_git_executable()
+        if not git:
             fail("Git is required to initialize submodules. Install Git and retry.")
-        run(["git", "submodule", "update", "--init", "--recursive"])
+        if (ROOT / ".git").exists():
+            run([git, "submodule", "update", "--init", "--recursive"])
+        else:
+            print("+ No .git metadata found (source ZIP); fetching pinned public submodules.", flush=True)
+            for subdir, url, ref in _pinned_submodule_specs():
+                if not (subdir / ".git").exists():
+                    if subdir.exists():
+                        shutil.rmtree(subdir)
+                    subdir.parent.mkdir(parents=True, exist_ok=True)
+                    run([git, "clone", url, str(subdir)])
+                run([git, "-C", str(subdir), "checkout", ref])
+                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
         missing = [name for name, marker in required.items() if not marker.is_file()]
     if missing:
         fail(

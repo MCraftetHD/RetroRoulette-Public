@@ -10,8 +10,9 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia Web
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
-# Keep in sync with the checked-in SNESRecomp submodule gitlink. The runtime
-# writes Rust analyzer/build artifacts into an app-data copy keyed by this pin.
+# Keep in sync with the checked-in NESRecomp/SNESRecomp submodule gitlinks.
+# Used for app-data cache keys and bootstrapping submodules in source ZIPs.
+set(RR_NESRECOMP_REF "4f11ad150189d78709a3da2893e19a0045edcd6c")
 set(RR_SNESRECOMP_REF "80a41241e39bfffd384506fbe7ca65b386e03050")
 # The SNES build helper patches the pinned framework at build time. Its patch
 # revision is part of every SNES build flavour, so a new patch retires existing

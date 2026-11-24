@@ -61,7 +61,9 @@ Run it directly (``python3 tests/dkc_host_state_test.py``) or through CTest.
 
 from __future__ import annotations
 
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,6 +80,18 @@ HARNESS_HEADER = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+static int rr_test_setenv(const char *name, const char *value, int overwrite) {
+  (void)overwrite;
+  return _putenv_s(name, value ? value : "");
+}
+static int rr_test_unsetenv(const char *name) {
+  return _putenv_s(name, "");
+}
+#define setenv rr_test_setenv
+#define unsetenv rr_test_unsetenv
+#endif
 
 /* The framework's own word name for a pad, from common_rtl.h. */
 typedef uint32_t uint32;
@@ -669,6 +683,21 @@ def module_source() -> str:
     return text[start:end].split("r'''", 1)[1]
 
 
+def _find_c_compiler() -> tuple[str, bool] | None:
+    env_cc = os.environ.get("CC")
+    if env_cc:
+        resolved = shutil.which(env_cc) or (env_cc if pathlib.Path(env_cc).is_file() else None)
+        if resolved:
+            is_msvc = pathlib.Path(resolved).name.lower() in ("cl", "cl.exe")
+            return resolved, is_msvc
+    candidates = ("cl", "cc", "gcc", "clang") if os.name == "nt" else ("cc", "gcc", "clang")
+    for name in candidates:
+        resolved = shutil.which(name)
+        if resolved:
+            return resolved, (name == "cl")
+    return None
+
+
 def main() -> int:
     module = module_source()
     for marker in ("rr_dkc_step(void) {", "RR_DKC_BEAT", "level_complete",
@@ -678,15 +707,28 @@ def main() -> int:
         if marker not in module:
             print(f"the DKC module is missing {marker!r}", file=sys.stderr)
             return 1
+    compiler_info = _find_c_compiler()
+    if compiler_info is None:
+        print("Skipping dkc-host-state: no C compiler found on PATH.")
+        return 0
+    compiler, is_msvc = compiler_info
     with tempfile.TemporaryDirectory() as work:
         source = pathlib.Path(work) / "dkc_host_state_test.c"
-        binary = pathlib.Path(work) / "dkc_host_state_test"
+        suffix = ".exe" if os.name == "nt" else ""
+        binary = pathlib.Path(work) / f"dkc_host_state_test{suffix}"
         source.write_text(HARNESS_HEADER + module + HARNESS_MAIN, encoding="utf-8")
-        subprocess.run(
-            ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter",
-             "-o", str(binary), str(source)],
-            check=True,
-        )
+        if is_msvc:
+            obj = pathlib.Path(work) / "dkc_host_state_test.obj"
+            cmd = [
+                compiler, "/nologo", "/W3", "/D_CRT_SECURE_NO_WARNINGS",
+                f"/Fo{obj}", f"/Fe{binary}", str(source),
+            ]
+        else:
+            cmd = [
+                compiler, "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                "-o", str(binary), str(source),
+            ]
+        subprocess.run(cmd, check=True)
         return subprocess.run([str(binary)], check=False).returncode
 
 

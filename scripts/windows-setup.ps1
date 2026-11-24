@@ -104,6 +104,7 @@ function Get-Winget {
 }
 
 function Install-WingetPackage([string]$Id, [string]$Override = '') {
+    if (-not $script:Winget) { $script:Winget = Get-Winget }
     Write-Step "Installing $Id (unattended)"
     $arguments = @('install', '--exact', '--id', $Id, '--source', 'winget', '--silent', '--accept-source-agreements', '--accept-package-agreements')
     if ($Override) { $arguments += @('--override', $Override) }
@@ -302,7 +303,7 @@ function Resolve-WritableQtInstallDir {
 function Ensure-Qt6Msvc {
     $existing = Find-ExistingQt6MsvcKit
     if ($existing) {
-        Write-Host "Using existing Qt 6 MSVC kit: $existing"
+        Write-Host "Already installed: Qt 6 MSVC kit ($existing) (skipping)"
         $script:QtKitPath = $existing
         return
     }
@@ -336,28 +337,19 @@ function Ensure-Qt6Msvc {
 function Resolve-RepoRoot {
     if ($script:ScriptFilePath) {
         $candidate = Split-Path -Parent (Split-Path -Parent $script:ScriptFilePath)
-        if ((Test-Path -LiteralPath (Join-Path $candidate 'CMakeLists.txt')) -and
-            (Test-Path -LiteralPath (Join-Path $candidate '.git'))) {
-            return (Resolve-Path -LiteralPath $candidate).Path
-        }
         if (Test-Path -LiteralPath (Join-Path $candidate 'CMakeLists.txt')) {
-            Write-Host "Detected a source ZIP folder at $candidate (no .git/submodules). Cloning full repository with submodules instead." -ForegroundColor Yellow
+            return (Resolve-Path -LiteralPath $candidate).Path
         }
     }
     $cwd = (Get-Location).Path
-    if ((Test-Path -LiteralPath (Join-Path $cwd 'CMakeLists.txt')) -and
-        (Test-Path -LiteralPath (Join-Path $cwd '.git'))) {
+    if (Test-Path -LiteralPath (Join-Path $cwd 'CMakeLists.txt')) {
         return $cwd
     }
     if (-not $InstallDir) {
         $InstallDir = Join-Path $env:USERPROFILE 'retro-roulette'
     }
     $gitCmd = Get-Command 'git.exe' -ErrorAction Stop
-    if ((Test-Path -LiteralPath (Join-Path $InstallDir 'CMakeLists.txt')) -and
-        (Test-Path -LiteralPath (Join-Path $InstallDir '.git'))) {
-        Write-Step "Updating existing checkout in $InstallDir"
-        & $gitCmd.Source -C $InstallDir submodule update --init --recursive
-        if ($LASTEXITCODE -ne 0) { throw 'git submodule update failed.' }
+    if (Test-Path -LiteralPath (Join-Path $InstallDir 'CMakeLists.txt')) {
         return (Resolve-Path -LiteralPath $InstallDir).Path
     }
     if ((Test-Path -LiteralPath $InstallDir) -and (@(Get-ChildItem -LiteralPath $InstallDir -Force).Count -gt 0)) {
@@ -369,40 +361,118 @@ function Resolve-RepoRoot {
     return (Resolve-Path -LiteralPath $InstallDir).Path
 }
 
+function Test-SubmodulesReady([string]$RepoRoot) {
+    $markers = @(
+        'third_party\nesrecomp\runner\cyc\project\CMakeLists.txt',
+        'third_party\nesrecomp\lib\recomp-net\CMakeLists.txt',
+        'third_party\nesrecomp\lib\retcomm-rbengine\CMakeLists.txt',
+        'third_party\snesrecomp\runner\runner.cmake',
+        'third_party\snesrecomp\lib\recomp-net\CMakeLists.txt',
+        'third_party\snesrecomp\lib\retcomm-rbengine\CMakeLists.txt'
+    )
+    foreach ($rel in $markers) {
+        if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $rel))) { return $false }
+    }
+    return $true
+}
+
+function Ensure-Submodules([string]$RepoRoot) {
+    if (Test-SubmodulesReady -RepoRoot $RepoRoot) {
+        Write-Host 'Already initialized: NESRecomp and SNESRecomp submodules (skipping)'
+        return
+    }
+    Write-Step 'Initializing NESRecomp and SNESRecomp submodules'
+    $gitExe = (Get-Command 'git.exe' -ErrorAction Stop).Source
+    if (Test-Path -LiteralPath (Join-Path $RepoRoot '.git')) {
+        & $gitExe -C $RepoRoot submodule update --init --recursive
+        if ($LASTEXITCODE -ne 0) { throw 'git submodule update --init --recursive failed.' }
+        return
+    }
+    # GitHub source ZIPs omit .git metadata; fetch the two public submodule repos directly at their pinned commits.
+    $cmakeText = Get-Content -LiteralPath (Join-Path $RepoRoot 'CMakeLists.txt') -Raw -Encoding UTF8
+    $nesRef = if ($cmakeText -match 'set\s*\(\s*RR_NESRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '4f11ad150189d78709a3da2893e19a0045edcd6c' }
+    $snesRef = if ($cmakeText -match 'set\s*\(\s*RR_SNESRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '80a41241e39bfffd384506fbe7ca65b386e03050' }
+    $specs = @(
+        @{ Path = 'third_party\nesrecomp'; Url = 'https://github.com/mstan/nesrecomp.git'; Ref = $nesRef },
+        @{ Path = 'third_party\snesrecomp'; Url = 'https://github.com/RetroPortingToolKit/snesrecomp.git'; Ref = $snesRef }
+    )
+    foreach ($spec in $specs) {
+        $target = Join-Path $RepoRoot $spec.Path
+        if (-not (Test-Path -LiteralPath (Join-Path $target '.git'))) {
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            & $gitExe clone $spec.Url $target
+            if ($LASTEXITCODE -ne 0) { throw "git clone $($spec.Url) failed." }
+        }
+        & $gitExe -C $target checkout $spec.Ref
+        if ($LASTEXITCODE -ne 0) { throw "git checkout $($spec.Ref) in $($spec.Path) failed." }
+        & $gitExe -C $target submodule update --init --recursive
+        if ($LASTEXITCODE -ne 0) { throw "git submodule update in $($spec.Path) failed." }
+    }
+}
+
 try {
     Write-Host 'Retro Roulette Windows unattended setup' -ForegroundColor Green
-    $script:Winget = Get-Winget
     Refresh-ProcessPath
 
-    if (-not (Test-GitAndBash)) { Install-WingetPackage 'Git.Git' }
-    Refresh-ProcessPath
-    if (-not (Test-GitAndBash)) { throw 'Git for Windows (with Git Bash) is still unavailable.' }
+    if (Test-GitAndBash) {
+        Write-Host "Already installed: Git ($((Get-Command 'git.exe').Source)) (skipping)"
+    } else {
+        Install-WingetPackage 'Git.Git'
+        Refresh-ProcessPath
+        if (-not (Test-GitAndBash)) { throw 'Git for Windows (with Git Bash) is still unavailable.' }
+    }
 
-    if (-not (Test-CMake321)) { Install-WingetPackage 'Kitware.CMake' }
-    Refresh-ProcessPath
-    if (-not (Test-CMake321)) { throw 'CMake 3.21 or newer is still unavailable.' }
+    if (Test-CMake321) {
+        Write-Host "Already installed: CMake ($script:CMakeExecutable) (skipping)"
+    } else {
+        Install-WingetPackage 'Kitware.CMake'
+        Refresh-ProcessPath
+        if (-not (Test-CMake321)) { throw 'CMake 3.21 or newer is still unavailable.' }
+    }
 
-    if (-not (Test-Python311)) { Install-WingetPackage 'Python.Python.3.13' }
-    Refresh-ProcessPath
-    if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable.' }
+    if (Test-Python311) {
+        Write-Host "Already installed: Python ($script:PythonExecutable) (skipping)"
+    } else {
+        Install-WingetPackage 'Python.Python.3.13'
+        Refresh-ProcessPath
+        if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable.' }
+    }
 
-    if (-not (Get-VsCppInstallation)) { Install-VsCppWorkload }
-    if (-not (Get-VsCppInstallation)) { throw 'Visual Studio 2022 C++ x64 build tools are still unavailable.' }
+    $vsInstall = Get-VsCppInstallation
+    if ($vsInstall) {
+        Write-Host "Already installed: Visual Studio C++ Build Tools ($vsInstall) (skipping)"
+    } else {
+        Install-VsCppWorkload
+        $vsInstall = Get-VsCppInstallation
+        if (-not $vsInstall) { throw 'Visual Studio 2022 C++ x64 build tools are still unavailable.' }
+    }
 
     if (-not $SkipSnesTools) {
         Refresh-ProcessPath
-        if (-not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue) -or
-            -not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue)) {
-            Install-WingetPackage 'Rustlang.Rustup'
-            Refresh-ProcessPath
+        $rustcCmd = Get-Command 'rustc.exe' -ErrorAction SilentlyContinue
+        $cargoCmd = Get-Command 'cargo.exe' -ErrorAction SilentlyContinue
+        $rustReady = $false
+        if ($rustcCmd -and $cargoCmd) {
+            $rustcVer = & $rustcCmd.Source --version 2>$null
+            if ($LASTEXITCODE -eq 0 -and $rustcVer) {
+                $rustReady = $true
+                Write-Host "Already installed: Rust ($rustcVer) (skipping)"
+            }
         }
-        $rustup = Get-Command 'rustup.exe' -ErrorAction SilentlyContinue
-        if (-not $rustup) { throw 'Rustup was installed but rustup.exe was not found on PATH.' }
-        Write-Step 'Ensuring stable Rust toolchain'
-        & $rustup.Source toolchain install stable --profile minimal
-        if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed (exit code $LASTEXITCODE)." }
-        & $rustup.Source default stable
-        if ($LASTEXITCODE -ne 0) { throw "rustup default stable failed (exit code $LASTEXITCODE)." }
+        if (-not $rustReady) {
+            if (-not $rustcCmd -or -not $cargoCmd) {
+                Install-WingetPackage 'Rustlang.Rustup'
+                Refresh-ProcessPath
+            }
+            $rustup = Get-Command 'rustup.exe' -ErrorAction SilentlyContinue
+            if (-not $rustup) { throw 'Rustup was installed but rustup.exe was not found on PATH.' }
+            Write-Step 'Ensuring stable Rust toolchain'
+            & $rustup.Source toolchain install stable --profile minimal
+            if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed (exit code $LASTEXITCODE)." }
+            & $rustup.Source default stable
+            if ($LASTEXITCODE -ne 0) { throw "rustup default stable failed (exit code $LASTEXITCODE)." }
+        }
     }
 
     if ($RuntimeOnly) {
@@ -420,10 +490,7 @@ try {
     }
 
     $repoRoot = Resolve-RepoRoot
-    Write-Step 'Ensuring NESRecomp and SNESRecomp submodules are initialized'
-    $gitExe = (Get-Command 'git.exe' -ErrorAction Stop).Source
-    & $gitExe -C $repoRoot submodule update --init --recursive
-    if ($LASTEXITCODE -ne 0) { throw 'git submodule update --init --recursive failed.' }
+    Ensure-Submodules -RepoRoot $repoRoot
 
     if ($SkipBuild) {
         Write-Host "`nSetup complete in $repoRoot (build skipped via -SkipBuild)." -ForegroundColor Green
