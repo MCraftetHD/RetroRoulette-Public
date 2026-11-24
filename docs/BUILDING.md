@@ -12,7 +12,7 @@ cd retro-roulette
 python3 scripts/build.py --target native
 ```
 
-For an existing checkout, run `git submodule update --init --recursive` first (or pass `--init-submodules` to `scripts/build.py`). Both NESRecomp and SNESRecomp are required for launcher builds and packaging, so a missing submodule stops configuration instead of silently omitting a console's native-build support. The launcher and core tests are built; tests run automatically. On Windows, `scripts/build.py` works from a regular PowerShell or Command Prompt—it automatically loads the Visual Studio x64 environment (`VsDevCmd.bat`), locates your Qt 6 MSVC kit (or pass `--qt-root`), builds, runs tests, and stages a runnable portable `dist/` folder with `windeployqt`. See [Windows source-build steps](WINDOWS_GUIDE.md) for details.
+For an existing checkout, run `git submodule update --init --recursive` first (or pass `--init-submodules` to `scripts/build.py`). Both NESRecomp and SNESRecomp are required for launcher builds and packaging, so a missing submodule stops configuration instead of silently omitting a console's native-build support. The launcher and core tests are built; tests run automatically. On Windows, run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1` for a zero-input first-time install of all tools (including Qt 6) and build, or run `scripts/build.py` directly from any PowerShell or Command Prompt once tools are installed (it automatically loads `VsDevCmd.bat`, detects Qt 6, builds, runs tests, and stages a runnable `dist/` folder with `windeployqt`). See the [Windows Guide](WINDOWS_GUIDE.md) for details.
 
 ### Linux prerequisites by distribution
 
