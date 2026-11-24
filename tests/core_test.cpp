@@ -278,16 +278,29 @@ int main() {
     constexpr std::size_t zelda2Size = 16 + 8 * 0x4000 + 16 * 0x2000;
     constexpr std::size_t zelda2NameOffset = 16 + 5 * 0x4000 + 0x3B0D;
     constexpr std::size_t zelda2JumpOffset = 16 + 0x2A3F;
+    constexpr std::size_t zelda2HookOffset = 16 + 0x2A42;
+    constexpr std::size_t zelda2LeftHookOffset = 16 + 7 * 0x4000 + 0x2155;
+    constexpr std::size_t zelda2LeftGuardOffset = 16 + 7 * 0x4000 + 0x3EAE;
+    constexpr std::size_t zelda2LeftTailOffset = 16 + 7 * 0x4000 + 0x3F4C;
     std::vector<std::uint8_t> zelda2Fixture(zelda2Size, 0xFF);
     const std::uint8_t zelda2Header[] = {0x4E, 0x45, 0x53, 0x1A, 0x08, 0x10, 0x12, 0x00, 0x00};
     std::copy(std::begin(zelda2Header), std::end(zelda2Header), zelda2Fixture.begin());
     std::fill_n(zelda2Fixture.begin() + zelda2NameOffset, 8, 0xF4);
     zelda2Fixture[zelda2JumpOffset] = 0x60;
+    const std::uint8_t zelda2LeftOrig[] = {0xA5, 0xC8, 0xAC, 0x28, 0x07};
+    std::copy(std::begin(zelda2LeftOrig), std::end(zelda2LeftOrig), zelda2Fixture.begin() + zelda2LeftHookOffset);
     check(rr::applyZelda2StageStartupPatch(zelda2Fixture));
     check(zelda2Fixture[8] == 0x01);
     check(zelda2Fixture[zelda2NameOffset] == 0xE5 && zelda2Fixture[zelda2NameOffset + 7] == 0xF4);
     check(zelda2Fixture[zelda2JumpOffset] == 0x4C && zelda2Fixture[zelda2JumpOffset + 1] == 0x42 &&
           zelda2Fixture[zelda2JumpOffset + 2] == 0xAA);
+    // Verify spell table targets $077B..$0782 (STA $077B,X at hook offset 141..143).
+    check(zelda2Fixture[zelda2HookOffset + 141] == 0x9D && zelda2Fixture[zelda2HookOffset + 142] == 0x7B &&
+          zelda2Fixture[zelda2HookOffset + 143] == 0x07);
+    // Verify b7:$E155 left-edge encounter guard hook & free-space placement.
+    check(zelda2Fixture[zelda2LeftHookOffset] == 0x4C && zelda2Fixture[zelda2LeftHookOffset + 1] == 0xAE &&
+          zelda2Fixture[zelda2LeftHookOffset + 2] == 0xFE);
+    check(zelda2Fixture[zelda2LeftGuardOffset] == 0xAD && zelda2Fixture[zelda2LeftTailOffset] == 0xA5);
     auto wrongZelda2 = zelda2Fixture;
     const auto wrongZelda2Before = wrongZelda2;
     check(!rr::applyZelda2StageStartupPatch(wrongZelda2));
@@ -391,12 +404,17 @@ int main() {
         ? rr::patchRunnerStageOverlayImgui(*actualTetrisImgui) : std::nullopt;
     const auto actualStageTcp = actualTetrisTcp
         ? rr::patchRunnerStageOverlayTcp(*actualTetrisTcp) : std::nullopt;
+    const auto actualSigpipePatch = actualStageTcp
+        ? rr::patchRunnerIgnoreSigpipe(*actualStageTcp) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
     check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
           actualTetrisImgui.has_value() && actualTetrisTcp.has_value());
     check(actualStageUi.has_value() && actualStageHeader.has_value() &&
           actualStageImgui.has_value() && actualStageTcp.has_value());
+    check(actualSigpipePatch.has_value());
+    check(actualSigpipePatch->find("signal(SIGPIPE, SIG_IGN);") != std::string::npos);
+    check(!rr::patchRunnerIgnoreSigpipe("different upstream source").has_value());
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);

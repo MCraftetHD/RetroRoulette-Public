@@ -425,18 +425,18 @@ struct Zelda2StageSpec {
 const Zelda2StageSpec* zelda2StageFor(int index) {
     static constexpr Zelda2StageSpec stages[] = {
         {"West Hyrule · Forest", "Cross the forest encounter to exit", 0, 0, 0, 0x0D, 0, 0, 0xFF, 0, 2, 2, 2, 4, 0x03, 0x80, 0, 0x00, 0x7F, rr::Zelda2ClearDetector::Objective::EncounterExit, -1},
-        {"Parapa Palace · Candle", "Pick up the Candle",                 0, 3, 0, 0x08, 0, 1, 0x34, 0, 2, 2, 2, 4, 0x03, 0x00, 1, 0x00, 0x7F, rr::Zelda2ClearDetector::Objective::ItemPickup, 0},
-        {"Parapa Palace · Horsehead", "Defeat Horsehead",                0, 3, 0, 0x0D, 1, 0, 0x34, 0, 3, 2, 3, 5, 0x07, 0x80, 2, 0x00, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Midoro Palace · Glove", "Pick up the Power Glove",             0, 3, 1, 0x14, 0, 1, 0x35, 0, 3, 3, 3, 5, 0x0F, 0x80, 2, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::ItemPickup, 1},
-        {"Midoro Palace · Helmethead", "Defeat Helmethead",              0, 3, 1, 0x22, 1, 0, 0x35, 0, 4, 3, 4, 5, 0x0F, 0xC0, 2, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Island Palace · Rebonack", "Defeat Rebonack",                  0, 4, 2, 0x0E, 1, 0, 0x36, 0, 4, 4, 4, 6, 0x1F, 0xE0, 2, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Maze Island · Carock", "Defeat Carock",                        1, 4, 0, 0x1C, 1, 0, 0x34, 0, 5, 5, 5, 6, 0x3F, 0xF0, 3, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"East Hyrule · Bridge", "Cross the bridge encounter to exit",   2, 0, 0, 0x13, 0, 0, 0xFF, 0, 5, 5, 5, 7, 0x3F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::EncounterExit, -1},
-        {"Ocean Palace · Flute", "Pick up the Flute",                    2, 3, 0, 0x3D, 0, 1, 0x34, 0, 6, 5, 6, 7, 0x7F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::ItemPickup, 4},
-        {"Ocean Palace · Gooma", "Defeat Gooma",                         2, 3, 0, 0x29, 1, 0, 0x34, 0, 6, 6, 6, 7, 0x7F, 0xFF, 4, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Three-Eye Rock · Barba", "Jump the lava ledge & defeat Barba", 2, 4, 1, 0x3A, 0, 0, 0x35, 0, 7, 7, 7, 8, 0xFF, 0xFF, 4, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Great Palace · Thunderbird", "Defeat Thunderbird",             2, 5, 2, 0x35, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
-        {"Great Palace · Dark Link", "Walk right & defeat Dark Link",    2, 5, 2, 0x36, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x15, 0xFF, rr::Zelda2ClearDetector::Objective::DarkLinkDefeat, -1},
+        {"Parapa Palace · Candle", "Traverse Parapa Palace & pick up the Candle", 0, 3, 0, 0x00, 0, 0, 0x34, 0, 2, 2, 2, 4, 0x03, 0x00, 2, 0x00, 0x7F, rr::Zelda2ClearDetector::Objective::ItemPickup, 0},
+        {"Parapa Palace · Horsehead", "Cross the hallway & defeat Horsehead", 0, 3, 0, 0x0C, 0, 0, 0x34, 0, 3, 2, 3, 5, 0x07, 0x80, 2, 0x00, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Midoro Palace · Glove", "Traverse Midoro Palace & pick up the Power Glove", 0, 3, 1, 0x0E, 0, 0, 0x35, 0, 3, 3, 3, 5, 0x0F, 0x80, 3, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::ItemPickup, 1},
+        {"Midoro Palace · Helmethead", "Traverse the east wing & defeat Helmethead", 0, 3, 1, 0x20, 0, 0, 0x35, 0, 4, 3, 4, 5, 0x0F, 0xC0, 3, 0x04, 0x9F, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Island Palace · Rebonack", "Cross the bridge hall & defeat Rebonack", 0, 4, 2, 0x0D, 0, 0, 0x36, 0, 4, 4, 4, 6, 0x1F, 0xE0, 3, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Maze Island · Carock", "Battle through the knights & defeat Carock", 1, 4, 0, 0x1B, 0, 0, 0x34, 0, 5, 5, 5, 6, 0x3F, 0xF0, 3, 0x14, 0xBF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"East Hyrule · Bridge", "Cross the bridge encounter to exit", 2, 0, 0, 0x13, 0, 0, 0xFF, 0, 5, 5, 5, 7, 0x3F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::EncounterExit, -1},
+        {"Ocean Palace · Flute", "Traverse Ocean Palace & pick up the Flute", 2, 3, 0, 0x2F, 3, 0, 0x34, 0, 6, 5, 6, 7, 0x7F, 0xF0, 3, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::ItemPickup, 4},
+        {"Ocean Palace · Gooma", "Take the upper lift & defeat Gooma", 2, 3, 0, 0x2E, 3, 0, 0x34, 0, 6, 6, 6, 7, 0x7F, 0xFF, 4, 0x14, 0xDF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Three-Eye Rock · Barba", "Traverse Three-Eye Rock & defeat Barba", 2, 4, 1, 0x35, 0, 0, 0x35, 0, 7, 7, 7, 8, 0xFF, 0xFF, 4, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Great Palace · Thunderbird", "Defeat Thunderbird", 2, 5, 2, 0x35, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x14, 0xFF, rr::Zelda2ClearDetector::Objective::BossDefeat, -1},
+        {"Great Palace · Dark Link", "Walk right & defeat Dark Link", 2, 5, 2, 0x36, 1, 0, 0x35, 1, 8, 8, 8, 8, 0xFF, 0xFF, 5, 0x15, 0xFF, rr::Zelda2ClearDetector::Objective::DarkLinkDefeat, -1},
     };
     return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
 }
@@ -477,18 +477,18 @@ QString buildFlavorFor(const rr::Game& game) {
 #endif
         return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2").arg(frameworkRef, snesPatchRevision());
     }
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
-    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
  * does not name all of them. `buildFlavorFor` covers the ROM-specific
@@ -1217,8 +1217,9 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*rewindTcpPatched);
     const auto stageTcpPatched = tetrisTcpPatched ? rr::patchRunnerStageOverlayTcp(*tetrisTcpPatched) : std::nullopt;
-    if (!stageTcpPatched) {
-        error = "The pinned NESRecomp stage-overlay TCP hook did not match the expected source; no upstream file was modified.";
+    const auto sigpipePatched = stageTcpPatched ? rr::patchRunnerIgnoreSigpipe(*stageTcpPatched) : std::nullopt;
+    if (!sigpipePatched) {
+        error = "The pinned NESRecomp stage-overlay TCP or SIGPIPE hook did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -1231,7 +1232,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(stageTcpPatched->data(), static_cast<qint64>(stageTcpPatched->size())) != static_cast<qint64>(stageTcpPatched->size()) ||
+        output.write(sigpipePatched->data(), static_cast<qint64>(sigpipePatched->size())) != static_cast<qint64>(sigpipePatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -1463,29 +1464,84 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
             return false;
         }
     }
-    const auto writeRewind = [&](QSettings& config) {
-        config.beginGroup("Rewind");
-        config.setValue("Enabled", rewindEnabled ? 1 : 0);
-        config.setValue("Depth", std::clamp(rewindSeconds * 4, 4, 240));
-        config.setValue("Interval", 15); // Four snapshots per second at 60 Hz.
-        config.endGroup();
-        config.sync();
-        return config.status() == QSettings::NoError;
+    // NESRecomp's cyc_settings_save writes `select = \` (SDL's literal name for
+    // SDL_SCANCODE_BACKSLASH). QSettings::IniFormat treats a trailing backslash
+    // as a line continuation, merging `start = Return` into `select = "start = Return"`.
+    // Repair any corrupted `select = "start = ..."` line in place and update INI
+    // sections textually without QSettings::IniFormat.
+    auto repairBackslashContinuation = [](const QString& path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+        const QString raw = QString::fromUtf8(file.readAll());
+        file.close();
+        if (!raw.contains(QStringLiteral("select = \""))) return;
+        QStringList lines = raw.split(QLatin1Char('\n'));
+        QStringList fixed;
+        fixed.reserve(lines.size() + 2);
+        bool changed = false;
+        bool inKeyboardPlayer = false;
+        for (const QString& line : lines) {
+            const QString trimmed = line.trimmed();
+            if (trimmed.startsWith(QLatin1Char('['))) {
+                inKeyboardPlayer = trimmed.startsWith(QStringLiteral("[Keyboard.Player"), Qt::CaseInsensitive);
+                fixed.append(line);
+                continue;
+            }
+            if (inKeyboardPlayer && trimmed.startsWith(QStringLiteral("select = \""), Qt::CaseInsensitive)) {
+                QString startBinding = QStringLiteral("Return");
+                const int startIdx = trimmed.indexOf(QStringLiteral("start ="), 0, Qt::CaseInsensitive);
+                if (startIdx >= 0) {
+                    QString tail = trimmed.mid(startIdx + 7).trimmed();
+                    if (tail.endsWith(QLatin1Char('"'))) tail.chop(1);
+                    tail = tail.trimmed();
+                    if (!tail.isEmpty()) startBinding = tail;
+                }
+                fixed.append(QStringLiteral("select = \\"));
+                fixed.append(QStringLiteral("start = ") + startBinding);
+                changed = true;
+                continue;
+            }
+            fixed.append(line);
+        }
+        if (!changed) return;
+        QSaveFile output(path);
+        if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+        const QByteArray bytes = fixed.join(QLatin1Char('\n')).toUtf8();
+        if (output.write(bytes) == bytes.size()) output.commit();
     };
-    QSettings config(configPath, QSettings::IniFormat);
-    if (writeRewind(config)) return true;
+    repairBackslashContinuation(configPath);
+    const QList<QPair<QString, QString>> rewindValues{
+        {QStringLiteral("Enabled"), QString::number(rewindEnabled ? 1 : 0)},
+        {QStringLiteral("Depth"), QString::number(std::clamp(rewindSeconds * 4, 4, 240))},
+        {QStringLiteral("Interval"), QStringLiteral("15")}, // Four snapshots per second at 60 Hz.
+    };
+    QList<QPair<QString, QString>> nesPadValues;
+    if (game.console == "NES") {
+        for (const QString action : {"a", "b", "select", "start", "up", "down", "left", "right"})
+            nesPadValues.append({action, controllerMappingValue(QStringLiteral("NES"), action)});
+    }
+    auto applyConfigUpdates = [&]() {
+        QString writeErr;
+        if (!writeIniMappingSection(configPath, QStringLiteral("Rewind"), rewindValues, writeErr))
+            return false;
+        if (!nesPadValues.isEmpty() &&
+            !writeIniMappingSection(configPath, QStringLiteral("Gamepad.Player1"), nesPadValues, writeErr))
+            return false;
+        return true;
+    };
+    if (applyConfigUpdates()) return true;
     // A settings file the launcher cannot rewrite is not a reason to refuse a
     // stage -- 0.14.85 did exactly that, after a stage clear, and the run
     // stopped with "Could not update the native runner rewind settings". Make
-    // sure the file is writable, try once more in a fresh QSettings, and if it
-    // still will not take, play the stage with the file as it stands and say so.
+    // sure the file is writable, try once more, and if it still will not take,
+    // play the stage with the file as it stands and say so.
     QFile::setPermissions(configPath, QFile::permissions(configPath) | QFileDevice::WriteOwner |
                                            QFileDevice::WriteUser);
-    QSettings retry(configPath, QSettings::IniFormat);
-    if (writeRewind(retry)) return true;
-    writeDiagnosticMessage(QString("runner settings %1 could not be updated (status %2); "
+    repairBackslashContinuation(configPath);
+    if (applyConfigUpdates()) return true;
+    writeDiagnosticMessage(QString("runner settings %1 could not be updated; "
                                    "the stage starts with them unchanged")
-                               .arg(configPath).arg(static_cast<int>(retry.status())),
+                               .arg(configPath),
                            "launcher", true);
     return true;
 }
@@ -1740,6 +1796,9 @@ public:
         auto* actions = new QHBoxLayout;
         clearButton_ = new QPushButton("✳   NEXT GAME · LEVEL CLEARED   ↗");
         clearButton_->setObjectName("primary");
+        loseLifeButton_ = new QPushButton("💔  LOSE A LIFE");
+        loseLifeButton_->setObjectName("loseLife");
+        loseLifeButton_->setToolTip("Spend one heart and advance to the next seeded game.");
         pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
         quitButton_ = new QPushButton("QUIT");
@@ -1752,6 +1811,7 @@ public:
         dumpButton_->setToolTip("Write the running game's whole RAM and registers "
                                 "to the dump folder, with no pause.");
         actions->addWidget(clearButton_, 2);
+        actions->addWidget(loseLifeButton_);
         actions->addWidget(reopenButton_);
         actions->addWidget(dumpButton_);
         actions->addWidget(pauseButton_);
@@ -1765,6 +1825,7 @@ public:
         root->addWidget(help);
         if (mode_ == RunMode::SoftcoreMedals) {
             clearButton_->hide();
+            loseLifeButton_->hide();
             medalLabel_->setText("NO MEDAL");
         } else {
             medalLabel_->hide();
@@ -1774,10 +1835,12 @@ public:
             "QPushButton{background:#344960;border:0;color:#deddd7;border-radius:0;padding:12px 14px;font-size:12px;font-weight:700;letter-spacing:.5px;min-height:34px;}"
             "QPushButton:hover{background:#405c73;color:#c5f36b;}"
             "QPushButton#primary{background:#c5f36b;color:#171a14;border:0;} QPushButton#primary:hover{background:#d7ff7c;color:#171a14;}"
+            "QPushButton#loseLife{background:#4a2531;color:#f3a8b8;border:0;} QPushButton#loseLife:hover{background:#663041;color:#ffd0da;}"
             "QPushButton#reopen{background:#344960;border:0;color:#c5f36b;border-radius:0;padding:6px 9px;font-size:10px;font-weight:700;}"
             "QPushButton#reopen:hover{background:#c5f36b;color:#171a14;}"));
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
+        connect(loseLifeButton_, &QPushButton::clicked, this, [this] { loseLifeAndAdvance(); });
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
@@ -4051,9 +4114,11 @@ private:
         warioStartPhase_ = 0;
         warioClearDetector_.reset(-1);
         gameSignalTriggered_ = false;
+        expectedExit_ = true;
+        if (startupSocket_.state() == QAbstractSocket::ConnectedState)
+            startupSocket_.disconnectFromHost();
         startupSocket_.abort();
         if (process_.state() == QProcess::NotRunning) return;
-        expectedExit_ = true;
         process_.terminate();
         if (!process_.waitForFinished(650)) {
             process_.kill();
@@ -4076,11 +4141,13 @@ private:
                 if (saveCheckpointRequestId_ != requestId) return;
                 saveCheckpointRequestId_ = 0;
                 clearButton_->setEnabled(true);
+                loseLifeButton_->setEnabled(true);
                 pauseButton_->setEnabled(true);
                 quitButton_->setEnabled(true);
                 statusLabel_->setText("Checkpoint request timed out · try clearing the level again");
             });
             clearButton_->setEnabled(false);
+            loseLifeButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
             quitButton_->setEnabled(false);
             statusLabel_->setText("Saving a resumable level checkpoint…");
@@ -4108,6 +4175,7 @@ private:
             statusLabel_->setText("A perfect run.");
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
+            loseLifeButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
             quitButton_->setEnabled(true);
             quitButton_->setText("DONE");
@@ -4120,6 +4188,7 @@ private:
             return;
         }
         clearButton_->setEnabled(true);
+        loseLifeButton_->setEnabled(true);
         pauseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
@@ -4134,17 +4203,47 @@ private:
         subtitleLabel_->setText(detail);
         statusLabel_->setText("Run over · restart from the launcher.");
         clearButton_->setEnabled(false);
+        loseLifeButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         quitButton_->setEnabled(true);
         quitButton_->setText("DONE");
         connect(quitButton_, &QPushButton::clicked, this, &QDialog::accept, Qt::UniqueConnection);
         updateDisplayAfterGameOver();
     }
+    void loseLifeAndAdvance() {
+        if (saveCheckpointRequestId_ > 0 || mode_ == RunMode::SoftcoreMedals) return;
+        sceneAdvanceTriggered_ = true;
+        sceneAutoAdvanceTimer_.stop();
+        playCustomSound(lostLifeSoundPlayer_, lifeLostSoundPath_);
+        stopGame();
+        --lives_;
+        ++stage_;
+        heartsWidget_->setHearts(lives_, startingLives_);
+        if (lives_ <= 0) {
+            finishRunFailure("OUT OF HEARTS", QString("Cleared %1 of %2 levels before running out of hearts.")
+                .arg(levelsCleared_).arg(goal_));
+            return;
+        }
+        if (stage_ >= stages_.size()) {
+            finishRunFailure("SEED EXHAUSTED", QString("Cleared %1 of %2 levels; no seeded games remain.")
+                .arg(levelsCleared_).arg(goal_));
+            return;
+        }
+        clearButton_->setEnabled(true);
+        loseLifeButton_->setEnabled(true);
+        pauseButton_->setEnabled(true);
+        quitButton_->setEnabled(true);
+        updateDisplay();
+        statusLabel_->setText(QString("Life lost · advancing to next seeded game (%1 lives remain).")
+            .arg(lives_));
+        launchCurrent();
+    }
     void loseTetrisLifeAndAdvance() {
         playCustomSound(lostLifeSoundPlayer_, lifeLostSoundPath_);
         stopGame();
         --lives_;
         ++stage_;
+        heartsWidget_->setHearts(lives_, startingLives_);
         if (lives_ <= 0) {
             finishRunFailure("OUT OF HEARTS", QString("Cleared %1 of %2 levels before the Tetris time limit ended the run.")
                 .arg(levelsCleared_).arg(goal_));
@@ -4307,6 +4406,7 @@ private:
     QLabel* statusLabel_ = nullptr;
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
+    QPushButton* loseLifeButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
     QPushButton* dumpButton_ = nullptr;

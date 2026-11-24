@@ -284,4 +284,14 @@ std::optional<std::string> patchRunnerStageOverlayTcp(std::string_view source) {
         "#endif";
     return replaceUnique(*withHandler, stateRegistration, registration);
 }
+
+std::optional<std::string> patchRunnerIgnoreSigpipe(std::string_view source) {
+    constexpr std::string_view includeAnchor = "#include <SDL.h>\n";
+    constexpr std::string_view includeInsertion = "#ifndef _WIN32\n#include <signal.h>\n#endif\n";
+    constexpr std::string_view mainAnchor = "int cyc_sdl_main(const char *title_in, int scale)\n{";
+    constexpr std::string_view mainInsertion = "\n#ifndef _WIN32\n    signal(SIGPIPE, SIG_IGN);\n#endif";
+    auto withInclude = insertAtUnique(source, includeAnchor, includeInsertion, false);
+    if (!withInclude) return std::nullopt;
+    return insertAtUnique(*withInclude, mainAnchor, mainInsertion, false);
+}
 } // namespace rr
