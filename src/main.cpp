@@ -104,6 +104,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -6236,16 +6237,17 @@ private:
         updateRunSummaryUi();
         refreshFilterOptions();
     }
+    static QString rampStyleName(rr::RampStyle style, bool longLabel) {
+        switch (style) {
+        case rr::RampStyle::Steady: return longLabel ? QStringLiteral("Steady ramp") : QStringLiteral("Steady");
+        case rr::RampStyle::Gentle: return longLabel ? QStringLiteral("Gentle ramp") : QStringLiteral("Gentle");
+        case rr::RampStyle::Fast: return longLabel ? QStringLiteral("Fast ramp") : QStringLiteral("Fast");
+        case rr::RampStyle::None: return longLabel ? QStringLiteral("No ramp") : QStringLiteral("No ramp");
+        }
+        return longLabel ? QStringLiteral("Steady ramp") : QStringLiteral("Steady");
+    }
     void updateRunSummaryUi() {
-        const QString rampName = [&] {
-            switch (static_cast<rr::RampStyle>(rampStyle_)) {
-            case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed ramp");
-            case rr::RampStyle::Steady: return QStringLiteral("Steady ramp");
-            case rr::RampStyle::Escalating: return QStringLiteral("Escalating ramp");
-            case rr::RampStyle::FlatRandom: return QStringLiteral("Flat random");
-            }
-            return QStringLiteral("Steady ramp");
-        }();
+        const QString rampName = rampStyleName(static_cast<rr::RampStyle>(rampStyle_), true);
         if (modePillLabel_) {
             modePillLabel_->setText(softcoreEnabled_
                 ? QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_)
@@ -8146,15 +8148,7 @@ private:
             }
             codeBox->setText(qs(*code));
             codeBox->setCursorPosition(0);
-            const QString rampName = [&] {
-                switch (pkg->rampStyle) {
-                case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed");
-                case rr::RampStyle::Steady: return QStringLiteral("Steady");
-                case rr::RampStyle::Escalating: return QStringLiteral("Escalating");
-                case rr::RampStyle::FlatRandom: return QStringLiteral("Flat");
-                }
-                return QStringLiteral("Steady");
-            }();
+            const QString rampName = rampStyleName(pkg->rampStyle, false);
             summaryLbl->setText(QString("Seed: %1  ·  %2 levels  ·  %3 hearts  ·  %4 ramp  ·  %5 games  ·  %6")
                 .arg(qs(pkg->seed)).arg(pkg->goal).arg(pkg->startingLives).arg(rampName)
                 .arg(pkg->games.size()).arg(pkg->blind ? QStringLiteral("Blind") : QStringLiteral("Open")));
@@ -8311,15 +8305,7 @@ private:
             }
             state->allImported = missingRoms.isEmpty();
             state->allBuilt = missingRoms.isEmpty() && missingBuilds.isEmpty();
-            const QString rampName = [&] {
-                switch (p.rampStyle) {
-                case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed");
-                case rr::RampStyle::Steady: return QStringLiteral("Steady");
-                case rr::RampStyle::Escalating: return QStringLiteral("Escalating");
-                case rr::RampStyle::FlatRandom: return QStringLiteral("Flat");
-                }
-                return QStringLiteral("Steady");
-            }();
+            const QString rampName = rampStyleName(p.rampStyle, false);
             QString summary = p.blind
                 ? QString("<b>BLIND SEED</b>  ·  %1 levels  ·  %2 hearts  ·  %3 ramp<br>")
                     .arg(p.goal).arg(p.startingLives).arg(rampName)
