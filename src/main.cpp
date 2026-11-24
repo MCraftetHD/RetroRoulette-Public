@@ -72,6 +72,8 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QWidgetAction>
@@ -101,8 +103,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -512,6 +516,214 @@ const KirbyStageSpec* kirbyStageFor(int index) {
     };
     return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
 }
+QString punchOutOpponentName(int index) {
+    static const char* const opponents[] = {
+        "Glass Joe (Minor #3)",
+        "Von Kaiser (Minor #2)",
+        "Piston Honda 1 (Minor Champ)",
+        "Don Flamenco 1 (Major #3)",
+        "King Hippo (Major #2)",
+        "Great Tiger (Major #1)",
+        "Bald Bull 1 (Major Champ)",
+        "Piston Honda 2 (World #5)",
+        "Soda Popinski (World #4)",
+        "Bald Bull 2 (World #3)",
+        "Don Flamenco 2 (World #2)",
+        "Mr. Sandman (World #1)",
+        "Super Macho Man (World Champ)",
+        "Mike Tyson (Dream Fight)"
+    };
+    return index >= 0 && index < static_cast<int>(std::size(opponents))
+        ? QString::fromLatin1(opponents[index]) : QStringLiteral("Bout %1").arg(index + 1);
+}
+QString ninjaGaidenStageName(int index) {
+    static const char* const stages[] = {
+        "Act 1-1", "Act 1-2 (Boss: Barbarian)",
+        "Act 2-1", "Act 2-2", "Act 2-3 (Boss: Bomberhead)",
+        "Act 3-1", "Act 3-2", "Act 3-3", "Act 3-4 (Boss: Basquer)",
+        "Act 4-1", "Act 4-2", "Act 4-3", "Act 4-4 (Boss: Kelbeross)",
+        "Act 5-1", "Act 5-2", "Act 5-3", "Act 5-4 (Boss: Bloody Malth)",
+        "Act 6-1", "Act 6-2", "Act 6-3", "Act 6-4", "Act 6-5 (Final Boss)"
+    };
+    return index >= 0 && index < static_cast<int>(std::size(stages))
+        ? QString::fromLatin1(stages[index]) : QStringLiteral("Stage %1").arg(index + 1);
+}
+QString tmnt4StageName(int index) {
+    static const char* const stages[] = {
+        "Big Apple, 3 A.M.",
+        "Alleycat Blues",
+        "Sewer Surfin'",
+        "Technodrome: Let's Kick Shell!",
+        "Prehistoric Turtlesaurus",
+        "Skull and Crossbones",
+        "Bury My Shell at Wounded Knee",
+        "Neon Night-Riders",
+        "Starbase: Where No Turtle Has Gone Before",
+        "Technodrome: The Final Shell Shock"
+    };
+    return index >= 0 && index < static_cast<int>(std::size(stages))
+        ? QString::fromLatin1(stages[index]) : QStringLiteral("Scene %1").arg(index + 1);
+}
+struct NamedSnesLevel {
+    int id;
+    const char* name;
+    int difficulty;
+};
+const NamedSnesLevel* smwLevelsTable(int& countOut) {
+    static const NamedSnesLevel kSmwLevels[] = {
+        // Yoshi's Island
+        {0x105, "Yoshi's Island 1", 2}, {0x106, "Yoshi's Island 2", 3},
+        {0x103, "Yoshi's Island 3", 3}, {0x102, "Yoshi's Island 4", 4},
+        {0x101, "Iggy's Castle", 5},
+        // Donut Plains
+        {0x015, "Donut Plains 1", 4}, {0x009, "Donut Plains 2", 5},
+        {0x005, "Donut Plains 3", 5}, {0x006, "Donut Plains 4", 6},
+        {0x00A, "Donut Secret 1", 5}, {0x10B, "Donut Secret 2", 6},
+        {0x004, "Donut Ghost House", 4}, {0x007, "Morton's Castle", 6},
+        // Vanilla Dome
+        {0x11A, "Vanilla Dome 1", 5}, {0x118, "Vanilla Dome 2", 6},
+        {0x10A, "Vanilla Dome 3", 6}, {0x119, "Vanilla Dome 4", 7},
+        {0x107, "Vanilla Ghost House", 5}, {0x00B, "Vanilla Fortress", 7},
+        {0x109, "Vanilla Secret 1", 6},
+        // Twin Bridges
+        {0x00C, "Butter Bridge 1", 6}, {0x00D, "Butter Bridge 2", 6},
+        {0x00F, "Cheese Bridge Area", 7}, {0x011, "Soda Lake", 7},
+        {0x00E, "Ludwig's Castle", 7},
+        // Forest of Illusion
+        {0x11E, "Forest of Illusion 1", 7}, {0x120, "Forest of Illusion 2", 7},
+        {0x123, "Forest of Illusion 3", 8}, {0x11F, "Forest of Illusion 4", 8},
+        {0x122, "Forest Secret Area", 7}, {0x11D, "Forest Ghost House", 6},
+        {0x11B, "Red Switch Palace", 4},
+        // Chocolate Island
+        {0x022, "Chocolate Island 1", 8}, {0x024, "Chocolate Island 2", 8},
+        {0x023, "Chocolate Island 3", 8}, {0x01D, "Chocolate Island 4", 9},
+        {0x01C, "Chocolate Island 5", 9}, {0x021, "Choco-Ghost House", 7},
+        {0x01B, "Chocolate Fortress", 9}, {0x117, "Chocolate Secret", 9},
+        {0x01A, "Wendy's Castle", 9},
+        // Valley of Bowser
+        {0x116, "Valley of Bowser 1", 8}, {0x115, "Valley of Bowser 2", 9},
+        {0x113, "Valley of Bowser 3", 9}, {0x10F, "Valley of Bowser 4", 9},
+        {0x114, "Valley Ghost House", 8}, {0x111, "Valley Fortress", 9},
+        {0x110, "Larry's Castle", 10},
+        // Star World
+        {0x134, "Star World 1", 7}, {0x130, "Star World 2", 7},
+        {0x132, "Star World 3", 8}, {0x135, "Star World 4", 8},
+        {0x136, "Star World 5", 9},
+        // Special World
+        {0x125, "Funky", 10}, {0x126, "Outrageous", 10}, {0x127, "Mondo", 10},
+        {0x128, "Groovy", 10}, {0x12A, "Gnarly", 10}, {0x12B, "Tubular", 10},
+        {0x12C, "Way Cool", 10}, {0x12D, "Awesome", 10}
+    };
+    countOut = static_cast<int>(std::size(kSmwLevels));
+    return kSmwLevels;
+}
+const NamedSnesLevel* dkcLevelsTable(int& countOut) {
+    static const NamedSnesLevel kDkcLevels[] = {
+        // Kongo Jungle
+        {0x16, "1-1 Jungle Hijinxs", 2}, {0x0C, "1-2 Ropey Rampage", 3},
+        {0x01, "1-4 Reptile Rumble", 4}, {0xBF, "1-5 Coral Capers", 5},
+        {0x17, "1-7 Barrel Cannon Canyon", 5}, {0xE0, "1-9 Very Gnawty's Lair", 6},
+        // Monkey Mines
+        {0xD9, "2-1 Winky's Walkway", 4}, {0x2E, "2-2 Mine Cart Carnage", 6},
+        {0x07, "2-3 Bouncy Bonanza", 4}, {0x31, "2-4 Stop & Go Station", 5},
+        {0x42, "2-7 Millstone Mayhem", 6}, {0xE1, "2-9 Necky's Nuts", 6},
+        // Vine Valley
+        {0xA5, "3-1 Vulture Culture", 5}, {0xA4, "3-2 Tree Top Town", 6},
+        {0xD0, "3-4 Forest Frenzy", 6}, {0x43, "3-5 Temple Tempest", 7},
+        {0x0D, "3-7 Orang-utan Gang", 7}, {0xDE, "3-9 Clam City", 7},
+        {0xE5, "3-10 Bumble B Rumble", 7},
+        // Gorilla Glacier
+        {0x24, "4-1 Snow Barrel Blast", 7}, {0x6D, "4-2 Slip Slide Ride", 8},
+        {0xA7, "4-3 Ice Age Alley", 8}, {0x3E, "4-4 Croctopus Chase", 8},
+        {0x14, "4-6 Torchlight Trouble", 8}, {0xCE, "4-9 Rope Bridge Rumble", 8},
+        {0xE2, "4-10 Really Gnawty Rampage", 8},
+        // Kremkroc Industries Inc.
+        {0x40, "5-1 Oil Drum Alley", 8}, {0x2F, "5-2 Trick Track Trek", 8},
+        {0x18, "5-3 Elevator Antics", 8}, {0x22, "5-4 Poison Pond", 9},
+        {0x27, "5-6 Mine Cart Madness", 9}, {0x41, "5-8 Blackout Basement", 9},
+        {0xE3, "5-9 Boss Dumb Drum", 9},
+        // Chimp Caverns
+        {0x30, "6-1 Tanked Up Trouble", 9}, {0x12, "6-2 Manic Mincers", 9},
+        {0x0A, "6-3 Misty Mine", 9}, {0x36, "6-5 Loopy Lights", 9},
+        {0x2B, "6-7 Platform Perils", 10}, {0xE4, "6-9 Necky's Revenge", 9},
+        // Gangplank Galleon
+        {0x68, "7-1 Gangplank Galleon", 10}
+    };
+    countOut = static_cast<int>(std::size(kDkcLevels));
+    return kDkcLevels;
+}
+const NamedSnesLevel* yiLevelsTable(int& countOut) {
+    static const NamedSnesLevel kYiLevels[] = {
+        // World 1
+        {0x00, "1-1 Make Eggs, Throw Eggs", 1},
+        {0x01, "1-2 Watch Out Below!", 2},
+        {0x02, "1-3 The Cave Of Chomp Rock", 2},
+        {0x03, "1-4 Burt The Bashful's Fort", 4},
+        {0x04, "1-5 Hop! Hop! Donut Lifts", 3},
+        {0x05, "1-6 Shy-Guys On Stilts", 3},
+        {0x06, "1-7 Touch Fuzzy, Get Dizzy", 3},
+        {0x07, "1-8 Salvo The Slime's Castle", 5},
+        {0x08, "1-Extra Poochy Ain't Stupid", 6},
+        // World 2
+        {0x0C, "2-1 Visit Koopa And Para-Koopa", 3},
+        {0x0D, "2-2 The Baseball Boys", 4},
+        {0x0E, "2-3 What's Gusty Taste Like?", 4},
+        {0x0F, "2-4 Bigger Boo's Fort", 5},
+        {0x10, "2-5 Watch Out For Lakitu", 5},
+        {0x11, "2-6 The Cave Of The Mystery Maze", 5},
+        {0x12, "2-7 Lakitu's Wall", 5},
+        {0x13, "2-8 The Potted Ghost's Castle", 6},
+        {0x14, "2-Extra Hit That Switch!!", 7},
+        // World 3
+        {0x18, "3-1 Welcome To Monkey World!", 5},
+        {0x19, "3-2 Jungle Rhythm...", 5},
+        {0x1A, "3-3 Nep-Enuts' Domain", 6},
+        {0x1B, "3-4 Prince Froggy's Fort", 6},
+        {0x1C, "3-5 Jammin' Through The Trees", 6},
+        {0x1D, "3-6 The Cave Of Harry Hedgehog", 6},
+        {0x1E, "3-7 Monkeys' Favorite Lake", 7},
+        {0x1F, "3-8 Naval Piranha's Castle", 7},
+        {0x20, "3-Extra More Monkey Madness", 8},
+        // World 4
+        {0x24, "4-1 GO! GO! MARIO!!", 6},
+        {0x25, "4-2 The Cave Of The Lakitus", 7},
+        {0x26, "4-3 Don't Look Back!", 7},
+        {0x27, "4-4 Marching Milde's Fort", 7},
+        {0x28, "4-5 Chomp Rock Zone", 7},
+        {0x29, "4-6 Lake Shore Paradise", 7},
+        {0x2A, "4-7 Ride Like The Wind", 8},
+        {0x2B, "4-8 Hookbill The Koopa's Castle", 8},
+        {0x2C, "4-Extra The Impossible? Maze", 9},
+        // World 5
+        {0x30, "5-1 BLIZZARD!!!", 7},
+        {0x31, "5-2 Ride The Ski Lifts", 8},
+        {0x32, "5-3 Danger - Icy Conditions Ahead", 8},
+        {0x33, "5-4 Sluggy The Unshaven's Fort", 8},
+        {0x34, "5-5 Goonie Rides!", 8},
+        {0x35, "5-6 Welcome To Cloud World", 8},
+        {0x36, "5-7 Shifting Platforms Ahead", 9},
+        {0x37, "5-8 Raphael The Raven's Castle", 9},
+        {0x38, "5-Extra Kamek's Revenge", 10},
+        // World 6
+        {0x3C, "6-1 Scary Skeleton Goonies!", 8},
+        {0x3D, "6-2 The Cave Of The Bandits", 9},
+        {0x3E, "6-3 Beware The Spinning Logs", 9},
+        {0x3F, "6-4 Tap-Tap The Red Nose's Fort", 9},
+        {0x40, "6-5 The Very Loooooong Cave", 9},
+        {0x41, "6-6 The Deep, Underground Maze", 9},
+        {0x42, "6-7 KEEP MOVING!!!!", 10},
+        {0x43, "6-8 King Bowser's Castle", 10},
+        {0x44, "6-Extra Castles - Masterpiece Set", 10}
+    };
+    countOut = static_cast<int>(std::size(kYiLevels));
+    return kYiLevels;
+}
+QString findSnesLevelName(const NamedSnesLevel* table, int count, int id, const QString& fallbackPrefix) {
+    for (int i = 0; i < count; ++i) {
+        if (table[i].id == id) return QString::fromLatin1(table[i].name);
+    }
+    return QStringLiteral("%1 0x%2").arg(fallbackPrefix, QString::number(id, 16).toUpper());
+}
 enum class WindowPositionMemory { Off = 0, SessionOnly = 1, Persistent = 2 };
 
 struct WindowPlacementStore {
@@ -688,6 +900,24 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
+inline constexpr int kNesRunnerBuildVersion = 18;
+inline constexpr int kMaxSimultaneousBuilds = 8;
+
+QString snesPatchVersionNumber() {
+    const QString rev = snesPatchRevision();
+    const auto match = QRegularExpression(QStringLiteral("(\\d+)$")).match(rev);
+    if (match.hasMatch()) return match.captured(1);
+    return rev;
+}
+QString requiredRunnerVersionFor(const rr::Game& game) {
+    if (game.console == "SNES") return QStringLiteral("v") + snesPatchVersionNumber();
+    return QStringLiteral("v%1").arg(kNesRunnerBuildVersion);
+}
+QString requiredRunnerSummaryText() {
+    return QStringLiteral("Required Runner: NES v%1 · SNES v%2")
+        .arg(kNesRunnerBuildVersion)
+        .arg(snesPatchVersionNumber());
+}
 QString nativeBuildStampFor(const rr::Game& game) {
     QCryptographicHash digest(QCryptographicHash::Sha256);
     digest.addData(QStringLiteral(RR_VERSION).toUtf8());
@@ -699,9 +929,14 @@ QString nativeBuildStampFor(const rr::Game& game) {
     digest.addData(buildFlavorFor(game).toUtf8());
     return QString::fromLatin1(digest.result().toHex().left(16));
 }
+bool nativeBuildVersionMatches(const rr::Game& game) {
+    return game.buildVersion == ss(requiredRunnerVersionFor(game));
+}
+// Allow launching whenever the built runner's version and flavor match what
+// Retro Roulette currently requires, even across launcher-only updates.
 bool nativeBuildIsCurrent(const rr::Game& game) {
-    return game.buildFlavor == ss(buildFlavorFor(game)) &&
-        game.buildStamp == ss(nativeBuildStampFor(game));
+    return nativeBuildVersionMatches(game) &&
+        game.buildFlavor == ss(buildFlavorFor(game));
 }
 
 /* ── Retro Roulette: what a native run actually did ────────────────────────
@@ -1968,11 +2203,18 @@ public:
         titleLabel_->setTextFormat(Qt::PlainText);
         titleLabel_->setStyleSheet("font-size:32px;font-weight:800;letter-spacing:-1px;");
         titleLabel_->setWordWrap(true);
+        targetStageLabel_ = new QLabel;
+        targetStageLabel_->setTextFormat(Qt::PlainText);
+        targetStageLabel_->setWordWrap(true);
+        targetStageLabel_->setStyleSheet(
+            "background:#1b2d27;border-left:3px solid #c5f36b;color:#ebf8cc;"
+            "padding:6px 10px;font-size:13px;font-weight:800;letter-spacing:.3px;");
         subtitleLabel_ = new QLabel;
         subtitleLabel_->setStyleSheet("color:#9da1a8;font-size:12px;");
         subtitleLabel_->setWordWrap(true);
         heading->addWidget(levelLabel_);
         heading->addWidget(titleLabel_);
+        heading->addWidget(targetStageLabel_);
         heading->addWidget(subtitleLabel_);
         header->addLayout(heading, 1);
         auto* clockColumn = new QVBoxLayout;
@@ -2112,8 +2354,11 @@ public:
                     statusLabel_->setText(QString("Metroid · %1 start room selected; cross the room to an exit to clear the level")
                         .arg(QString::fromLatin1(areas[std::clamp(stage.gameLevel, 0, 4)])));
                 } else if (games_.at(stage.gameIndex).title == "Ninja Gaiden" && stage.gameLevel >= 0) {
-                    statusLabel_->setText(QString("Ninja Gaiden · randomized stage %1 / 22 selected; traverse to the stage exit")
-                        .arg(stage.gameLevel + 1));
+                    statusLabel_->setText(QString("Ninja Gaiden · %1 (%2/22) selected; traverse to the stage exit")
+                        .arg(ninjaGaidenStageName(stage.gameLevel)).arg(stage.gameLevel + 1));
+                } else if (games_.at(stage.gameIndex).title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
+                    statusLabel_->setText(QString("Punch-Out!! · Bout %1/14 · %2")
+                        .arg(stage.gameLevel + 1).arg(punchOutOpponentName(stage.gameLevel)));
                 } else if (games_.at(stage.gameIndex).title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
                     const QString mode = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr") : QStringLiteral("Donkey Kong");
                     const QString difficulty = (stage.gameLevel % 2) == 0 ? QStringLiteral("Game A · easier") : QStringLiteral("Game B · harder");
@@ -2267,8 +2512,11 @@ public:
                 statusLabel_->setText(QString("Tetris · starting speed level %1 selected")
                     .arg(stage.gameLevel));
             } else if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
-                statusLabel_->setText(QString("Ninja Gaiden · randomized stage %1 / 22 selected; traverse to the stage exit")
-                    .arg(stage.gameLevel + 1));
+                statusLabel_->setText(QString("Ninja Gaiden · %1 (%2/22) selected; traverse to the stage exit")
+                    .arg(ninjaGaidenStageName(stage.gameLevel)).arg(stage.gameLevel + 1));
+            } else if (game.title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
+                statusLabel_->setText(QString("Punch-Out!! · Bout %1/14 · %2")
+                    .arg(stage.gameLevel + 1).arg(punchOutOpponentName(stage.gameLevel)));
             } else if (game.title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
                 const QString mode = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr") : QStringLiteral("Donkey Kong");
                 const QString difficulty = (stage.gameLevel % 2) == 0 ? QStringLiteral("Game A · easier") : QStringLiteral("Game B · harder");
@@ -2389,11 +2637,12 @@ public:
                         pollKirbyCompletion();
                     }
                 }
-            } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 1) {
+            } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
                 // the clear is the player's to acknowledge.
-                statusLabel_->setText(QString("TMNT IV · stage %1/10 selected; automatic menus · choose your turtle · manual clear available").arg(stage.gameLevel + 1));
+                statusLabel_->setText(QString("TMNT IV · Scene %1/10 · %2 · choose your turtle · manual clear available")
+                    .arg(stage.gameLevel + 1).arg(tmnt4StageName(stage.gameLevel)));
             } else if (game.title == "Wario’s Woods") {
                 statusLabel_->setText("Wario’s Woods · original level selection is manual; use the game’s own controls");
             } else {
@@ -3671,6 +3920,7 @@ private:
         pauseButton_->setEnabled(false);
         quitButton_->setText("DONE");
         titleLabel_->setText("GOLD MEDAL!");
+        if (targetStageLabel_) targetStageLabel_->hide();
         const auto& game = games_.at(stages_.at(stage_).gameIndex);
         subtitleLabel_->setText(QString("Survived %1 minutes in %2 · best medal saved to your library")
             .arg(survivalTargetSeconds_ / 60).arg(qs(game.title)));
@@ -3694,10 +3944,213 @@ private:
             }
         });
     }
+    int ensureResolvedStageTarget(std::size_t stageIndex) {
+        if (stageIndex >= stages_.size()) return -1;
+        const auto existing = resolvedSnesTargets_.find(stageIndex);
+        if (existing != resolvedSnesTargets_.end()) return existing->second;
+        const auto& stage = stages_.at(stageIndex);
+        const auto& game = games_.at(stage.gameIndex);
+
+        auto pickWeightedFromTable = [&](const NamedSnesLevel* table, int count, QSet<int>& usedSet, const char* openingKey) {
+            if (stageIndex == 0) usedSet.clear();
+            auto draw = [&]() {
+                QVector<int> candidates;
+                for (int i = 0; i < count; ++i) {
+                    if (!usedSet.contains(table[i].id)) candidates.push_back(i);
+                }
+                if (candidates.isEmpty()) {
+                    usedSet.clear();
+                    for (int i = 0; i < count; ++i) candidates.push_back(i);
+                }
+                const LevelDifficultyRamp ramp =
+                    levelDifficultyRamp(static_cast<qsizetype>(stageIndex),
+                                        static_cast<qsizetype>(stages_.size()),
+                                        runSettings_.rampStyle);
+                double total = 0.0;
+                QVector<double> weights;
+                weights.reserve(candidates.size());
+                for (const int i : candidates) {
+                    const double weight = levelDifficultyWeight(table[i].difficulty, ramp);
+                    weights.push_back(weight);
+                    total += weight;
+                }
+                double roll = QRandomGenerator::global()->generateDouble() * total;
+                int chosen = candidates.last();
+                for (qsizetype i = 0; i < candidates.size(); ++i) {
+                    roll -= weights.at(i);
+                    if (roll <= 0.0) {
+                        chosen = candidates.at(i);
+                        break;
+                    }
+                }
+                const int picked = table[chosen].id;
+                usedSet.insert(picked);
+                return picked;
+            };
+            int picked = draw();
+            if (stageIndex == 0) picked = avoidRepeatedOpening(picked, openingKey, draw);
+            return picked;
+        };
+
+        int resolved = stage.gameLevel;
+        if (game.title == "Super Mario World") {
+            int count = 0;
+            const auto* table = smwLevelsTable(count);
+            resolved = pickWeightedFromTable(table, count, usedSmwLevels_, "smw/lastOpening");
+        } else if (game.title == "Donkey Kong Country") {
+            int count = 0;
+            const auto* table = dkcLevelsTable(count);
+            resolved = pickWeightedFromTable(table, count, usedDkcLevels_, "dkc/lastOpening");
+        } else if (game.title == "Super Mario World 2: Yoshi’s Island") {
+            int count = 0;
+            const auto* table = yiLevelsTable(count);
+            resolved = pickWeightedFromTable(table, count, usedYiLevels_, "yi/lastOpening");
+        }
+        resolvedSnesTargets_[stageIndex] = resolved;
+        return resolved;
+    }
+
+    QPair<QString, QString> targetStageDisplayFor(std::size_t stageIndex) {
+        if (stageIndex >= stages_.size()) return {QString(), QString()};
+        const auto& stage = stages_.at(stageIndex);
+        const auto& game = games_.at(stage.gameIndex);
+        const int target = ensureResolvedStageTarget(stageIndex);
+
+        if (game.title == "Pac-Man" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Level %1").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Yoshi’s Cookie" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Round %1, Stage %2")
+                .arg(stage.gameLevel / 10 + 1).arg(stage.gameLevel % 10 + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Wario’s Woods" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Round %1 (of 104)").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
+            const int viruses = (stage.gameLevel + 1) * 4;
+            const QString label = QStringLiteral("Level %1 (%2 viruses)").arg(stage.gameLevel).arg(viruses);
+            return {QStringLiteral("TARGET: ") + label, QStringLiteral("level %1").arg(stage.gameLevel)};
+        }
+        if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("World %1-%2")
+                .arg(stage.gameLevel / 4 + 1).arg(stage.gameLevel % 4 + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Mario & Yoshi") {
+            const QString label = QStringLiteral("1-Player · A-Type (Level 1)");
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
+            const QString opponent = punchOutOpponentName(stage.gameLevel);
+            const QString label = QStringLiteral("Bout %1/14 · %2").arg(stage.gameLevel + 1).arg(opponent);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "The Adventures of Bayou Billy") {
+            const QString label = QStringLiteral("Stage 1 · Bourbon Street (Story Start)");
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
+            const QString stageName = ninjaGaidenStageName(stage.gameLevel);
+            const QString label = QStringLiteral("%1 (%2/22)").arg(stageName).arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Contra" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Stage %1/8").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Tetris" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Speed Level %1 · Clear %2 lines in %3s")
+                .arg(stage.gameLevel).arg(tetrisGoalLines_).arg(tetrisTimeLimitSeconds_);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Zelda II: The Adventure of Link" && stage.gameLevel >= 0) {
+            if (const auto* spec = zelda2StageFor(stage.gameLevel)) {
+                const QString name = QString::fromLatin1(spec->name);
+                const QString obj = QString::fromLatin1(spec->objective);
+                return {QStringLiteral("TARGET: %1 · %2").arg(name, obj), QStringLiteral("%1 · %2").arg(name, obj)};
+            }
+            const QString fallback = QStringLiteral("Zelda II stage %1").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + fallback, fallback};
+        }
+        if (game.title == "Kirby’s Adventure" && stage.gameLevel >= 0) {
+            if (const auto* spec = kirbyStageFor(stage.gameLevel)) {
+                const QString name = QString::fromLatin1(spec->name);
+                const QString obj = QString::fromLatin1(spec->objective);
+                return {QStringLiteral("TARGET: %1 · %2").arg(name, obj), QStringLiteral("%1 · %2").arg(name, obj)};
+            }
+            const QString fallback = QStringLiteral("Kirby’s Adventure stage %1").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + fallback, fallback};
+        }
+        if (game.title == "Donkey Kong Country") {
+            int count = 0;
+            const auto* table = dkcLevelsTable(count);
+            const QString name = findSnesLevelName(table, count, target, QStringLiteral("DKC Stage"));
+            return {QStringLiteral("TARGET: %1").arg(name), name};
+        }
+        if (game.title == "Super Mario World") {
+            int count = 0;
+            const auto* table = smwLevelsTable(count);
+            const QString name = findSnesLevelName(table, count, target, QStringLiteral("SMW Room"));
+            return {QStringLiteral("TARGET: %1").arg(name), name};
+        }
+        if (game.title == "Super Mario World 2: Yoshi’s Island") {
+            int count = 0;
+            const auto* table = yiLevelsTable(count);
+            const QString name = findSnesLevelName(table, count, target, QStringLiteral("Yoshi's Island"));
+            return {QStringLiteral("TARGET: %1").arg(name), name};
+        }
+        if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
+            const QString name = tmnt4StageName(stage.gameLevel);
+            const QString label = QStringLiteral("Scene %1/10 · %2").arg(stage.gameLevel + 1).arg(name);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
+            const QString modeName = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr.") : QStringLiteral("Donkey Kong");
+            const QString gameType = (stage.gameLevel % 2) == 0 ? QStringLiteral("Game A") : QStringLiteral("Game B");
+            const QString label = QStringLiteral("%1 · %2").arg(modeName, gameType);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Metroid" && stage.gameLevel >= 0) {
+            static const char* const areas[] = {"Brinstar", "Norfair", "Kraid", "Tourian", "Ridley"};
+            const QString label = QStringLiteral("%1 Area").arg(QString::fromLatin1(areas[std::clamp(stage.gameLevel, 0, 4)]));
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Ghosts’n Goblins (USA)" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Stage %1").arg(ghostsStageName(stage.gameLevel));
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Teenage Mutant Hero Turtles" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Area %1").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Excitebike") {
+            const QString label = QStringLiteral("Selection A · Track 1");
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Lemmings" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Level %1 (select in-game)").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Stage %1").arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        const QString defaultLabel = QStringLiteral("Stage 1 (Default Start)");
+        return {QStringLiteral("TARGET: ") + defaultLabel, defaultLabel};
+    }
+
     void updateDisplay() {
         if (stage_ >= stages_.size()) return;
         const auto& stage = stages_.at(stage_);
         const auto& game = games_.at(stage.gameIndex);
+        const auto [targetHeadline, targetDetail] = targetStageDisplayFor(stage_);
+        if (targetStageLabel_) {
+            targetStageLabel_->setText(targetHeadline);
+            targetStageLabel_->setVisible(!targetHeadline.isEmpty());
+        }
         if (mode_ == RunMode::SoftcoreMedals) {
             levelLabel_->setText(QStringLiteral("SURVIVAL"));
             titleLabel_->setText(qs(game.title));
@@ -3712,59 +4165,13 @@ private:
         const bool isTetrisChallenge = mode_ == RunMode::ClassicHearts && game.title == "Tetris";
         clearButton_->setText("✳   NEXT GAME · LEVEL CLEARED   ↗");
         clearButton_->setVisible(mode_ != RunMode::SoftcoreMedals && !isTetrisChallenge);
-        if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Pac-Man") {
-            subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
-                     QString::number(game.difficulty), QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Yoshi’s Cookie") {
-            subtitleLabel_->setText(QString("%1 · round %2, stage %3 · catalog stars %4/5 (reference) · pressure %5/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel / 10 + 1),
-                     QString::number(stage.gameLevel % 10 + 1), QString::number(game.difficulty),
-                     QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Wario’s Woods") {
-            subtitleLabel_->setText(QString("%1 · round %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
-                     QString::number(game.difficulty), QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Dr. Mario") {
-            subtitleLabel_->setText(QString("%1 · level %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel),
-                     QString::number(game.difficulty), QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Super Mario Bros.") {
-            subtitleLabel_->setText(QString("%1 · World %2-%3 · catalog stars %4/5 (reference) · pressure %5/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel / 4 + 1),
-                     QString::number(stage.gameLevel % 4 + 1), QString::number(game.difficulty),
-                     QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Contra") {
-            subtitleLabel_->setText(QString("%1 · stage %2/8 · catalog stars %3/5 (reference) · pressure %4/5")
-                .arg(qs(game.console), QString::number(stage.gameLevel + 1),
-                     QString::number(game.difficulty), QString::number(stage.pressure)));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Tetris") {
+        if (mode_ != RunMode::SoftcoreMedals && game.title == "Tetris" && stage.gameLevel >= 0) {
             subtitleLabel_->setText(QString("NES · speed %1 · clear %2 lines in %3 seconds · timer/goal appear in-game")
                 .arg(stage.gameLevel).arg(tetrisGoalLines_).arg(tetrisTimeLimitSeconds_));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Lemmings") {
-            subtitleLabel_->setText(QString("Planned Lemmings level %1 · startup password/state injection is not implemented")
-                .arg(stage.gameLevel + 1));
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Zelda II: The Adventure of Link") {
-            if (const auto* spec = zelda2StageFor(stage.gameLevel)) {
-                subtitleLabel_->setText(QString("NES · %1 · %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                    .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective),
-                         QString::number(game.difficulty), QString::number(stage.pressure)));
-            } else {
-                subtitleLabel_->setText(QString("NES · Zelda II stage %1 · catalog stars %2/5 (reference) · pressure %3/5")
-                    .arg(stage.gameLevel + 1).arg(game.difficulty).arg(stage.pressure));
-            }
-        } else if (mode_ != RunMode::SoftcoreMedals && stage.gameLevel >= 0 && game.title == "Kirby’s Adventure") {
-            if (const auto* spec = kirbyStageFor(stage.gameLevel)) {
-                subtitleLabel_->setText(QString("NES · %1 · %2 · catalog stars %3/5 (reference) · pressure %4/5")
-                    .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective),
-                         QString::number(game.difficulty), QString::number(stage.pressure)));
-            } else {
-                subtitleLabel_->setText(QString("NES · Kirby’s Adventure stage %1 · catalog stars %2/5 (reference) · pressure %3/5")
-                    .arg(stage.gameLevel + 1).arg(game.difficulty).arg(stage.pressure));
-            }
         } else if (mode_ != RunMode::SoftcoreMedals) {
-            subtitleLabel_->setText(QString("%1 · catalog stars %2/5 (reference) · pressure %3/5")
-                .arg(qs(game.console), QString::number(game.difficulty), QString::number(stage.pressure)));
+            subtitleLabel_->setText(QString("%1 · %2 · catalog stars %3/5 (reference) · pressure %4/5")
+                .arg(qs(game.console), targetDetail,
+                     QString::number(game.difficulty), QString::number(stage.pressure)));
         }
         seedLabel_->setText(blindMode_ ? QStringLiteral("BLIND SEED") : "SEED  " + seed_);
         if (mode_ == RunMode::SoftcoreMedals) {
@@ -3790,13 +4197,15 @@ private:
                 "launcher", true);
             statusLabel_->setText(reason);
         };
-        if (!nativeBuildIsCurrent(game)) {
-            refuseLaunch("Native build is out of date: it was produced by an older build script or launcher. "
-                         "Use REBUILD NATIVE beside this ROM in the launcher.");
+        if (!binary.exists()) {
+            refuseLaunch(QString("Native build is missing (requires %1). Use BUILD beside this ROM in the launcher.")
+                .arg(requiredRunnerVersionFor(game)));
             return;
         }
-        if (!binary.exists()) {
-            refuseLaunch("Native build is missing. Use BUILD NATIVE beside this ROM in the launcher.");
+        if (!nativeBuildIsCurrent(game)) {
+            const QString builtVer = game.buildVersion.empty() ? QStringLiteral("older build") : qs(game.buildVersion);
+            refuseLaunch(QString("Native build needs update (%1; Retro Roulette requires %2). Use UPDATE beside this ROM in the launcher.")
+                .arg(builtVer, requiredRunnerVersionFor(game)));
             return;
         }
         QString mappingError;
@@ -3980,124 +4389,15 @@ private:
                                                       : QStringLiteral("framework default (per-frame rebasing)")),
                                    "apu");
             if (game.title == "Super Mario World") {
-                // The stages the gauntlet may play, as room numbers, in the
-                // order the game's own worlds run them. Every entry is a room
-                // that has level data: a room the game has none for falls back
-                // to $1FF, the test level, which is the screen the hosted flow
-                // used to land on. Two entries of the earlier pool did not
-                // belong to the world they were filed under, and Star World 4
-                // and four of the eight Special World levels were missing.
-                // The names are Lunar Magic's, so a support log says which
-                // level a stage was given.
-                // `difficulty` is 1..10 like the Donkey Kong Country pool's:
-                // world order, nudged for the levels that play rougher than
-                // their number and for the castles and the Special World.
-                struct SmwLevel {
-                    int number;
-                    const char *name;
-                    int difficulty;
-                };
-                static const SmwLevel kSmwLevels[] = {
-                    // Yoshi's Island
-                    {0x105, "Yoshi's Island 1", 2}, {0x106, "Yoshi's Island 2", 3},
-                    {0x103, "Yoshi's Island 3", 3}, {0x102, "Yoshi's Island 4", 4},
-                    {0x101, "Iggy's Castle", 5},
-                    // Donut Plains
-                    {0x015, "Donut Plains 1", 4}, {0x009, "Donut Plains 2", 5},
-                    {0x005, "Donut Plains 3", 5}, {0x006, "Donut Plains 4", 6},
-                    {0x00A, "Donut Secret 1", 5}, {0x10B, "Donut Secret 2", 6},
-                    {0x004, "Donut Ghost House", 4}, {0x007, "Morton's Castle", 6},
-                    // Vanilla Dome
-                    {0x11A, "Vanilla Dome 1", 5}, {0x118, "Vanilla Dome 2", 6},
-                    {0x10A, "Vanilla Dome 3", 6}, {0x119, "Vanilla Dome 4", 7},
-                    {0x107, "Vanilla Ghost House", 5}, {0x00B, "Vanilla Fortress", 7},
-                    {0x109, "Vanilla Secret 1", 6},
-                    // Twin Bridges
-                    {0x00C, "Butter Bridge 1", 6}, {0x00D, "Butter Bridge 2", 6},
-                    {0x00F, "Cheese Bridge Area", 7}, {0x011, "Soda Lake", 7},
-                    {0x00E, "Ludwig's Castle", 7},
-                    // Forest of Illusion
-                    {0x11E, "Forest of Illusion 1", 7}, {0x120, "Forest of Illusion 2", 7},
-                    {0x123, "Forest of Illusion 3", 8}, {0x11F, "Forest of Illusion 4", 8},
-                    {0x122, "Forest Secret Area", 7}, {0x11D, "Forest Ghost House", 6},
-                    {0x11B, "Red Switch Palace", 4},
-                    // Chocolate Island
-                    {0x022, "Chocolate Island 1", 8}, {0x024, "Chocolate Island 2", 8},
-                    {0x023, "Chocolate Island 3", 8}, {0x01D, "Chocolate Island 4", 9},
-                    {0x01C, "Chocolate Island 5", 9}, {0x021, "Choco-Ghost House", 7},
-                    {0x01B, "Chocolate Fortress", 9}, {0x117, "Chocolate Secret", 9},
-                    {0x01A, "Wendy's Castle", 9},
-                    // Valley of Bowser
-                    {0x116, "Valley of Bowser 1", 8}, {0x115, "Valley of Bowser 2", 9},
-                    {0x113, "Valley of Bowser 3", 9}, {0x10F, "Valley of Bowser 4", 9},
-                    {0x114, "Valley Ghost House", 8}, {0x111, "Valley Fortress", 9},
-                    {0x110, "Larry's Castle", 10},
-                    // Star World
-                    {0x134, "Star World 1", 7}, {0x130, "Star World 2", 7},
-                    {0x132, "Star World 3", 8}, {0x135, "Star World 4", 8},
-                    {0x136, "Star World 5", 9},
-                    // Special World
-                    {0x125, "Funky", 10}, {0x126, "Outrageous", 10}, {0x127, "Mondo", 10},
-                    {0x128, "Groovy", 10}, {0x12A, "Gnarly", 10}, {0x12B, "Tubular", 10},
-                    {0x12C, "Way Cool", 10}, {0x12D, "Awesome", 10}
-                };
-                constexpr int kCount = sizeof(kSmwLevels) / sizeof(kSmwLevels[0]);
-                static QSet<int> s_usedSmwLevels;
-                if (stage_ == 0) {
-                    s_usedSmwLevels.clear();
-                }
-                /* Same weighted draw as the Donkey Kong Country pool: the run
-                 * opens on the easy end of the world order and finishes on the
-                 * hard end, and a level is still only played once until the
-                 * pool runs out. */
-                const auto pickSmwLevel = [&](qsizetype stageIndex) {
-                    QVector<int> candidates;
-                    for (int i = 0; i < kCount; ++i) {
-                        if (!s_usedSmwLevels.contains(kSmwLevels[i].number)) {
-                            candidates.push_back(i);
-                        }
-                    }
-                    if (candidates.isEmpty()) {
-                        s_usedSmwLevels.clear();
-                        for (int i = 0; i < kCount; ++i) {
-                            candidates.push_back(i);
-                        }
-                    }
-                    const LevelDifficultyRamp ramp =
-                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
-                    double total = 0.0;
-                    QVector<double> weights;
-                    weights.reserve(candidates.size());
-                    for (const int i : candidates) {
-                        const double weight = levelDifficultyWeight(kSmwLevels[i].difficulty, ramp);
-                        weights.push_back(weight);
-                        total += weight;
-                    }
-                    double roll = QRandomGenerator::global()->generateDouble() * total;
-                    int chosen = candidates.last();
-                    for (qsizetype i = 0; i < candidates.size(); ++i) {
-                        roll -= weights.at(i);
-                        if (roll <= 0.0) {
-                            chosen = candidates.at(i);
-                            break;
-                        }
-                    }
-                    const int picked = kSmwLevels[chosen].number;
-                    s_usedSmwLevels.insert(picked);
-                    return picked;
-                };
-                int targetLevel = pickSmwLevel(stage_);
-                if (stage_ == 0) {
-                    targetLevel = avoidRepeatedOpening(
-                        targetLevel, "smw/lastOpening",
-                        [&]() { return pickSmwLevel(stage_); });
-                }
+                int count = 0;
+                const auto* levels = smwLevelsTable(count);
+                const int targetLevel = ensureResolvedStageTarget(stage_);
                 int targetDifficulty = 0;
-                const char *targetName = "";
-                for (int i = 0; i < kCount; ++i) {
-                    if (kSmwLevels[i].number == targetLevel) {
-                        targetDifficulty = kSmwLevels[i].difficulty;
-                        targetName = kSmwLevels[i].name;
+                const char* targetName = "";
+                for (int i = 0; i < count; ++i) {
+                    if (levels[i].id == targetLevel) {
+                        targetDifficulty = levels[i].difficulty;
+                        targetName = levels[i].name;
                         break;
                     }
                 }
@@ -4117,126 +4417,21 @@ private:
                     gameEnvironment.insert(QStringLiteral("RR_SMW_AUTO_ADVANCE"),
                                            QStringLiteral("1"));
                 }
-                // Lives are the game's own counter, not the run's hearts: the
-                // hosted flow writes three once, on the run's first map field,
-                // and then a death is a death. RR_SMW_LIVES overrides the count
-                // from the environment for anyone tuning it by hand.
             } else if (game.title == "Donkey Kong Country") {
-                // DKC's level a stage plays is an ENTRANCE ID, the byte the
-                // loader reads from $7E:003E. The forty below are the game's
-                // own, taken from the disassembly's !Define_DKC1_EntranceID_*
-                // constants (Yoshifanatic1/Donkey-Kong-Country-1-Disassembly,
-                // Misc_Defines_DKC1.asm) -- not from the bonus rooms, the
-                // "from Save" restarts, the Cranky's Cabin / Funky's Flights /
-                // Candy's Save Point buildings or the debug rooms, which share
-                // the same 8-bit space and would load a room whose exit is not
-                // the level's exit. World and number are the game's own.
-                // `difficulty` is 1..10: one weight for how hard the level is
-                // to get through with the lives a hosted stage starts with.
-                // Plain world order, nudged for the levels that play rougher
-                // than their number (mine carts, water, darkness) and for the
-                // bosses, which are short but unforgiving.
-                struct DkcLevel {
-                    int entrance;
-                    const char *name;
-                    int difficulty;
-                };
-                static const DkcLevel kDkcLevels[] = {
-                    // Kongo Jungle
-                    {0x16, "1-1 Jungle Hijinxs", 2}, {0x0C, "1-2 Ropey Rampage", 3},
-                    {0x01, "1-4 Reptile Rumble", 4}, {0xBF, "1-5 Coral Capers", 5},
-                    {0x17, "1-7 Barrel Cannon Canyon", 5}, {0xE0, "1-9 Very Gnawty's Lair", 6},
-                    // Monkey Mines
-                    {0xD9, "2-1 Winky's Walkway", 4}, {0x2E, "2-2 Mine Cart Carnage", 6},
-                    {0x07, "2-3 Bouncy Bonanza", 4}, {0x31, "2-4 Stop & Go Station", 5},
-                    {0x42, "2-7 Millstone Mayhem", 6}, {0xE1, "2-9 Necky's Nuts", 6},
-                    // Vine Valley
-                    {0xA5, "3-1 Vulture Culture", 5}, {0xA4, "3-2 Tree Top Town", 6},
-                    {0xD0, "3-4 Forest Frenzy", 6}, {0x43, "3-5 Temple Tempest", 7},
-                    {0x0D, "3-7 Orang-utan Gang", 7}, {0xDE, "3-9 Clam City", 7},
-                    {0xE5, "3-10 Bumble B Rumble", 7},
-                    // Gorilla Glacier
-                    {0x24, "4-1 Snow Barrel Blast", 7}, {0x6D, "4-2 Slip Slide Ride", 8},
-                    {0xA7, "4-3 Ice Age Alley", 8}, {0x3E, "4-4 Croctopus Chase", 8},
-                    {0x14, "4-6 Torchlight Trouble", 8}, {0xCE, "4-9 Rope Bridge Rumble", 8},
-                    {0xE2, "4-10 Really Gnawty Rampage", 8},
-                    // Kremkroc Industries Inc.
-                    {0x40, "5-1 Oil Drum Alley", 8}, {0x2F, "5-2 Trick Track Trek", 8},
-                    {0x18, "5-3 Elevator Antics", 8}, {0x22, "5-4 Poison Pond", 9},
-                    {0x27, "5-6 Mine Cart Madness", 9}, {0x41, "5-8 Blackout Basement", 9},
-                    {0xE3, "5-9 Boss Dumb Drum", 9},
-                    // Chimp Caverns
-                    {0x30, "6-1 Tanked Up Trouble", 9}, {0x12, "6-2 Manic Mincers", 9},
-                    {0x0A, "6-3 Misty Mine", 9}, {0x36, "6-5 Loopy Lights", 9},
-                    {0x2B, "6-7 Platform Perils", 10}, {0xE4, "6-9 Necky's Revenge", 9},
-                    // Gangplank Galleon
-                    {0x68, "7-1 Gangplank Galleon", 10}
-                };
-                constexpr int kCount = sizeof(kDkcLevels) / sizeof(kDkcLevels[0]);
-                static QSet<int> s_usedDkcLevels;
-                if (stage_ == 0) {
-                    s_usedDkcLevels.clear();
-                }
-                /* Both this picker and the Super Mario World one draw from a
-                 * flat list of levels against the difficulty the run is asking
-                 * for; see levelDifficultyRamp above. */
-                const auto pickDkcLevel = [&](qsizetype stageIndex) {
-                    QVector<int> candidates;
-                    for (int i = 0; i < kCount; ++i) {
-                        if (!s_usedDkcLevels.contains(kDkcLevels[i].entrance)) candidates.push_back(i);
-                    }
-                    if (candidates.isEmpty()) {
-                        s_usedDkcLevels.clear();
-                        for (int i = 0; i < kCount; ++i) candidates.push_back(i);
-                    }
-                    const LevelDifficultyRamp ramp =
-                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
-                    double total = 0.0;
-                    QVector<double> weights;
-                    weights.reserve(candidates.size());
-                    for (const int i : candidates) {
-                        const double weight = levelDifficultyWeight(kDkcLevels[i].difficulty, ramp);
-                        weights.push_back(weight);
-                        total += weight;
-                    }
-                    double roll = QRandomGenerator::global()->generateDouble() * total;
-                    int chosen = candidates.last();
-                    for (qsizetype i = 0; i < candidates.size(); ++i) {
-                        roll -= weights.at(i);
-                        if (roll <= 0.0) {
-                            chosen = candidates.at(i);
-                            break;
-                        }
-                    }
-                    const int picked = kDkcLevels[chosen].entrance;
-                    s_usedDkcLevels.insert(picked);
-                    return picked;
-                };
-                int targetLevel = pickDkcLevel(stage_);
-                if (stage_ == 0) {
-                    targetLevel = avoidRepeatedOpening(
-                        targetLevel, "dkc/lastOpening",
-                        [&]() { return pickDkcLevel(stage_); });
-                }
-                const char *targetName = "";
+                int count = 0;
+                const auto* levels = dkcLevelsTable(count);
+                const int targetLevel = ensureResolvedStageTarget(stage_);
+                const char* targetName = "";
                 int targetDifficulty = 0;
-                for (int i = 0; i < kCount; ++i) {
-                    if (kDkcLevels[i].entrance == targetLevel) {
-                        targetName = kDkcLevels[i].name;
-                        targetDifficulty = kDkcLevels[i].difficulty;
+                for (int i = 0; i < count; ++i) {
+                    if (levels[i].id == targetLevel) {
+                        targetName = levels[i].name;
+                        targetDifficulty = levels[i].difficulty;
                         break;
                     }
                 }
                 gameEnvironment.insert(QStringLiteral("RR_DKC_TARGET_LEVEL"),
                                        QString::number(targetLevel, 16));
-                // One drawn stage per process. When the module reports the
-                // clear, this side ends the game and moves the run on -- the
-                // next game, or the next drawn Donkey Kong Country stage, which
-                // is shown in the launcher and started from there. Nothing is
-                // ever started over the exit sequence of the stage just played
-                // ("i think at the end i got sent into another level. Dont do
-                // that"), and because the launcher draws the stage, the run
-                // never plays one it did not draw.
                 if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
                     gameEnvironment.insert(QStringLiteral("RR_DKC_AUTO_ADVANCE"),
                                            QStringLiteral("1"));
@@ -4252,18 +4447,6 @@ private:
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
-                // Zero-based draw. The hosted module preserves normal menu
-                // navigation, then answers the observed $0082 setup selector
-                // reads without altering boot RAM or the cartridge image.
-                // Index zero leaves the game entirely in charge of its start.
-                static const char* const kTmnt4Stages[] = {
-                    "Big Apple, 3 A.M.", "Alleycat Blues", "Sewer Surfin'",
-                    "Technodrome: Let's Kick Shell!",
-                    "Prehistoric Turtlesaurus", "Skull and Crossbones",
-                    "Bury My Shell at Wounded Knee", "Neon Night-Riders",
-                    "Starbase: Where No Turtle Has Gone Before",
-                    "Technodrome: The Final Shell Shock"
-                };
                 const int stageIndex = stage.gameLevel >= 0 && stage.gameLevel <= 9
                     ? stage.gameLevel : -1;
                 if (stageIndex >= 0) {
@@ -4275,16 +4458,11 @@ private:
                     }
                     writeDiagnosticMessage(QStringLiteral(
                         "TMNT IV random scene: %1 (%2/10, index %3, gauntlet %4/%5)%6")
-                                               .arg(QString::fromLatin1(kTmnt4Stages[stageIndex]))
+                                               .arg(tmnt4StageName(stageIndex))
                                                .arg(stageIndex + 1)
                                                .arg(stageIndex)
                                                .arg(stage_ + 1)
                                                .arg(stages_.size())
-                                               // Scene 1 is the start the game
-                                               // gives anyway, so a draw of
-                                               // index 0 has nothing to change
-                                               // and says so, instead of looking
-                                               // like the feature failed.
                                                .arg(stageIndex == 0
                                                         ? QStringLiteral(" — the game's own start")
                                                         : QString()));
@@ -4293,126 +4471,15 @@ private:
                         "TMNT IV stage: none drawn; the game's own start is used"));
                 }
             } else if (game.title == "Super Mario World 2: Yoshi’s Island") {
-                struct YiLevel {
-                    int stageId;
-                    const char *name;
-                    int difficulty;
-                };
-                static const YiLevel kYiLevels[] = {
-                    // World 1
-                    {0x00, "1-1 Make Eggs, Throw Eggs", 1},
-                    {0x01, "1-2 Watch Out Below!", 2},
-                    {0x02, "1-3 The Cave Of Chomp Rock", 2},
-                    {0x03, "1-4 Burt The Bashful's Fort", 4},
-                    {0x04, "1-5 Hop! Hop! Donut Lifts", 3},
-                    {0x05, "1-6 Shy-Guys On Stilts", 3},
-                    {0x06, "1-7 Touch Fuzzy, Get Dizzy", 3},
-                    {0x07, "1-8 Salvo The Slime's Castle", 5},
-                    {0x08, "1-Extra Poochy Ain't Stupid", 6},
-                    // World 2
-                    {0x0C, "2-1 Visit Koopa And Para-Koopa", 3},
-                    {0x0D, "2-2 The Baseball Boys", 4},
-                    {0x0E, "2-3 What's Gusty Taste Like?", 4},
-                    {0x0F, "2-4 Bigger Boo's Fort", 5},
-                    {0x10, "2-5 Watch Out For Lakitu", 5},
-                    {0x11, "2-6 The Cave Of The Mystery Maze", 5},
-                    {0x12, "2-7 Lakitu's Wall", 5},
-                    {0x13, "2-8 The Potted Ghost's Castle", 6},
-                    {0x14, "2-Extra Hit That Switch!!", 7},
-                    // World 3
-                    {0x18, "3-1 Welcome To Monkey World!", 5},
-                    {0x19, "3-2 Jungle Rhythm...", 5},
-                    {0x1A, "3-3 Nep-Enuts' Domain", 6},
-                    {0x1B, "3-4 Prince Froggy's Fort", 6},
-                    {0x1C, "3-5 Jammin' Through The Trees", 6},
-                    {0x1D, "3-6 The Cave Of Harry Hedgehog", 6},
-                    {0x1E, "3-7 Monkeys' Favorite Lake", 7},
-                    {0x1F, "3-8 Naval Piranha's Castle", 7},
-                    {0x20, "3-Extra More Monkey Madness", 8},
-                    // World 4
-                    {0x24, "4-1 GO! GO! MARIO!!", 6},
-                    {0x25, "4-2 The Cave Of The Lakitus", 7},
-                    {0x26, "4-3 Don't Look Back!", 7},
-                    {0x27, "4-4 Marching Milde's Fort", 7},
-                    {0x28, "4-5 Chomp Rock Zone", 7},
-                    {0x29, "4-6 Lake Shore Paradise", 7},
-                    {0x2A, "4-7 Ride Like The Wind", 8},
-                    {0x2B, "4-8 Hookbill The Koopa's Castle", 8},
-                    {0x2C, "4-Extra The Impossible? Maze", 9},
-                    // World 5
-                    {0x30, "5-1 BLIZZARD!!!", 7},
-                    {0x31, "5-2 Ride The Ski Lifts", 8},
-                    {0x32, "5-3 Danger - Icy Conditions Ahead", 8},
-                    {0x33, "5-4 Sluggy The Unshaven's Fort", 8},
-                    {0x34, "5-5 Goonie Rides!", 8},
-                    {0x35, "5-6 Welcome To Cloud World", 8},
-                    {0x36, "5-7 Shifting Platforms Ahead", 9},
-                    {0x37, "5-8 Raphael The Raven's Castle", 9},
-                    {0x38, "5-Extra Kamek's Revenge", 10},
-                    // World 6
-                    {0x3C, "6-1 Scary Skeleton Goonies!", 8},
-                    {0x3D, "6-2 The Cave Of The Bandits", 9},
-                    {0x3E, "6-3 Beware The Spinning Logs", 9},
-                    {0x3F, "6-4 Tap-Tap The Red Nose's Fort", 9},
-                    {0x40, "6-5 The Very Loooooong Cave", 9},
-                    {0x41, "6-6 The Deep, Underground Maze", 9},
-                    {0x42, "6-7 KEEP MOVING!!!!", 10},
-                    {0x43, "6-8 King Bowser's Castle", 10},
-                    {0x44, "6-Extra Castles - Masterpiece Set", 10}
-                };
-                constexpr int kCount = sizeof(kYiLevels) / sizeof(kYiLevels[0]);
-                static QSet<int> s_usedYiLevels;
-                if (stage_ == 0) {
-                    s_usedYiLevels.clear();
-                }
-                const auto pickYiLevel = [&](qsizetype stageIndex) {
-                    QVector<int> candidates;
-                    for (int i = 0; i < kCount; ++i) {
-                        if (!s_usedYiLevels.contains(kYiLevels[i].stageId)) {
-                            candidates.push_back(i);
-                        }
-                    }
-                    if (candidates.isEmpty()) {
-                        s_usedYiLevels.clear();
-                        for (int i = 0; i < kCount; ++i) {
-                            candidates.push_back(i);
-                        }
-                    }
-                    const LevelDifficultyRamp ramp =
-                        levelDifficultyRamp(stageIndex, stages_.size(), runSettings_.rampStyle);
-                    double total = 0.0;
-                    QVector<double> weights;
-                    weights.reserve(candidates.size());
-                    for (const int i : candidates) {
-                        const double weight = levelDifficultyWeight(kYiLevels[i].difficulty, ramp);
-                        weights.push_back(weight);
-                        total += weight;
-                    }
-                    double roll = QRandomGenerator::global()->generateDouble() * total;
-                    int chosen = candidates.last();
-                    for (qsizetype i = 0; i < candidates.size(); ++i) {
-                        roll -= weights.at(i);
-                        if (roll <= 0.0) {
-                            chosen = candidates.at(i);
-                            break;
-                        }
-                    }
-                    const int picked = kYiLevels[chosen].stageId;
-                    s_usedYiLevels.insert(picked);
-                    return picked;
-                };
-                int targetLevel = pickYiLevel(stage_);
-                if (stage_ == 0) {
-                    targetLevel = avoidRepeatedOpening(
-                        targetLevel, "yi/lastOpening",
-                        [&]() { return pickYiLevel(stage_); });
-                }
+                int count = 0;
+                const auto* levels = yiLevelsTable(count);
+                const int targetLevel = ensureResolvedStageTarget(stage_);
                 int targetDifficulty = 0;
-                const char *targetName = "";
-                for (int i = 0; i < kCount; ++i) {
-                    if (kYiLevels[i].stageId == targetLevel) {
-                        targetDifficulty = kYiLevels[i].difficulty;
-                        targetName = kYiLevels[i].name;
+                const char* targetName = "";
+                for (int i = 0; i < count; ++i) {
+                    if (levels[i].id == targetLevel) {
+                        targetDifficulty = levels[i].difficulty;
+                        targetName = levels[i].name;
                         break;
                     }
                 }
@@ -4577,6 +4644,7 @@ private:
             reopenButton_->hide();
             levelLabel_->setText(QStringLiteral("LEVEL %1 / %2").arg(goal_, 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')));
             titleLabel_->setText("RUN COMPLETE ✳");
+            if (targetStageLabel_) targetStageLabel_->hide();
             subtitleLabel_->setText(blindMode_
                 ? QString("All %1 levels cleared. Blind run complete.").arg(goal_)
                 : QString("All %1 levels cleared. Seed %2").arg(goal_).arg(seed_));
@@ -4608,6 +4676,7 @@ private:
         reopenButton_->hide();
         levelLabel_->setText(QStringLiteral("RUN OVER"));
         titleLabel_->setText(heading);
+        if (targetStageLabel_) targetStageLabel_->hide();
         subtitleLabel_->setText(detail);
         statusLabel_->setText("Run over · restart from the launcher.");
         clearButton_->setEnabled(false);
@@ -4814,7 +4883,12 @@ private:
     QByteArray triageCarry_;
     QByteArray completionCarry_;
     QLabel* titleLabel_ = nullptr;
+    QLabel* targetStageLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
+    std::unordered_map<std::size_t, int> resolvedSnesTargets_;
+    QSet<int> usedSmwLevels_;
+    QSet<int> usedDkcLevels_;
+    QSet<int> usedYiLevels_;
     QLabel* seedLabel_ = nullptr;
     HeartsWidget* heartsWidget_ = nullptr;
     QLabel* medalLabel_ = nullptr;
@@ -5082,6 +5156,365 @@ enum GameColumn {
     GameColumnCount
 };
 
+class CompileManagerWindow final : public QDialog {
+public:
+    struct BuildEntry {
+        int tabId = 0;
+        std::string gameId;
+        QString gameTitle;
+        bool decompileOnly = false;
+        bool running = false;
+        bool finished = false;
+        bool succeeded = false;
+        QWidget* page = nullptr;
+        QLabel* headingLabel = nullptr;
+        QLabel* stateBadge = nullptr;
+        QPlainTextEdit* outputView = nullptr;
+        QPushButton* actionButton = nullptr;
+        QPointer<QProcess> process;
+    };
+
+    explicit CompileManagerWindow(QWidget* parent = nullptr) : QDialog(parent) {
+        setWindowTitle("Retro Roulette · Native Compiles");
+        resize(860, 560);
+        setMinimumSize(680, 420);
+        setStyleSheet(
+            "QDialog{background:#141e2d;color:#f4f1e9;}"
+            "QLabel{color:#f4f1e9;}");
+
+        auto* root = new QVBoxLayout(this);
+        root->setContentsMargins(14, 12, 14, 12);
+        root->setSpacing(10);
+
+        auto* headerBar = new QFrame;
+        headerBar->setStyleSheet("QFrame{background:#1b2838;border:1px solid #2b3f56;border-radius:0;}");
+        auto* headerLayout = new QHBoxLayout(headerBar);
+        headerLayout->setContentsMargins(12, 8, 12, 8);
+        headerLayout->setSpacing(10);
+
+        auto* titleCol = new QVBoxLayout;
+        titleCol->setSpacing(2);
+        auto* titleLbl = new QLabel("NATIVE COMPILE QUEUE");
+        titleLbl->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:.9px;color:#f4f1e9;border:0;");
+        summaryLabel_ = new QLabel("Idle · no active builds");
+        summaryLabel_->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
+        titleCol->addWidget(titleLbl);
+        titleCol->addWidget(summaryLabel_);
+        headerLayout->addLayout(titleCol, 1);
+
+        auto* concurrencyLbl = new QLabel("SIMULTANEOUS:");
+        concurrencyLbl->setStyleSheet("color:#aeb9c8;font:10px sans-serif;font-weight:700;letter-spacing:.4px;border:0;");
+        maxSimultaneousSpin_ = new QSpinBox;
+        maxSimultaneousSpin_->setRange(1, kMaxSimultaneousBuilds);
+        maxSimultaneousSpin_->setValue(1);
+        maxSimultaneousSpin_->setToolTip("Maximum native builds allowed to compile at the same time (1 to 8). Higher values use more CPU and memory.");
+        styleCompactNumber(maxSimultaneousSpin_, 62, 11);
+        connect(maxSimultaneousSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+            if (suppressConcurrencySignal_) return;
+            if (onConcurrencyChanged) onConcurrencyChanged(value);
+            updateSummary();
+        });
+
+        clearFinishedButton_ = new QPushButton("CLEAR FINISHED");
+        clearFinishedButton_->setObjectName("secondary");
+        clearFinishedButton_->setMinimumHeight(32);
+        clearFinishedButton_->setEnabled(false);
+        connect(clearFinishedButton_, &QPushButton::clicked, this, [this] { clearFinishedTabs(); });
+
+        auto* hideBtn = new QPushButton("HIDE");
+        hideBtn->setObjectName("secondary");
+        hideBtn->setMinimumHeight(32);
+        hideBtn->setToolTip("Hide this window while builds continue running in the background.");
+        connect(hideBtn, &QPushButton::clicked, this, [this] { hide(); });
+
+        headerLayout->addWidget(concurrencyLbl);
+        headerLayout->addWidget(maxSimultaneousSpin_);
+        headerLayout->addWidget(clearFinishedButton_);
+        headerLayout->addWidget(hideBtn);
+        root->addWidget(headerBar);
+
+        tabs_ = new QTabWidget;
+        tabs_->setTabsClosable(true);
+        tabs_->setMovable(false);
+        tabs_->setDocumentMode(true);
+        tabs_->tabBar()->setExpanding(false);
+        connect(tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
+            requestCloseTabAt(index);
+        });
+        root->addWidget(tabs_, 1);
+
+        emptyLabel_ = new QLabel("No build tabs open yet. Click BUILD, UPDATE, UPDATE OUTDATED, or BUILD ALL in the main library to start compiling.");
+        emptyLabel_->setWordWrap(true);
+        emptyLabel_->setAlignment(Qt::AlignCenter);
+        emptyLabel_->setStyleSheet("color:#8f9fb2;font-size:12px;padding:24px;background:#182436;border:1px solid #283a50;");
+        root->addWidget(emptyLabel_, 1);
+
+        updateSummary();
+    }
+
+    std::function<void(int)> onConcurrencyChanged;
+    std::function<void()> onStateChanged;
+
+    void setMaxSimultaneous(int count) {
+        const int clamped = std::clamp(count, 1, kMaxSimultaneousBuilds);
+        if (maxSimultaneousSpin_ && maxSimultaneousSpin_->value() != clamped) {
+            suppressConcurrencySignal_ = true;
+            maxSimultaneousSpin_->setValue(clamped);
+            suppressConcurrencySignal_ = false;
+        }
+        updateSummary();
+    }
+
+    int maxSimultaneous() const {
+        return maxSimultaneousSpin_ ? maxSimultaneousSpin_->value() : 1;
+    }
+
+    void setQueuedCount(int queued) {
+        queuedCount_ = std::max(0, queued);
+        updateSummary();
+    }
+
+    int activeCount() const {
+        int active = 0;
+        for (const auto& entry : entries_) {
+            if (entry.running) ++active;
+        }
+        return active;
+    }
+
+    bool isGameBuilding(const std::string& gameId) const {
+        for (const auto& entry : entries_) {
+            if (entry.gameId == gameId && entry.running) return true;
+        }
+        return false;
+    }
+
+    bool focusRunningOrFinishedGame(const std::string& gameId) {
+        for (const auto& entry : entries_) {
+            if (entry.gameId == gameId && entry.running && entry.page) {
+                const int idx = tabs_->indexOf(entry.page);
+                if (idx >= 0) {
+                    tabs_->setCurrentIndex(idx);
+                    showAndRaise();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void showAndRaise() {
+        show();
+        raise();
+        activateWindow();
+    }
+
+    int createTab(const std::string& gameId, const QString& gameTitle, bool decompileOnly,
+                  const QString& explanationText, bool showWindow) {
+        BuildEntry entry;
+        entry.tabId = nextTabId_++;
+        entry.gameId = gameId;
+        entry.gameTitle = gameTitle;
+        entry.decompileOnly = decompileOnly;
+        entry.running = true;
+
+        entry.page = new QWidget;
+        auto* layout = new QVBoxLayout(entry.page);
+        layout->setContentsMargins(12, 10, 12, 10);
+        layout->setSpacing(8);
+
+        auto* topRow = new QHBoxLayout;
+        topRow->setSpacing(8);
+        entry.headingLabel = new QLabel((decompileOnly ? QStringLiteral("Generating C · ") : QStringLiteral("Compiling · ")) + gameTitle);
+        entry.headingLabel->setStyleSheet("font-weight:700;font-size:13px;color:#f4f1e9;");
+        entry.stateBadge = new QLabel("RUNNING");
+        entry.stateBadge->setStyleSheet("background:#263950;color:#c5f36b;border:1px solid #3c5674;padding:3px 9px;font:10px sans-serif;font-weight:800;letter-spacing:.6px;");
+        entry.actionButton = new QPushButton("CANCEL BUILD");
+        entry.actionButton->setObjectName("secondary");
+        entry.actionButton->setMinimumHeight(28);
+        topRow->addWidget(entry.headingLabel, 1);
+        topRow->addWidget(entry.stateBadge);
+        topRow->addWidget(entry.actionButton);
+        layout->addLayout(topRow);
+
+        auto* explanation = new QLabel(explanationText);
+        explanation->setWordWrap(true);
+        explanation->setStyleSheet("color:#9eb0c4;font-size:10px;");
+        layout->addWidget(explanation);
+
+        entry.outputView = new QPlainTextEdit;
+        entry.outputView->setReadOnly(true);
+        entry.outputView->setStyleSheet("background:#111b29;color:#b5dc83;font:10px monospace;border:1px solid #31465d;");
+        layout->addWidget(entry.outputView, 1);
+
+        const int tabId = entry.tabId;
+        connect(entry.actionButton, &QPushButton::clicked, this, [this, tabId] {
+            if (auto* found = findEntry(tabId)) {
+                const int idx = tabs_->indexOf(found->page);
+                if (idx >= 0) requestCloseTabAt(idx);
+            }
+        });
+
+        const int index = tabs_->addTab(entry.page, QStringLiteral("● ") + shortTabTitle(gameTitle));
+        tabs_->setTabToolTip(index, gameTitle);
+        tabs_->setCurrentIndex(index);
+        entries_.push_back(std::move(entry));
+        updateSummary();
+        if (showWindow) showAndRaise();
+        return tabId;
+    }
+
+    void attachProcess(int tabId, QProcess* process) {
+        if (auto* entry = findEntry(tabId)) {
+            entry->process = process;
+            if (process && entry->page) process->setParent(entry->page);
+        }
+    }
+
+    void appendOutput(int tabId, const QString& text) {
+        if (text.isEmpty()) return;
+        if (auto* entry = findEntry(tabId)) {
+            if (entry->outputView) entry->outputView->appendPlainText(text);
+        }
+    }
+
+    QString outputText(int tabId) const {
+        for (const auto& entry : entries_) {
+            if (entry.tabId == tabId && entry.outputView) return entry.outputView->toPlainText();
+        }
+        return QString();
+    }
+
+    void finishTab(int tabId, bool success, const QString& summaryLine) {
+        auto* entry = findEntry(tabId);
+        if (!entry) return;
+        entry->running = false;
+        entry->finished = true;
+        entry->succeeded = success;
+        if (entry->outputView && !summaryLine.isEmpty()) {
+            entry->outputView->appendPlainText(QStringLiteral("\n") + summaryLine);
+        }
+        if (entry->stateBadge) {
+            entry->stateBadge->setText(success ? QStringLiteral("READY") : QStringLiteral("FAILED"));
+            entry->stateBadge->setStyleSheet(success
+                ? QStringLiteral("background:#1e372c;color:#c5f36b;border:1px solid #37654a;padding:3px 9px;font:10px sans-serif;font-weight:800;letter-spacing:.6px;")
+                : QStringLiteral("background:#3c2026;color:#ff8f9b;border:1px solid #6b333d;padding:3px 9px;font:10px sans-serif;font-weight:800;letter-spacing:.6px;"));
+        }
+        if (entry->actionButton) {
+            entry->actionButton->setText(QStringLiteral("CLOSE TAB"));
+        }
+        const int idx = entry->page ? tabs_->indexOf(entry->page) : -1;
+        if (idx >= 0) {
+            tabs_->setTabText(idx, (success ? QStringLiteral("✓ ") : QStringLiteral("✗ ")) + shortTabTitle(entry->gameTitle));
+        }
+        updateSummary();
+    }
+
+    void stopAllBuilds() {
+        for (auto& entry : entries_) {
+            if (entry.process && entry.process->state() != QProcess::NotRunning) {
+                entry.process->terminate();
+                if (!entry.process->waitForFinished(1000)) entry.process->kill();
+            }
+            entry.running = false;
+        }
+        updateSummary();
+    }
+
+protected:
+    void closeEvent(QCloseEvent* event) override {
+        hide();
+        event->ignore();
+    }
+
+private:
+    static QString shortTabTitle(const QString& title) {
+        return title.size() > 22 ? title.left(20) + QStringLiteral("…") : title;
+    }
+
+    BuildEntry* findEntry(int tabId) {
+        for (auto& entry : entries_) {
+            if (entry.tabId == tabId) return &entry;
+        }
+        return nullptr;
+    }
+
+    void requestCloseTabAt(int index) {
+        QWidget* page = tabs_->widget(index);
+        if (!page) return;
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            auto& entry = entries_[i];
+            if (entry.page != page) continue;
+            if (entry.running) {
+                const auto answer = QMessageBox::question(
+                    this, "Cancel active build",
+                    QString("Cancel the active build for %1?").arg(entry.gameTitle),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                if (answer != QMessageBox::Yes) return;
+                if (entry.process && entry.process->state() != QProcess::NotRunning) {
+                    entry.process->terminate();
+                    if (!entry.process->waitForFinished(1000)) entry.process->kill();
+                }
+                entry.running = false;
+            }
+            tabs_->removeTab(index);
+            page->deleteLater();
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+        updateSummary();
+    }
+
+    void clearFinishedTabs() {
+        for (int i = tabs_->count() - 1; i >= 0; --i) {
+            QWidget* page = tabs_->widget(i);
+            for (std::size_t j = 0; j < entries_.size(); ++j) {
+                if (entries_[j].page == page && !entries_[j].running) {
+                    tabs_->removeTab(i);
+                    page->deleteLater();
+                    entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(j));
+                    break;
+                }
+            }
+        }
+        updateSummary();
+    }
+
+    void updateSummary() {
+        int running = 0;
+        int finished = 0;
+        for (const auto& entry : entries_) {
+            if (entry.running) ++running;
+            else ++finished;
+        }
+        const bool hasTabs = !entries_.empty();
+        if (tabs_) tabs_->setVisible(hasTabs);
+        if (emptyLabel_) emptyLabel_->setVisible(!hasTabs);
+        if (clearFinishedButton_) clearFinishedButton_->setEnabled(finished > 0);
+        if (summaryLabel_) {
+            if (running == 0 && queuedCount_ == 0 && finished == 0) {
+                summaryLabel_->setText("Idle · no active builds");
+            } else {
+                summaryLabel_->setText(QString("%1 running · %2 queued · %3 finished tab%4 (max %5 simultaneous)")
+                    .arg(running).arg(queuedCount_).arg(finished)
+                    .arg(finished == 1 ? QStringLiteral("") : QStringLiteral("s"))
+                    .arg(maxSimultaneous()));
+            }
+        }
+        if (onStateChanged) onStateChanged();
+    }
+
+    std::vector<BuildEntry> entries_;
+    int nextTabId_ = 1;
+    int queuedCount_ = 0;
+    bool suppressConcurrencySignal_ = false;
+    QLabel* summaryLabel_ = nullptr;
+    QSpinBox* maxSimultaneousSpin_ = nullptr;
+    QPushButton* clearFinishedButton_ = nullptr;
+    QTabWidget* tabs_ = nullptr;
+    QLabel* emptyLabel_ = nullptr;
+};
+
 class MainWindow final : public QMainWindow {
 public:
     MainWindow() {
@@ -5136,6 +5569,9 @@ protected:
         if (isVisible() && !isMinimized() && !isMaximized()) {
             saveRememberedWindowPos("mainPos", windowPlacementStore().mainPos, pos());
         }
+        if (compileManager_) {
+            compileManager_->stopAllBuilds();
+        }
         if (activeRun_) {
             activeRun_->close();
         }
@@ -5150,15 +5586,14 @@ public:
             ? QStringLiteral("Native build worker initializing a full-library queue")
             : QString("Native build worker initializing game %1").arg(gameId), "native-build");
         nativeBuildWorkerMode_ = true;
-        nativeBuildWorkerDecompileOnly_ = decompileOnly;
-        nativeBuildMode_ = 0; // Keep a one-click full-library build within ordinary memory limits.
-        buildAllIds_.clear();
+        maxSimultaneousBuilds_ = 1; // Keep a one-click full-library worker build within ordinary memory limits.
+        buildQueue_.clear();
         if (buildAll) {
-            for (const auto& game : games_) buildAllIds_.push_back(game.id);
+            for (const auto& game : games_) buildQueue_.push_back({game.id, decompileOnly});
         } else if (findGame(ss(gameId))) {
-            buildAllIds_.push_back(ss(gameId));
+            buildQueue_.push_back({ss(gameId), decompileOnly});
         }
-        if (buildAllIds_.empty()) {
+        if (buildQueue_.empty()) {
             writeDiagnosticMessage(buildAll ? "Native build worker found no installed games."
                                             : "Native build worker could not find the requested game.", "native-build", true);
             qCritical().noquote() << (buildAll ? "No installed games are available to build."
@@ -5166,13 +5601,12 @@ public:
             QCoreApplication::exit(1);
             return;
         }
-        writeDiagnosticMessage(QString("Native build queue contains %1 game(s)").arg(buildAllIds_.size()), "native-build");
+        writeDiagnosticMessage(QString("Native build queue contains %1 game(s)").arg(buildQueue_.size()), "native-build");
         buildAllFailures_.clear();
-        buildAllIndex_ = 0;
+        batchSummaryPending_ = true;
         buildAllActive_ = 0;
-        buildAllRunning_ = true;
-        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(false);
-        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
+        updateBuildButtonsState();
+        QTimer::singleShot(0, this, [this] { pumpBuildQueue(); });
 #else
         Q_UNUSED(gameId);
         Q_UNUSED(buildAll);
@@ -5642,20 +6076,19 @@ private:
         });
         diagCard->addLayout(diagRow);
 
-        auto* expCard = makeCard(libraryPage, "EXPERIMENTAL",
-            "Opt-in features that trade memory or manual control for convenience.", true);
+        auto* expCard = makeCard(libraryPage, "BUILD QUEUE & EXPERIMENTAL",
+            "Control native build concurrency and opt-in completion automation.", true);
         auto* buildModeRow = new QHBoxLayout;
         buildModeRow->setSpacing(12);
-        auto* nativeBuildMode = new QComboBox;
-        nativeBuildMode->addItem("Sequential · one native build at a time", 0);
-        nativeBuildMode->addItem("Simultaneous · up to 2 native builds", 1);
-        nativeBuildMode->setCurrentIndex(std::max(0, nativeBuildMode->findData(nativeBuildMode_)));
-        nativeBuildMode->setToolTip("Experimental: concurrent CMake configurations and builds can use substantially more CPU and memory.");
-        styleInput(nativeBuildMode);
-        buildModeRow->addWidget(new QLabel("BUILD ALL NATIVE mode"));
-        buildModeRow->addWidget(nativeBuildMode, 1);
+        auto* maxBuildsSpin = new QSpinBox;
+        maxBuildsSpin->setRange(1, kMaxSimultaneousBuilds);
+        maxBuildsSpin->setValue(std::clamp(maxSimultaneousBuilds_, 1, kMaxSimultaneousBuilds));
+        maxBuildsSpin->setToolTip("Maximum native builds allowed to run simultaneously (1 to 8). Higher values use considerably more CPU and RAM.");
+        styleCompactNumber(maxBuildsSpin, 72, 11);
+        buildModeRow->addWidget(new QLabel("Simultaneous native builds (1–8)"), 1);
+        buildModeRow->addWidget(maxBuildsSpin);
         expCard->addLayout(buildModeRow);
-        expCard->addWidget(makeHint("Simultaneous builds use considerably more memory and CPU; single-game builds are unchanged."));
+        expCard->addWidget(makeHint("Applies to single builds, UPDATE OUTDATED, and BUILD ALL. Simultaneous builds use more CPU and memory."));
 
         auto* autoAdvanceCheck = new QCheckBox("Auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
@@ -5697,7 +6130,7 @@ private:
         const int newPosModeInt = windowPositionMemory->currentData().toInt();
         const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
         runPanelOnTop_ = alwaysOnTop->isChecked();
-        nativeBuildMode_ = nativeBuildMode->currentData().toInt();
+        maxSimultaneousBuilds_ = std::clamp(maxBuildsSpin->value(), 1, kMaxSimultaneousBuilds);
         const bool experimentalAutoAdvance = autoAdvanceCheck->isChecked();
         hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
@@ -5716,9 +6149,13 @@ private:
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", true);
-        settings.setValue("library/nativeBuildMode", nativeBuildMode_);
+        settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
         settings.setValue("experimental/autoAdvance", experimentalAutoAdvance);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
+        if (compileManager_) {
+            compileManager_->setMaxSimultaneous(maxSimultaneousBuilds_);
+        }
+        pumpBuildQueue();
         if (newPosMode == WindowPositionMemory::Off) {
             clearRememberedWindowPositions(true);
         } else if (newPosMode == WindowPositionMemory::SessionOnly && previousPosMode == WindowPositionMemory::Persistent) {
@@ -5754,7 +6191,11 @@ private:
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
-        nativeBuildMode_ = std::clamp(settings.value("library/nativeBuildMode", 0).toInt(), 0, 1);
+        if (settings.contains("library/maxSimultaneousBuilds")) {
+            maxSimultaneousBuilds_ = std::clamp(settings.value("library/maxSimultaneousBuilds", 1).toInt(), 1, kMaxSimultaneousBuilds);
+        } else {
+            maxSimultaneousBuilds_ = settings.value("library/nativeBuildMode", 0).toInt() == 1 ? 2 : 1;
+        }
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
         const bool legacyWeightsWereEnabled = settings.value("library/weightsEnabled", false).toBool();
         const auto entries = settings.value("library").toList();
@@ -5778,16 +6219,12 @@ private:
             game.selectionWeight = legacyWeightsWereEnabled
                 ? std::clamp(map.value("weight", 100).toInt(), 0, 500) : 100;
             game.romPath = ss(romPath);
-            const QString expectedFlavor = buildFlavorFor(game);
-            const QString storedFlavor = map.value("buildFlavor", QStringLiteral("legacy")).toString();
-            game.buildFlavor = ss(storedFlavor);
+            game.buildFlavor = ss(map.value("buildFlavor", QStringLiteral("legacy")).toString());
             game.buildStamp = ss(map.value("buildStamp").toString());
-            // A library written before stamps existed carries an empty one, so
-            // its builds are retired too: they predate whatever this launcher
-            // now generates, and that is the whole point of the stamp.
-            if (storedFlavor == expectedFlavor &&
-                qs(game.buildStamp) == nativeBuildStampFor(game))
-                game.executablePath = ss(map.value("native").toString());
+            game.buildVersion = ss(map.value("buildVersion").toString());
+            // Keep previously built executables so outdated builds surface as
+            // UPDATE in the library instead of losing track of existing binaries.
+            game.executablePath = ss(map.value("native").toString());
             games_.push_back(game);
             useSelection_[game.id] = map.value("use", true).toBool();
         }
@@ -5805,6 +6242,7 @@ private:
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
             map.insert("buildFlavor", qs(game.buildFlavor));
             map.insert("buildStamp", qs(game.buildStamp));
+            map.insert("buildVersion", qs(game.buildVersion));
             entries.push_back(map);
         }
         QSettings settings;
@@ -5818,7 +6256,7 @@ private:
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", true); // Retain compatibility with older settings.
-        settings.setValue("library/nativeBuildMode", nativeBuildMode_);
+        settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
         settings.setValue("library/weightsEnabled", true); // Legacy migration marker: weights are always honored now.
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
@@ -5839,8 +6277,12 @@ private:
         auto* versionBadge = new QLabel(QStringLiteral("v") + QStringLiteral(RR_VERSION));
         versionBadge->setStyleSheet("background:#1a2738;color:#9eb0c4;border:1px solid #2c3e54;padding:3px 8px;font:11px monospace;");
         versionBadge->setToolTip("Retro Roulette launcher version");
+        runnerVersionLabel_ = new QLabel(requiredRunnerSummaryText());
+        runnerVersionLabel_->setStyleSheet("background:#1a2738;color:#c5f36b;border:1px solid #2c3e54;padding:3px 8px;font:11px monospace;");
+        runnerVersionLabel_->setToolTip("Current native runner build versions required by this launcher. Games built with an older version show UPDATE.");
         top->addWidget(brand);
         top->addWidget(versionBadge);
+        top->addWidget(runnerVersionLabel_);
         top->addStretch(1);
 
         modePillLabel_ = new QLabel;
@@ -5885,6 +6327,18 @@ private:
         libraryText->addWidget(librarySummaryLabel_);
         libraryHead->addLayout(libraryText, 1);
 
+        compileWindowButton_ = new QPushButton("COMPILES");
+        compileWindowButton_->setObjectName("secondary");
+        compileWindowButton_->setMinimumHeight(36);
+        compileWindowButton_->setToolTip("Open the tabbed native compile queue window.");
+        connect(compileWindowButton_, &QPushButton::clicked, this, [this] {
+            ensureCompileManager()->showAndRaise();
+        });
+        updateOutdatedButton_ = new QPushButton("UPDATE OUTDATED");
+        updateOutdatedButton_->setObjectName("secondary");
+        updateOutdatedButton_->setMinimumHeight(36);
+        updateOutdatedButton_->setToolTip("Rebuild all installed games whose existing executable has an outdated runner version.");
+        connect(updateOutdatedButton_, &QPushButton::clicked, this, [this] { startUpdateOutdated(); });
         buildAllNativeButton_ = new QPushButton("BUILD ALL");
         buildAllNativeButton_->setObjectName("secondary");
         buildAllNativeButton_->setMinimumHeight(36);
@@ -5894,6 +6348,8 @@ private:
         import->setObjectName("primary");
         import->setMinimumHeight(36);
         import->setStyleSheet("QPushButton{background:#c5f36b;color:#12180f;border:0;padding:8px 14px;font-size:12px;font-weight:800;min-height:36px;} QPushButton:hover{background:#d9ff83;}");
+        libraryHead->addWidget(compileWindowButton_);
+        libraryHead->addWidget(updateOutdatedButton_);
         libraryHead->addWidget(buildAllNativeButton_);
         libraryHead->addWidget(import);
         left->addLayout(libraryHead);
@@ -5962,8 +6418,10 @@ private:
         addFilter(0, 2, "SERIES", seriesFilter_);
         addFilter(0, 3, "NATIVE BUILD", buildFilter_);
         buildFilter_->addItem("Any build", 0);
-        buildFilter_->addItem("Ready", 1);
-        buildFilter_->addItem("Needs build", 2);
+        buildFilter_->addItem("Ready (Current)", 1);
+        buildFilter_->addItem("Needs update", 2);
+        buildFilter_->addItem("Needs build", 3);
+        buildFilter_->addItem("Not ready", 4);
         addFilter(1, 0, "RELEASE FROM", yearFromFilter_);
         addFilter(1, 1, "RELEASE THROUGH", yearToFilter_);
         addFilter(1, 2, "MINIMUM STARS", starFilter_);
@@ -6046,7 +6504,7 @@ private:
         header->setSectionResizeMode(GameColumnName, QHeaderView::Stretch);
         table_->setColumnWidth(GameColumnName, 260);
         header->setSectionResizeMode(GameColumnStatus, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnStatus, 118);
+        table_->setColumnWidth(GameColumnStatus, 134);
         header->setSectionResizeMode(GameColumnWeight, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnWeight, 78);
         header->setSectionResizeMode(GameColumnBuild, QHeaderView::Fixed);
@@ -6323,8 +6781,7 @@ private:
         applyFilters();
     }
     void refreshTable() {
-        if (buildAllNativeButton_)
-            buildAllNativeButton_->setEnabled(!games_.empty() && !buildAllRunning_);
+        updateBuildButtonsState();
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
         // Rows can switch from catalog-only to installed after a ROM import.
@@ -6484,15 +6941,21 @@ private:
 
             const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
             const bool built = nativeBuildIsCurrent(game) && hasExecutable;
+            const QString reqVersion = requiredRunnerVersionFor(game);
+            const QString builtVersion = game.buildVersion.empty() ? QStringLiteral("legacy") : qs(game.buildVersion);
             if (built) {
                 table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
-                    "READY", "#1e372c", "#c5f36b", "#37654a", "Native runner is built and current."));
+                    QString("READY · %1").arg(reqVersion), "#1e372c", "#c5f36b", "#37654a",
+                    QString("Native runner is current (%1).").arg(reqVersion)));
             } else if (hasExecutable) {
                 table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
-                    "UPDATE", "#332a1b", "#e5c15b", "#644f27", "A newer launcher patch is available; click Rebuild."));
+                    QString("UPDATE · %1").arg(reqVersion), "#332a1b", "#e5c15b", "#644f27",
+                    QString("Outdated native runner (built %1; requires %2). Click UPDATE or UPDATE OUTDATED to rebuild.")
+                        .arg(builtVersion, reqVersion)));
             } else {
                 table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
-                    "NEEDS BUILD", "#2a2822", "#d9b466", "#4f4733", "Click Build to compile the native runner."));
+                    "NEEDS BUILD", "#2a2822", "#d9b466", "#4f4733",
+                    QString("Not built yet (requires %1). Click BUILD to compile the native runner.").arg(reqVersion)));
             }
 
             auto* weightWrap = new QWidget;
@@ -6526,7 +6989,7 @@ private:
             native->setToolTip(game.console == "SNES"
                 ? "Scaffold a ROM-specific SNESRecomp project in app data, generate C, and compile its native game host."
                 : "Generate C with NESRecomp and compile a native SDL game executable.");
-            connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
+            connect(native, &QPushButton::clicked, this, [this, id = game.id] { enqueueBuild(id, false); });
             auto* more = new QToolButton;
             more->setText("⋯");
             more->setToolTip("More build & test actions");
@@ -6545,7 +7008,7 @@ private:
             decompile->setToolTip(game.console == "SNES"
                 ? "Generate ROM-specific C with SNESRecomp in app data without compiling an executable."
                 : "Generate the game-specific C source with NESRecomp, without compiling an executable.");
-            connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
+            connect(decompile, &QAction::triggered, this, [this, id = game.id] { enqueueBuild(id, true); });
             more->setMenu(buildMenu);
             buildLayout->addWidget(native);
             buildLayout->addWidget(more);
@@ -6686,8 +7149,8 @@ private:
             const int year = game ? game->releaseYear : missing->releaseYear;
             const int stars = game ? game->difficulty : missing->difficulty;
             const int weight = game ? game->selectionWeight : 0;
-            const bool built = game && nativeBuildIsCurrent(*game) &&
-                !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
+            const bool hasExecutable = game && !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
+            const bool built = game && nativeBuildIsCurrent(*game) && hasExecutable;
             const bool selected = game && (useSelection_.find(game->id) == useSelection_.end() || useSelection_.at(game->id));
             const auto& genres = game ? game->genres : missing->genres;
             bool searchMatch = search.isEmpty() ||
@@ -6703,6 +7166,12 @@ private:
                     }
                 }
             }
+            const bool buildMatches =
+                buildMode == 0 ||
+                (buildMode == 1 && built) ||
+                (buildMode == 2 && hasExecutable && !built) ||
+                (buildMode == 3 && !hasExecutable) ||
+                (buildMode == 4 && !built);
             const bool match = searchMatch &&
                 (genre.isEmpty() || std::find(genres.begin(), genres.end(), ss(genre)) != genres.end()) &&
                 (console.isEmpty() || rowConsole == console) &&
@@ -6710,7 +7179,7 @@ private:
                 (series.isEmpty() || rowSeries == series) &&
                 (!fromYear || year >= fromYear) && (!toYear || year <= toYear) &&
                 stars >= minimumStars &&
-                (buildMode == 0 || (buildMode == 1 && built) || (buildMode == 2 && !built)) &&
+                buildMatches &&
                 (poolMode == 0 || (poolMode == 1 && selected) || (poolMode == 2 && !selected) ||
                  (poolMode == 3 && weight > 0) || (poolMode == 4 && weight == 0));
             table_->setRowHidden(row, !match);
@@ -6916,6 +7385,9 @@ private:
                          romHashes ? romHashes->sha1 : QStringLiteral("unavailable")),
                 QString("Native runner: %1").arg(!hasExecutable ? QStringLiteral("not built or missing")
                     : currentBuild ? QStringLiteral("available; current build") : QStringLiteral("available; build may be outdated")),
+                QString("Runner build version: %1 (required %2)")
+                    .arg(gameInfo.buildVersion.empty() ? QStringLiteral("legacy/untracked") : qs(gameInfo.buildVersion),
+                         requiredRunnerVersionFor(gameInfo)),
                 QString("Runner SHA-256: %1").arg(executableHashes ? executableHashes->sha256 : QStringLiteral("unavailable")),
                 QString("Mode / level tested: %1").arg(gameLevel->text().trimmed().isEmpty() ? QStringLiteral("not specified") : gameLevel->text().trimmed()),
                 QString("Reproducibility: %1").arg(reproducibility->currentText()),
@@ -7394,30 +7866,109 @@ private:
         dialog.exec();
     }
 
-    void buildNativeSnes(const std::string& id, bool decompileOnly, bool closeWhenDone) {
+    struct QueuedBuild {
+        std::string id;
+        bool decompileOnly = false;
+    };
+
+    CompileManagerWindow* ensureCompileManager() {
+        if (!compileManager_) {
+            compileManager_ = new CompileManagerWindow(this);
+            compileManager_->setMaxSimultaneous(maxSimultaneousBuilds_);
+            compileManager_->onConcurrencyChanged = [this](int count) {
+                maxSimultaneousBuilds_ = std::clamp(count, 1, kMaxSimultaneousBuilds);
+                QSettings settings;
+                settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
+                settings.sync();
+                pumpBuildQueue();
+                updateBuildButtonsState();
+            };
+            compileManager_->onStateChanged = [this] {
+                updateBuildButtonsState();
+            };
+        }
+        return compileManager_;
+    }
+
+    int countOutdatedBuilds() const {
+        int outdated = 0;
+        for (const auto& game : games_) {
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            if (hasExecutable && !nativeBuildIsCurrent(game)) ++outdated;
+        }
+        return outdated;
+    }
+
+    void updateBuildButtonsState() {
+        const int outdated = countOutdatedBuilds();
+        const int active = compileManager_ ? compileManager_->activeCount() : static_cast<int>(buildAllActive_);
+        const int queued = static_cast<int>(buildQueue_.size());
+        const int totalBusy = active + queued;
+        if (compileManager_) compileManager_->setQueuedCount(queued);
+        if (compileWindowButton_) {
+            compileWindowButton_->setText(totalBusy > 0
+                ? QString("COMPILES (%1)").arg(totalBusy)
+                : QStringLiteral("COMPILES"));
+        }
+        if (updateOutdatedButton_) {
+            updateOutdatedButton_->setText(outdated > 0
+                ? QString("UPDATE OUTDATED (%1)").arg(outdated)
+                : QStringLiteral("UPDATE OUTDATED"));
+            updateOutdatedButton_->setEnabled(outdated > 0);
+        }
+        if (buildAllNativeButton_) {
+            buildAllNativeButton_->setEnabled(!games_.empty());
+        }
+    }
+
+    bool isGameQueuedForBuild(const std::string& id) const {
+        return std::any_of(buildQueue_.begin(), buildQueue_.end(), [&](const QueuedBuild& item) {
+            return item.id == id;
+        });
+    }
+
+    void enqueueBuild(const std::string& id, bool decompileOnly) {
         auto* game = findGame(id);
         if (!game) return;
+        if (compileManager_ && compileManager_->isGameBuilding(id)) {
+            compileManager_->focusRunningOrFinishedGame(id);
+            statusBar()->showMessage(qs(game->title) + " is already compiling.", 4000);
+            return;
+        }
+        if (isGameQueuedForBuild(id)) {
+            if (compileManager_) compileManager_->showAndRaise();
+            statusBar()->showMessage(qs(game->title) + " is already queued for compilation.", 4000);
+            return;
+        }
+        buildQueue_.push_back({id, decompileOnly});
+        if (!nativeBuildWorkerMode_) ensureCompileManager()->showAndRaise();
+        pumpBuildQueue();
+    }
+
+    void buildNativeSnes(const std::string& id, bool decompileOnly,
+                         std::function<void(bool, const QString&)> onJobFinished) {
+        auto* game = findGame(id);
+        if (!game) {
+            if (onJobFinished) onJobFinished(false, QStringLiteral("Game is no longer in library."));
+            return;
+        }
         const QString gameTitle = qs(game->title);
         const QString appSupport = supportRoot();
         const QString framework = snesrecompRoot();
         const QString helper = appSupport + "/scripts/build_snes.py";
+        auto failBeforeStart = [this, &onJobFinished](const QString& title, const QString& message) {
+            if (!batchSummaryPending_ && !nativeBuildWorkerMode_) QMessageBox::critical(this, title, message);
+            if (onJobFinished) onJobFinished(false, message);
+        };
         if (appSupport.isEmpty() || !QFileInfo::exists(helper) || framework.isEmpty()) {
-            QMessageBox::critical(this, "SNES build support missing",
+            failBeforeStart("SNES build support missing",
                 "The pinned SNESRecomp sources or build helper could not be found. If building from source, run `git submodule update --init --recursive third_party/snesrecomp`, then reconfigure and rebuild. For an installed app, reinstall a package that includes SNESRecomp.");
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": SNES build support missing.");
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            }
             return;
         }
         const QString python = findPythonExecutable();
         if (python.isEmpty()) {
-            QMessageBox::critical(this, "Python 3 is required",
+            failBeforeStart("Python 3 is required",
                 "SNESRecomp needs Python 3 to generate native code from this ROM.");
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": Python 3 was not found.");
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            }
             return;
         }
         const QString buildFlavor = buildFlavorFor(*game);
@@ -7426,13 +7977,7 @@ private:
         writeDiagnosticMessage(QString("SNES native build directory: %1").arg(buildDir), "native-build");
         pruneStaleNativeBuilds(qs(game->id), buildDirKey);
         if (!QDir().mkpath(buildDir)) {
-            const QString message = "The private native-build directory could not be created.";
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": " + message);
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            } else {
-                QMessageBox::critical(this, "Could not prepare SNES build", message);
-            }
+            failBeforeStart("Could not prepare SNES build", "The private native-build directory could not be created.");
             return;
         }
         const QString resultPath = buildDir + "/retro-roulette-build-result.json";
@@ -7441,64 +7986,50 @@ private:
         const QProcessEnvironment buildEnv = windowsNativeBuildEnvironment(envError);
         if (!envError.isEmpty()) {
             writeDiagnosticMessage(envError, "native-build", true);
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": " + envError);
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            } else {
-                QMessageBox::critical(this, "Windows build environment error", envError);
-            }
+            failBeforeStart("Windows build environment error", envError);
             return;
         }
 
-        auto* dialog = new QDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(decompileOnly ? "SNESRecomp · Generate C" : "SNESRecomp · Native build");
-        dialog->resize(720, 480);
-        auto* layout = new QVBoxLayout(dialog);
-        auto* heading = new QLabel((decompileOnly ? "Generating SNES code for " : "Building a native SNES game for ") + gameTitle);
-        heading->setStyleSheet("font-weight:700;font-size:14px;");
-        auto* explanation = new QLabel(
+        auto* manager = ensureCompileManager();
+        const QString explanation =
             "SNESRecomp creates a ROM-specific project under application data and generates code from your exact catalogued image. "
             "The first build needs Python 3, Git, Bash (Git Bash on Windows), CMake, a C/C++ toolchain, Rust/Cargo, and SDL build dependencies. "
-            "On Linux, if Rust/Cargo is missing, Retro Roulette downloads and installs Rustup's minimal stable toolchain for your user; an internet connection is required. "
-            "This generic frame-driver build is an experimental starting point; it does not provide roulette level selection, RAM completion detection, or save-state checkpoints.");
-        explanation->setWordWrap(true);
-        explanation->setStyleSheet("color:#a6aab0;font-size:10px;");
-        auto* outputView = new QPlainTextEdit;
-        outputView->setReadOnly(true);
-        outputView->setStyleSheet("background:#111b29;color:#b5dc83;font:10px monospace;border:1px solid #31465d;");
-        auto* close = new QPushButton("CLOSE");
-        close->setEnabled(false);
-        layout->addWidget(heading); layout->addWidget(explanation); layout->addWidget(outputView, 1); layout->addWidget(close, 0, Qt::AlignRight);
-        auto finishDialog = [dialog, close, closeWhenDone] {
-            close->setEnabled(true);
-            if (closeWhenDone) QTimer::singleShot(350, dialog, &QDialog::accept);
+            "On Linux, if Rust/Cargo is missing, Retro Roulette downloads and installs Rustup's minimal stable toolchain for your user; an internet connection is required.";
+        const int tabId = manager->createTab(id, gameTitle, decompileOnly, explanation, !nativeBuildWorkerMode_);
+        auto* process = new QProcess;
+        manager->attachProcess(tabId, process);
+        auto completionSent = std::make_shared<bool>(false);
+        auto completeOnce = [completionSent, onJobFinished](bool ok, const QString& err) {
+            if (*completionSent) return;
+            *completionSent = true;
+            if (onJobFinished) onJobFinished(ok, err);
         };
-        auto* process = new QProcess(dialog);
-        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] {
+        connect(process, &QObject::destroyed, this, [completeOnce] {
+            completeOnce(false, QStringLiteral("Build canceled."));
+        });
+        connect(process, &QProcess::readyReadStandardOutput, process, [process, manager, tabId] {
             const QByteArray output = process->readAllStandardOutput();
-            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
             writeDiagnosticOutput(output, "SNES build stdout");
         });
-        connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] {
+        connect(process, &QProcess::readyReadStandardError, process, [process, manager, tabId] {
             const QByteArray output = process->readAllStandardError();
-            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
             writeDiagnosticOutput(output, "SNES build stderr", true);
         });
-        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
+        connect(process, &QProcess::errorOccurred, process, [manager, tabId, completeOnce](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart) return;
             const QString message = "Could not start Python 3 for the SNESRecomp build.";
             writeDiagnosticMessage(message, "build", true);
-            outputView->appendPlainText(message);
-            if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
-            finishDialog();
+            manager->finishTab(tabId, false, message);
+            completeOnce(false, message);
         });
-        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, finishDialog, closeWhenDone, gameTitle, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process,
+            [this, process, manager, tabId, completeOnce, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
                 const QByteArray stdoutTail = process->readAllStandardOutput();
                 const QByteArray stderrTail = process->readAllStandardError();
-                outputView->appendPlainText(QString::fromLocal8Bit(stdoutTail));
-                outputView->appendPlainText(QString::fromLocal8Bit(stderrTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stdoutTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stderrTail));
                 writeDiagnosticOutput(stdoutTail, "SNES build stdout");
                 writeDiagnosticOutput(stderrTail, "SNES build stderr", true);
                 const bool ok = status == QProcess::NormalExit && code == 0;
@@ -7517,25 +8048,23 @@ private:
 #else
                     const QString message = QString("SNESRecomp failed (exit %1). Check the output above for a missing tool or generation error.").arg(code);
 #endif
-                    outputView->appendPlainText("\n" + message);
-                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
-                    finishDialog();
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
                     return;
                 }
                 if (decompileOnly) {
                     const QString generated = result.value("generated").toString();
-                    outputView->appendPlainText("\nGeneration complete: " + generated);
-                    if (!generated.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(generated));
-                    finishDialog();
+                    manager->finishTab(tabId, true, "Generation complete: " + generated);
+                    if (!generated.isEmpty() && !nativeBuildWorkerMode_) QDesktopServices::openUrl(QUrl::fromLocalFile(generated));
+                    completeOnce(true, QString());
                     return;
                 }
                 const QString executable = result.value("executable").toString();
                 auto* builtGame = findGame(gameId);
                 if (executable.isEmpty() || !QFileInfo::exists(executable) || !builtGame) {
                     const QString message = "Build finished but the SNES game executable could not be found.";
-                    outputView->appendPlainText("\n" + message);
-                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
-                    finishDialog();
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
                     return;
                 }
                 /* Never record a build the helper made with a different runtime
@@ -7547,30 +8076,20 @@ private:
                         "The SNES build helper applied runtime patch %1, but this launcher expects %2. "
                         "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
                         .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch, snesPatchRevision());
-                    outputView->appendPlainText("\n" + message);
-                    if (closeWhenDone && buildAllRunning_) buildAllFailures_.append(gameTitle + ": " + message);
-                    finishDialog();
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
                     return;
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
-                saveLibrary(); refreshTable();
-                outputView->appendPlainText("\nNative SNES build complete. Gameplay still needs title-specific qualification; clear levels manually.");
-                finishDialog();
+                builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
+                saveLibrary();
+                refreshTable();
+                manager->finishTab(tabId, true,
+                    QString("Native SNES build complete (%1).").arg(qs(builtGame->buildVersion)));
+                completeOnce(true, QString());
             });
-        connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
-        if (closeWhenDone) {
-            auto completionSent = std::make_shared<bool>(false);
-            connect(dialog, &QDialog::finished, this, [this, completionSent](int) {
-                if (*completionSent) return;
-                *completionSent = true;
-                completeBuildAllJob();
-            });
-        }
-        connect(dialog, &QDialog::rejected, process, [process] {
-            if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
-        });
         QStringList arguments{
             helper,
             "--rom", qs(game->romPath),
@@ -7588,8 +8107,6 @@ private:
         if (decompileOnly) arguments << "--generate-only";
         process->setProcessEnvironment(buildEnv);
         process->start(python, arguments);
-        if (closeWhenDone) dialog->show();
-        else dialog->exec();
     }
 
     /* Run a built game for thirty seconds with the runner's diagnostics on and
@@ -7718,19 +8235,19 @@ private:
         (*next)();
     }
 
-    void buildNative(const std::string& id, bool decompileOnly = false, bool closeWhenDone = false) {
+    void buildNative(const std::string& id, bool decompileOnly,
+                     std::function<void(bool, const QString&)> onJobFinished) {
         auto* game = findGame(id);
         if (!game) {
             writeDiagnosticMessage(QString("Native build skipped: game id %1 is absent from the worker library.").arg(qs(id)), "native-build", true);
+            if (onJobFinished) onJobFinished(false, QStringLiteral("Game is no longer in library."));
             return;
         }
         const QString gameTitle = qs(game->title);
         writeDiagnosticMessage(QString("Preparing native build for %1 (%2)").arg(gameTitle, qs(game->id)), "native-build");
-        auto reportBuildError = [this, closeWhenDone, gameTitle](const QString& title, const QString& message) {
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": " + message);
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            } else QMessageBox::critical(this, title, message);
+        auto reportBuildError = [this, &onJobFinished](const QString& title, const QString& message) {
+            if (!batchSummaryPending_ && !nativeBuildWorkerMode_) QMessageBox::critical(this, title, message);
+            if (onJobFinished) onJobFinished(false, message);
         };
         const auto romHashes = hashRomFile(qs(game->romPath));
         const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
@@ -7743,23 +8260,20 @@ private:
         if (!missingTools.isEmpty()) {
             if (!nativeBuildWorkerMode_) {
                 launchWindowsNativeBuildSetup(qs(game->id), false, game->console == "SNES", decompileOnly);
+                if (onJobFinished) onJobFinished(true, QString());
                 return;
             }
             QStringList missingSummary = missingTools;
             for (auto& item : missingSummary) item.remove(QRegularExpression(QStringLiteral("<[^>]*>")));
             writeDiagnosticMessage(QString("Native worker cannot resolve required tools: %1")
                 .arg(missingSummary.join("; ")), "native-build", true);
-            if (closeWhenDone && buildAllRunning_) {
-                buildAllFailures_.append(gameTitle + ": required Windows build tools are still missing.");
-                QTimer::singleShot(0, this, [this] { completeBuildAllJob(); });
-            } else {
-                showWindowsBuildToolsDialog(missingTools);
-            }
+            showWindowsBuildToolsDialog(missingTools);
+            if (onJobFinished) onJobFinished(false, QStringLiteral("Required Windows build tools are still missing."));
             return;
         }
 #endif
         if (game->console == "SNES") {
-            buildNativeSnes(id, decompileOnly, closeWhenDone);
+            buildNativeSnes(id, decompileOnly, std::move(onJobFinished));
             return;
         }
         const QString project = nesrecompRoot() + "/runner/cyc/project";
@@ -7818,55 +8332,47 @@ private:
             reportBuildError("Windows build environment error", envError);
             return;
         }
-        auto* dialog = new QDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(decompileOnly ? "NESRecomp · Decompile" : "NESRecomp · Native build");
-        dialog->resize(700, 450);
-        auto* layout = new QVBoxLayout(dialog);
-        auto* heading = new QLabel((decompileOnly ? "Generating C source for " : "Compiling ") + qs(game->title) + " from your ROM");
-        heading->setStyleSheet("font-weight:700;font-size:14px;");
-        auto* explanation = new QLabel(decompileOnly
-            ? "NESRecomp will translate the verified ROM to game-specific C source without compiling a native executable."
-            : "NESRecomp is generating C, then compiling a native SDL game runner. First builds can take several minutes.");
-        explanation->setWordWrap(true);
-        explanation->setStyleSheet("color:#a6aab0;font-size:10px;");
-        auto* outputView = new QPlainTextEdit;
-        outputView->setReadOnly(true);
-        outputView->setStyleSheet("background:#111b29;color:#b5dc83;font:10px monospace;border:1px solid #31465d;");
-        auto* close = new QPushButton("CLOSE");
-        close->setEnabled(false);
-        layout->addWidget(heading); layout->addWidget(explanation); layout->addWidget(outputView, 1); layout->addWidget(close, 0, Qt::AlignRight);
-        auto finishDialog = [dialog, close, closeWhenDone] {
-            close->setEnabled(true);
-            if (closeWhenDone) QTimer::singleShot(350, dialog, &QDialog::accept);
-        };
-        auto* process = new QProcess(dialog);
+        auto* manager = ensureCompileManager();
+        const QString explanation = decompileOnly
+            ? QStringLiteral("NESRecomp will translate the verified ROM to game-specific C source without compiling a native executable.")
+            : QStringLiteral("NESRecomp is generating C, then compiling a native SDL game runner. First builds can take several minutes.");
+        const int tabId = manager->createTab(id, gameTitle, decompileOnly, explanation, !nativeBuildWorkerMode_);
+        auto* process = new QProcess;
+        manager->attachProcess(tabId, process);
         auto buildPhase = std::make_shared<bool>(false);
-        connect(process, &QProcess::readyReadStandardOutput, dialog, [process, outputView] {
+        auto completionSent = std::make_shared<bool>(false);
+        auto completeOnce = [completionSent, onJobFinished](bool ok, const QString& err) {
+            if (*completionSent) return;
+            *completionSent = true;
+            if (onJobFinished) onJobFinished(ok, err);
+        };
+        connect(process, &QObject::destroyed, this, [completeOnce] {
+            completeOnce(false, QStringLiteral("Build canceled."));
+        });
+        connect(process, &QProcess::readyReadStandardOutput, process, [process, manager, tabId] {
             const QByteArray output = process->readAllStandardOutput();
-            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
             writeDiagnosticOutput(output, "NES build stdout");
         });
-        connect(process, &QProcess::readyReadStandardError, dialog, [process, outputView] {
+        connect(process, &QProcess::readyReadStandardError, process, [process, manager, tabId] {
             const QByteArray output = process->readAllStandardError();
-            outputView->appendPlainText(QString::fromLocal8Bit(output));
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
             writeDiagnosticOutput(output, "NES build stderr", true);
         });
-        connect(process, &QProcess::errorOccurred, dialog, [this, outputView, finishDialog, closeWhenDone, gameTitle](QProcess::ProcessError error) {
+        connect(process, &QProcess::errorOccurred, process, [manager, tabId, completeOnce](QProcess::ProcessError error) {
             if (error == QProcess::FailedToStart) {
-                writeDiagnosticMessage("Could not start CMake. Check the CMake install and PATH.", "build", true);
-                outputView->appendPlainText("Could not start CMake. Check the CMake install and PATH.");
-                if (closeWhenDone && buildAllRunning_)
-                    buildAllFailures_.append(gameTitle + ": Could not start CMake. Check the CMake install and PATH.");
-                finishDialog();
+                const QString message = QStringLiteral("Could not start CMake. Check the CMake install and PATH.");
+                writeDiagnosticMessage(message, "build", true);
+                manager->finishTab(tabId, false, message);
+                completeOnce(false, message);
             }
         });
-        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), dialog,
-            [this, process, outputView, close, finishDialog, closeWhenDone, gameTitle, buildPhase, buildDir, buildFlavor, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process,
+            [this, process, manager, tabId, completeOnce, buildPhase, buildDir, cmake, decompileOnly, gameId = id](int code, QProcess::ExitStatus status) {
                 const QByteArray stdoutTail = process->readAllStandardOutput();
                 const QByteArray stderrTail = process->readAllStandardError();
-                outputView->appendPlainText(QString::fromLocal8Bit(stdoutTail));
-                outputView->appendPlainText(QString::fromLocal8Bit(stderrTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stdoutTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stderrTail));
                 writeDiagnosticOutput(stdoutTail, "NES build stdout");
                 writeDiagnosticOutput(stderrTail, "NES build stderr", true);
                 const bool ok = status == QProcess::NormalExit && code == 0;
@@ -7875,10 +8381,9 @@ private:
                     .arg(code), "build", !ok);
                 if (!*buildPhase) {
                     if (!ok) {
-                        outputView->appendPlainText(QString("\nCMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code));
-                        if (closeWhenDone && buildAllRunning_)
-                            buildAllFailures_.append(gameTitle + QString(": configuration failed (exit %1)").arg(code));
-                        finishDialog();
+                        const QString msg = QString("CMake configuration failed (exit %1). This ROM may use an unsupported mapper or board.").arg(code);
+                        manager->finishTab(tabId, false, msg);
+                        completeOnce(false, msg);
                         return;
                     }
                     if (decompileOnly) {
@@ -7893,32 +8398,32 @@ private:
                             }
                         }
                         if (sourceDir.isEmpty()) {
-                            outputView->appendPlainText("\nConfiguration succeeded, but no generated C source folder was found under " + projectOutput);
+                            const QString msg = "Configuration succeeded, but no generated C source folder was found under " + projectOutput;
+                            manager->finishTab(tabId, false, msg);
+                            completeOnce(false, msg);
                         } else {
                             const QString absoluteSourceDir = QFileInfo(sourceDir).absoluteFilePath();
-                            outputView->appendPlainText("\nDecompilation complete. Generated C source: " + absoluteSourceDir);
-                            QDesktopServices::openUrl(QUrl::fromLocalFile(absoluteSourceDir));
+                            manager->finishTab(tabId, true, "Decompilation complete. Generated C source: " + absoluteSourceDir);
+                            if (!nativeBuildWorkerMode_) QDesktopServices::openUrl(QUrl::fromLocalFile(absoluteSourceDir));
+                            completeOnce(true, QString());
                         }
-                        finishDialog();
                         return;
                     }
-                    if (outputView->toPlainText().contains("SDL2 not found, building headless only")) {
-                        outputView->appendPlainText("\nSDL2 development files are required for the playable windowed build. Install SDL2 and re-run BUILD NATIVE.");
-                        if (closeWhenDone && buildAllRunning_)
-                            buildAllFailures_.append(gameTitle + ": SDL2 development files are required for a playable native build.");
-                        finishDialog();
+                    if (manager->outputText(tabId).contains("SDL2 not found, building headless only")) {
+                        const QString msg = QStringLiteral("SDL2 development files are required for the playable windowed build. Install SDL2 and re-run BUILD.");
+                        manager->finishTab(tabId, false, msg);
+                        completeOnce(false, msg);
                         return;
                     }
                     *buildPhase = true;
-                    outputView->appendPlainText("\nConfigure succeeded; compiling the native game now…\n");
+                    manager->appendOutput(tabId, QStringLiteral("\nConfigure succeeded; compiling the native game now…\n"));
                     process->start(cmake, {"--build", buildDir, "--config", "Release", "--parallel", "2"});
                     return;
                 }
                 if (!ok) {
-                    outputView->appendPlainText(QString("\nNative compilation failed (exit %1). See the build output above.").arg(code));
-                    if (closeWhenDone && buildAllRunning_)
-                        buildAllFailures_.append(gameTitle + QString(": native compilation failed (exit %1)").arg(code));
-                    finishDialog();
+                    const QString msg = QString("Native compilation failed (exit %1). See the build output above.").arg(code);
+                    manager->finishTab(tabId, false, msg);
+                    completeOnce(false, msg);
                     return;
                 }
                 QStringList candidates;
@@ -7931,31 +8436,21 @@ private:
                 for (const auto& candidate : candidates) if (QFileInfo::exists(candidate)) { executable = candidate; break; }
                 auto* builtGame = findGame(gameId);
                 if (executable.isEmpty() || !builtGame) {
-                    outputView->appendPlainText("\nBuild finished, but the native game executable was not found in the expected output directory.");
-                    if (closeWhenDone && buildAllRunning_)
-                        buildAllFailures_.append(gameTitle + ": build completed but the executable was not found.");
-                    finishDialog();
+                    const QString msg = QStringLiteral("Build finished, but the native game executable was not found in the expected output directory.");
+                    manager->finishTab(tabId, false, msg);
+                    completeOnce(false, msg);
                     return;
                 }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
-                saveLibrary(); refreshTable();
-                outputView->appendPlainText("\nNative game ready. It has been added to the roulette library.");
-                finishDialog();
+                builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
+                saveLibrary();
+                refreshTable();
+                manager->finishTab(tabId, true,
+                    QString("Native game ready (%1). It has been added to the roulette library.").arg(qs(builtGame->buildVersion)));
+                completeOnce(true, QString());
             });
-        connect(close, &QPushButton::clicked, dialog, &QDialog::accept);
-        if (closeWhenDone) {
-            auto completionSent = std::make_shared<bool>(false);
-            connect(dialog, &QDialog::finished, this, [this, completionSent](int) {
-                if (*completionSent) return;
-                *completionSent = true;
-                completeBuildAllJob();
-            });
-        }
-        connect(dialog, &QDialog::rejected, process, [process] {
-            if (process->state() != QProcess::NotRunning) { process->terminate(); if (!process->waitForFinished(1000)) process->kill(); }
-        });
         process->setProcessEnvironment(buildEnv);
         process->start(cmake, {"-S", project, "-B", buildDir,
                                "-DCMAKE_BUILD_TYPE=Release", "-DNESRECOMP_ROM=" + buildRomPath,
@@ -7964,11 +8459,40 @@ private:
                                "-DRR_PATCHED_CYC_HOST=" + patchedHostSource,
                                "-DRR_PATCHED_CYC_STATE_UI=" + patchedRewindUiSource,
                                "-DRR_PATCHED_CYC_UI_IMGUI=" + patchedUiImguiSource});
-        if (closeWhenDone) dialog->show();
-        else dialog->exec();
+    }
+    void startUpdateOutdated() {
+        std::vector<std::string> outdatedIds;
+        for (const auto& game : games_) {
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            if (hasExecutable && !nativeBuildIsCurrent(game)) outdatedIds.push_back(game.id);
+        }
+        if (outdatedIds.empty()) return;
+#ifndef Q_OS_WIN
+        if (findCMakeExecutable().isEmpty()) {
+            QMessageBox::warning(this, "CMake is required",
+                "Update Outdated cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
+            return;
+        }
+#endif
+        const auto answer = QMessageBox::question(this, "Update outdated builds",
+            QString("Rebuild %1 outdated native build%2 to match the current runner versions (%3), running up to %4 simultaneously?")
+                .arg(outdatedIds.size())
+                .arg(outdatedIds.size() == 1 ? QStringLiteral("") : QStringLiteral("s"))
+                .arg(requiredRunnerSummaryText())
+                .arg(maxSimultaneousBuilds_),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) return;
+        batchSummaryPending_ = true;
+        for (const auto& id : outdatedIds) {
+            if (compileManager_ && compileManager_->isGameBuilding(id)) continue;
+            if (isGameQueuedForBuild(id)) continue;
+            buildQueue_.push_back({id, false});
+        }
+        ensureCompileManager()->showAndRaise();
+        pumpBuildQueue();
     }
     void startBuildAllNative() {
-        if (buildAllRunning_ || games_.empty()) return;
+        if (games_.empty()) return;
 #ifdef Q_OS_WIN
         const bool includesSnes = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
             return game.console == "SNES";
@@ -7989,42 +8513,43 @@ private:
             return;
         }
 #endif
-        const QString modeText = nativeBuildMode_ == 1
-            ? QStringLiteral("up to two builds simultaneously (Experimental)")
-            : QStringLiteral("one at a time");
         const auto answer = QMessageBox::question(this, "Build all native games",
-            QString("Build all %1 games in the library, %2? Each build can take several minutes.")
-                .arg(games_.size()).arg(modeText),
+            QString("Build all %1 games in the library (up to %2 simultaneously)? Each build can take several minutes.")
+                .arg(games_.size()).arg(maxSimultaneousBuilds_),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
         if (answer != QMessageBox::Yes) return;
-        buildAllIds_.clear();
-        buildAllFailures_.clear();
-        buildAllIds_.reserve(games_.size());
-        for (const auto& game : games_) buildAllIds_.push_back(game.id);
-        buildAllIndex_ = 0;
-        buildAllActive_ = 0;
-        buildAllRunning_ = true;
-        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(false);
-        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
-    }
-    void completeBuildAllJob() {
-        if (!buildAllRunning_) return;
-        if (buildAllActive_ > 0) --buildAllActive_;
-        QTimer::singleShot(0, this, [this] { buildNextNativeInQueue(); });
-    }
-    void buildNextNativeInQueue() {
-        if (!buildAllRunning_) return;
-        const std::size_t concurrency = nativeBuildMode_ == 1 ? 2 : 1;
-        while (buildAllActive_ < concurrency && buildAllIndex_ < buildAllIds_.size()) {
-            const auto id = buildAllIds_[buildAllIndex_++];
-            if (!findGame(id)) continue;
-            ++buildAllActive_;
-            buildNative(id, nativeBuildWorkerDecompileOnly_, true);
+        batchSummaryPending_ = true;
+        for (const auto& game : games_) {
+            if (compileManager_ && compileManager_->isGameBuilding(game.id)) continue;
+            if (isGameQueuedForBuild(game.id)) continue;
+            buildQueue_.push_back({game.id, false});
         }
-        if (buildAllIndex_ < buildAllIds_.size() || buildAllActive_ > 0) return;
-        buildAllRunning_ = false;
-        buildAllIds_.clear();
-        if (buildAllNativeButton_) buildAllNativeButton_->setEnabled(!games_.empty());
+        ensureCompileManager()->showAndRaise();
+        pumpBuildQueue();
+    }
+    void pumpBuildQueue() {
+        const std::size_t concurrency = static_cast<std::size_t>(std::clamp(maxSimultaneousBuilds_, 1, kMaxSimultaneousBuilds));
+        while (buildAllActive_ < concurrency && !buildQueue_.empty()) {
+            const QueuedBuild next = buildQueue_.front();
+            buildQueue_.pop_front();
+            const auto* game = findGame(next.id);
+            if (!game) continue;
+            const QString gameTitle = qs(game->title);
+            ++buildAllActive_;
+            buildNative(next.id, next.decompileOnly,
+                [this, gameTitle](bool ok, const QString& error) {
+                    if (!ok && !error.isEmpty()) buildAllFailures_.append(gameTitle + ": " + error);
+                    if (buildAllActive_ > 0) --buildAllActive_;
+                    QTimer::singleShot(0, this, [this] { pumpBuildQueue(); });
+                });
+        }
+        updateBuildButtonsState();
+        if (!buildQueue_.empty() || buildAllActive_ > 0) return;
+        if (!batchSummaryPending_) {
+            buildAllFailures_.clear();
+            return;
+        }
+        batchSummaryPending_ = false;
         const QString summary = buildAllFailures_.isEmpty()
             ? QStringLiteral("Finished building every requested game.")
             : QStringLiteral("Finished attempting every requested game. Some builds failed:\n\n%1").arg(buildAllFailures_.join("\n"));
@@ -8035,7 +8560,7 @@ private:
             QCoreApplication::exit(workerFailed ? 1 : 0);
             return;
         }
-        QMessageBox::information(this, "Build all complete", summary);
+        QMessageBox::information(this, "Native builds complete", summary);
     }
     void removeGame(const std::string& id) {
         const auto result = QMessageBox::question(this, "Remove game", "Remove this game from the launcher library? The imported ROM file will remain in app data.");
@@ -8497,7 +9022,7 @@ private:
         }
         if (!missing.isEmpty()) {
             QMessageBox::warning(this, "Build or refresh selected games",
-                "Use BUILD beside each listed ROM to build or refresh its native runner before starting the roulette:\n\n" + missing.join("\n")); return;
+                "Use BUILD or UPDATE beside each listed ROM (or UPDATE OUTDATED at the top) to build or refresh its native runner before starting the roulette:\n\n" + missing.join("\n")); return;
         }
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
@@ -8539,6 +9064,7 @@ private:
     QComboBox* sortOrderCombo_ = nullptr;
     QLabel* filterResultsLabel_ = nullptr;
     QLabel* librarySummaryLabel_ = nullptr;
+    QLabel* runnerVersionLabel_ = nullptr;
     QLabel* modePillLabel_ = nullptr;
     QLabel* rampSummaryLabel_ = nullptr;
     QLabel* poolStatusLabel_ = nullptr;
@@ -8546,14 +9072,15 @@ private:
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;
     QToolButton* filterButton_ = nullptr;
+    QPushButton* compileWindowButton_ = nullptr;
+    QPushButton* updateOutdatedButton_ = nullptr;
     QPushButton* buildAllNativeButton_ = nullptr;
-    std::vector<std::string> buildAllIds_;
+    QPointer<CompileManagerWindow> compileManager_;
+    std::deque<QueuedBuild> buildQueue_;
     QStringList buildAllFailures_;
-    std::size_t buildAllIndex_ = 0;
     std::size_t buildAllActive_ = 0;
-    bool buildAllRunning_ = false;
+    bool batchSummaryPending_ = false;
     bool nativeBuildWorkerMode_ = false;
-    bool nativeBuildWorkerDecompileOnly_ = false;
     QProcessEnvironment cachedVsBuildEnv_;
     QString cachedVsDevCmdPath_;
     bool cachedVsBuildEnvReady_ = false;
@@ -8570,7 +9097,7 @@ private:
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
-    int nativeBuildMode_ = 0;
+    int maxSimultaneousBuilds_ = 1;
     bool hideMissingGames_ = false;
     bool positionTrackingReady_ = false;
 };
