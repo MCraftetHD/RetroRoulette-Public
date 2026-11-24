@@ -174,8 +174,9 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // The European original has six stages and a title-screen stage code.
             gameLevel = chooseBiasedLevel(5, 1.2, rampProgress, rng);
         } else if (games[gameIndex].title == "Zelda II: The Adventure of Link") {
-            // The opening area followed by six palaces.
-            gameLevel = chooseBiasedLevel(6, 1.5, rampProgress, rng);
+            // Thirteen curated encounters, palace item rooms, palace bosses,
+            // and the Great Palace finale (Thunderbird & Dark Link).
+            gameLevel = chooseBiasedLevel(12, 2.4, rampProgress, rng);
         } else if (games[gameIndex].title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
             // Ten scenes, zero-based, matching the ten scene records the game
             // selects out of the table at $81:F429 (see

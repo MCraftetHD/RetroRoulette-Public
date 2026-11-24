@@ -129,6 +129,34 @@ int main() {
     for (int read = 0; read < 20; ++read) drMarioClear.observe(84, 0x04);
     check(!drMarioClear.bottleEmpty() && !drMarioClear.cleared());
 
+    rr::Zelda2ClearDetector zeldaClear;
+    zeldaClear.reset(rr::Zelda2ClearDetector::Objective::EncounterExit);
+    check(!zeldaClear.observe(0x05, 3, 0, 0, 0, 0, 0)); // Ignore OW before play arms.
+    check(!zeldaClear.observe(0x0B, 3, 0, 0, 0, 0, 0)); // Arm in encounter play.
+    check(!zeldaClear.observe(0x05, 2, 0, 0, 0, 0, 0)); // Life loss re-arms, not a clear.
+    check(!zeldaClear.observe(0x0B, 2, 0, 0, 0, 0, 0));
+    check(!zeldaClear.observe(0x05, 2, 0, 0, 0, 0, 0));
+    check(zeldaClear.observe(0x05, 2, 0, 0, 0, 0, 0)); // Stable OW return confirms exit.
+    check(!zeldaClear.observe(0x05, 2, 0, 0, 0, 0, 0));
+
+    zeldaClear.reset(rr::Zelda2ClearDetector::Objective::ItemPickup, 0);
+    check(!zeldaClear.observe(0x0B, 3, 0, 0, 0, 0, 1)); // Already owned does not arm.
+    check(!zeldaClear.observe(0x0B, 3, 0, 0, 0, 0, 0)); // Arm with item unowned.
+    check(!zeldaClear.observe(0x0B, 3, 0, 0, 0, 0, 1));
+    check(zeldaClear.observe(0x0B, 3, 0, 0, 0, 0, 1));
+
+    zeldaClear.reset(rr::Zelda2ClearDetector::Objective::BossDefeat);
+    check(!zeldaClear.observe(0x0B, 3, 0, 0, 0, 1, 0)); // Barba entrance (scr=0) does not arm.
+    check(!zeldaClear.observe(0x0B, 3, 1, 0, 0, 1, 0)); // Arm on active boss lock.
+    check(!zeldaClear.observe(0x0B, 3, 2, 0, 0, 2, 0));
+    check(zeldaClear.observe(0x0B, 3, 2, 0, 0, 2, 0));
+
+    zeldaClear.reset(rr::Zelda2ClearDetector::Objective::DarkLinkDefeat);
+    check(!zeldaClear.observe(0x0B, 3, 2, 0, 0, 0, 0)); // Wait for Dark Link to spawn.
+    check(!zeldaClear.observe(0x0B, 3, 2, 1, 8, 0, 0)); // Arm once Dark Link is active.
+    check(!zeldaClear.observe(0x0B, 3, 2, 2, 0, 0, 0));
+    check(zeldaClear.observe(0x0B, 3, 2, 2, 0, 0, 0));
+
     std::vector<std::uint8_t> patchFixture(0x504, 0xA5);
     patchFixture[0x501] = 0x4C;
     patchFixture[0x502] = 0x50;
@@ -247,6 +275,26 @@ int main() {
     check(!rr::applyPunchOutOpponentStartupPatch(wrongPunch));
     check(wrongPunch == wrongPunchBefore);
 
+    constexpr std::size_t zelda2Size = 16 + 8 * 0x4000 + 16 * 0x2000;
+    constexpr std::size_t zelda2NameOffset = 16 + 5 * 0x4000 + 0x3B0D;
+    constexpr std::size_t zelda2JumpOffset = 16 + 0x2A3F;
+    std::vector<std::uint8_t> zelda2Fixture(zelda2Size, 0xFF);
+    const std::uint8_t zelda2Header[] = {0x4E, 0x45, 0x53, 0x1A, 0x08, 0x10, 0x12, 0x00, 0x00};
+    std::copy(std::begin(zelda2Header), std::end(zelda2Header), zelda2Fixture.begin());
+    std::fill_n(zelda2Fixture.begin() + zelda2NameOffset, 8, 0xF4);
+    zelda2Fixture[zelda2JumpOffset] = 0x60;
+    check(rr::applyZelda2StageStartupPatch(zelda2Fixture));
+    check(zelda2Fixture[8] == 0x01);
+    check(zelda2Fixture[zelda2NameOffset] == 0xE5 && zelda2Fixture[zelda2NameOffset + 7] == 0xF4);
+    check(zelda2Fixture[zelda2JumpOffset] == 0x4C && zelda2Fixture[zelda2JumpOffset + 1] == 0x42 &&
+          zelda2Fixture[zelda2JumpOffset + 2] == 0xAA);
+    auto wrongZelda2 = zelda2Fixture;
+    const auto wrongZelda2Before = wrongZelda2;
+    check(!rr::applyZelda2StageStartupPatch(wrongZelda2));
+    check(wrongZelda2 == wrongZelda2Before);
+    std::vector<std::uint8_t> shortZelda2(16, 0);
+    check(!rr::applyZelda2StageStartupPatch(shortZelda2));
+
     const std::string runnerAudioFixture =
         "if (replay || !dev || fast || open || inactive || !s_set.audio_enabled || "
         "SDL_GetQueuedAudioSize(dev) >= (Uint32)(have.freq / 10) * 2) { queue_audio(); }\n"
@@ -336,14 +384,26 @@ int main() {
         ? rr::patchRunnerTetrisOverlayUiHeader(*actualRewindHeader) : std::nullopt;
     const auto actualTetrisImgui = rr::patchRunnerTetrisOverlayImgui(upstreamUiImgui);
     const auto actualTetrisTcp = actualRewindTcp ? rr::patchRunnerTetrisOverlayTcp(*actualRewindTcp) : std::nullopt;
+    const auto actualStageUi = actualTetrisUi ? rr::patchRunnerStageOverlayUi(*actualTetrisUi) : std::nullopt;
+    const auto actualStageHeader = actualTetrisHeader
+        ? rr::patchRunnerStageOverlayUiHeader(*actualTetrisHeader) : std::nullopt;
+    const auto actualStageImgui = actualTetrisImgui
+        ? rr::patchRunnerStageOverlayImgui(*actualTetrisImgui) : std::nullopt;
+    const auto actualStageTcp = actualTetrisTcp
+        ? rr::patchRunnerStageOverlayTcp(*actualTetrisTcp) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
     check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
           actualTetrisImgui.has_value() && actualTetrisTcp.has_value());
+    check(actualStageUi.has_value() && actualStageHeader.has_value() &&
+          actualStageImgui.has_value() && actualStageTcp.has_value());
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
     check(actualTetrisTcp->find("cyc_tcp_register(\"tetris_overlay\"") != std::string::npos);
+    check(actualStageUi->find("RETRO ROULETTE · STAGE") != std::string::npos);
+    check(actualStageImgui->find("cyc_state_ui_stage_overlay_active()") != std::string::npos);
+    check(actualStageTcp->find("cyc_tcp_register(\"stage_overlay\"") != std::string::npos);
     check(actualRunnerPatch->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
     check(actualRunnerPatch->find("if (s_hidden) SDL_SetHint") == std::string::npos);
     check(actualHostPatch->find("input_next < input_count") != std::string::npos);
@@ -586,7 +646,7 @@ int main() {
         const auto& stage = newGameStages[i];
         check(stage.gameIndex == newGameStagesAgain[i].gameIndex && stage.gameLevel == newGameStagesAgain[i].gameLevel);
         const int maximum = stage.gameIndex == 0 ? 10 : stage.gameIndex == 1 ? 4 :
-            stage.gameIndex == 2 ? 13 : stage.gameIndex == 3 ? 5 : stage.gameIndex == 4 ? 6 : 21;
+            stage.gameIndex == 2 ? 13 : stage.gameIndex == 3 ? 5 : stage.gameIndex == 4 ? 12 : 21;
         check(stage.gameLevel >= 0 && stage.gameLevel <= maximum);
         ++newGameCounts[stage.gameIndex];
     }
@@ -629,7 +689,7 @@ int main() {
         {"lemmings", "Lemmings", "NES", 3, "", "", ""},
         {"zelda2", "Zelda II: The Adventure of Link", "NES", 5, "", "", ""},
     };
-    const int maxLevels[] = {7, 19, 119, 6};
+    const int maxLevels[] = {7, 19, 119, 12};
     for (std::size_t gameIndex = 0; gameIndex < newStageGames.size(); ++gameIndex) {
         const auto run = rr::makeRun(newStageGames, {gameIndex}, 120, "new-stage-ramp");
         int earlyTotal = 0;

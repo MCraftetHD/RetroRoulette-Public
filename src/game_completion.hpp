@@ -285,4 +285,126 @@ private:
     int zeroSamples_ = 0;
 };
 
+// Zelda II: The Adventure of Link (Europe PRG 2) tracks game mode in $0736
+// ($0B = active side-view play, $05 = overworld), lives in $0700, boss/door
+// lock in $0728, crystal count in $0794, keys in $0793, items in $0785..$078C,
+// enemy slots in $00B6..$00BB, and enemy HP in $00C2..$00C7.
+class Zelda2ClearDetector {
+public:
+    enum class Objective {
+        EncounterExit,
+        ItemPickup,
+        BossDefeat,
+        DarkLinkDefeat,
+    };
+
+    void reset(Objective objective, int itemIndex = -1) noexcept {
+        objective_ = objective;
+        itemIndex_ = itemIndex;
+        armed_ = false;
+        completed_ = false;
+        armedLives_ = -1;
+        clearSamples_ = 0;
+    }
+
+    bool observe(int gameMode, int lives, int bossLock, int enemy0State, int enemy0Hp,
+                 int enemy5State, int itemByte) noexcept {
+        if (completed_) return false;
+        if (armed_ && lives < armedLives_) {
+            // Link died; re-arm once gameplay resumes rather than treating
+            // death-screen transitions as a stage clear.
+            armed_ = false;
+            clearSamples_ = 0;
+            return false;
+        }
+        switch (objective_) {
+        case Objective::EncounterExit:
+            if (!armed_) {
+                if (gameMode == 0x0B && lives > 0) {
+                    armed_ = true;
+                    armedLives_ = lives;
+                    clearSamples_ = 0;
+                }
+                return false;
+            }
+            if (gameMode == 0x05) {
+                if (++clearSamples_ >= 2) {
+                    completed_ = true;
+                    return true;
+                }
+            } else {
+                clearSamples_ = 0;
+            }
+            return false;
+
+        case Objective::ItemPickup:
+            if (!armed_) {
+                if (gameMode == 0x0B && lives > 0 && itemIndex_ >= 0 && (itemByte & 0x01) == 0) {
+                    armed_ = true;
+                    armedLives_ = lives;
+                    clearSamples_ = 0;
+                }
+                return false;
+            }
+            if (gameMode == 0x0B && (itemByte & 0x01) != 0) {
+                if (++clearSamples_ >= 2) {
+                    completed_ = true;
+                    return true;
+                }
+            } else {
+                clearSamples_ = 0;
+            }
+            return false;
+
+        case Objective::BossDefeat:
+            if (!armed_) {
+                if (gameMode == 0x0B && lives > 0 && bossLock == 0x01) {
+                    armed_ = true;
+                    armedLives_ = lives;
+                    clearSamples_ = 0;
+                }
+                return false;
+            }
+            if (gameMode == 0x0B && (bossLock == 0x00 || bossLock >= 0x02 || enemy5State == 0x02)) {
+                if (++clearSamples_ >= 2) {
+                    completed_ = true;
+                    return true;
+                }
+            } else {
+                clearSamples_ = 0;
+            }
+            return false;
+
+        case Objective::DarkLinkDefeat:
+            if (!armed_) {
+                if (gameMode == 0x0B && lives > 0 && bossLock == 0x02 && enemy0State == 0x01 && enemy0Hp > 0) {
+                    armed_ = true;
+                    armedLives_ = lives;
+                    clearSamples_ = 0;
+                }
+                return false;
+            }
+            if ((gameMode == 0x0B && (enemy0State == 0x02 || enemy0State == 0x00 || enemy0Hp == 0)) ||
+                (gameMode != 0x0B && lives >= armedLives_)) {
+                if (++clearSamples_ >= 2) {
+                    completed_ = true;
+                    return true;
+                }
+            } else {
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        return false;
+    }
+
+private:
+    Objective objective_ = Objective::BossDefeat;
+    int itemIndex_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int armedLives_ = -1;
+    int clearSamples_ = 0;
+};
+
 } // namespace rr
