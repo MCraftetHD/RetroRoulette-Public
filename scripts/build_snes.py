@@ -6868,7 +6868,7 @@ def patch_framework_exit_ram_dump(framework: pathlib.Path) -> None:
  * closed game's RAM is always preserved in RR_MEM_DUMP_DIR/last-game-ram.txt. */
 void rr_snes_dump_ram_on_exit(void) {
   const char *dir = getenv("RR_MEM_DUMP_DIR");
-  char path[1024];
+  char path[4096];
   FILE *f;
   unsigned at;
   if (!dir || !dir[0] || !g_snes || !g_snes->ram) return;
