@@ -9,23 +9,23 @@ A `.rrseed` file lets a sender define a reproducible roulette run and lets a rec
 - Do not send ROMs with the seed file. Each player obtains/imports their own files.
 - A blind seed is not encrypted. “Blind” means the app's run panel does not display the seed or preview the upcoming game order; someone who inspects the file or calculates the run can still work it out.
 
-## Sender: create and send the file
+## Sender: share a code or `.rrseed` file
 
 1. Open Retro Roulette and import/build the games you want to make eligible. Only checked games with a positive weight are included in the shared pool; 0% games are left out.
 2. Select the games using the library checkboxes. The visible table order is saved and is part of reproducing the same run.
-3. Set the run length, shared starting hearts, ramp pace, and relative weights. These settings are copied into the seed file, so the recipient does not use their personal settings for this run.
-4. Enter the seed in **RUN SEED** or generate one with the refresh button. Leave that seed value in place while exporting.
-5. Choose **SAVE BLIND SEED**, pick a location, and send the resulting `.rrseed` file to the other player by your usual file-sharing method.
+3. Set the run length, shared starting hearts, ramp pace, and relative weights. These settings are copied into the shared seed, so the recipient does not use their personal settings for this run.
+4. Enter the seed in **RUN SEED OR SHARE CODE** or generate one with the dice button.
+5. Choose **SHARE SEED…**, toggle **Blind mode** if you want to hide the seed and game list during the run, then click **COPY SHARE CODE** (`RR1-…`) or **SAVE .RRSEED FILE…**.
 
-The file records the seed and settings plus the ordered fingerprints and weights of the eligible ROMs. It contains no game ROM data, save data, native executable, or personal file paths.
+Both formats record the seed, blind toggle, and settings plus the ordered fingerprints and weights of the eligible ROMs. Neither contains any game ROM data, save data, native executable, or personal file paths.
 
 ## Recipient: check and start the run
 
-1. Obtain your own copies of the exact ROM revisions required by the sender. Import each one with **Add ROMs**; the supported-ROM hash check will confirm the revision.
-2. Build or refresh a native runner for every required game with **BUILD NATIVE**. The file intentionally cannot make a runner or ROM appear on your PC.
-3. Choose **OPEN BLIND SEED**, select the `.rrseed` file, and wait for the prerequisite check.
-4. If the app reports missing ROMs or builds, import/build the listed games and open the file again. If it reports an unsupported fingerprint or invalid format, ask the sender to export a new file from a compatible Retro Roulette version.
-5. Once the check passes, the run starts with the sender's seed, eligible game ordering, weights, length, hearts, and ramp. The panel shows **BLIND SEED**, not the seed text or an upcoming-game list. Each game's identity is revealed as its level starts.
+1. Obtain your own copies of the exact ROM revisions required by the sender. Import each one with **ADD ROMS**; the supported-ROM hash check will confirm the revision.
+2. Build or refresh a native runner for every required game with **BUILD** / **REBUILD**. Shared seeds intentionally cannot make a runner or ROM appear on your PC.
+3. Choose **LOAD SEED…** (or paste an `RR1-…` share code directly into **RUN SEED OR SHARE CODE**), paste the share code or click **OPEN .RRSEED FILE…**, and review the readiness preview.
+4. If the preview reports missing ROMs or builds, import/build the listed games and load the seed again. If it reports an unsupported fingerprint or invalid format, ask the sender to generate a new share code or `.rrseed` file from a compatible Retro Roulette version.
+5. Once the check passes, click **START SHARED RUN** (or **APPLY TO LAUNCHER** for non-blind seeds to inspect settings first). In Blind mode, the panel shows **BLIND SEED**, not the seed text or an upcoming-game list; each game's identity is revealed as its level starts.
 
 The package's weights apply only to that run; they do not change the recipient's saved library weights or checkbox selection. The recipient can have other games imported—the seed run uses only the fingerprint list in the file.
 

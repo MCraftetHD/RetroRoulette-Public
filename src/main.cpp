@@ -23,6 +23,7 @@
 #include <QDialogButtonBox>
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -1425,8 +1426,9 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*rewindTcpPatched);
     const auto stageTcpPatched = tetrisTcpPatched ? rr::patchRunnerStageOverlayTcp(*tetrisTcpPatched) : std::nullopt;
     const auto sigpipePatched = stageTcpPatched ? rr::patchRunnerIgnoreSigpipe(*stageTcpPatched) : std::nullopt;
-    if (!sigpipePatched) {
-        error = "The pinned NESRecomp stage-overlay TCP or SIGPIPE hook did not match the expected source; no upstream file was modified.";
+    const auto exitDumpPatched = sigpipePatched ? rr::patchRunnerExitRamDump(*sigpipePatched) : std::nullopt;
+    if (!exitDumpPatched) {
+        error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, or exit RAM-dump hook did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -1439,7 +1441,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(sigpipePatched->data(), static_cast<qint64>(sigpipePatched->size())) != static_cast<qint64>(sigpipePatched->size()) ||
+        output.write(exitDumpPatched->data(), static_cast<qint64>(exitDumpPatched->size())) != static_cast<qint64>(exitDumpPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -1521,7 +1523,25 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     patchedHostPath = QFileInfo(hostDestination).absoluteFilePath();
     return true;
 }
-QString generatedSeed() { return QString::number(QRandomGenerator::global()->generate64(), 16).toUpper(); }
+QString generatedSeed() {
+    static constexpr const char* kAdjectives[] = {
+        "AMBER", "BLAZE", "BRAVE", "COBALT", "COSMIC", "CRISP", "DASH", "ECHO",
+        "EMBER", "FROST", "HYPER", "IRON", "JADE", "LUCKY", "LUNAR", "MINT",
+        "NEON", "NOVA", "PIXEL", "PRISM", "QUICK", "RETRO", "RUBY", "SOLAR",
+        "SONIC", "SPARK", "STAR", "SWIFT", "TURBO", "VELVET", "VIVID", "WARP"
+    };
+    static constexpr const char* kNouns[] = {
+        "BADGER", "COMET", "CROWN", "DRAGON", "FALCON", "FLAME", "FOX", "GEM",
+        "GHOST", "HEART", "HERO", "KNIGHT", "KOOPA", "LYNX", "MAGE", "ORBIT",
+        "OTTER", "OWL", "PANTHER", "PUFF", "QUEST", "RAVEN", "SHIELD", "SPARK",
+        "SPRINT", "STAR", "SWORD", "TIGER", "TOAD", "WISP", "WOLF", "YOSHI"
+    };
+    auto* rng = QRandomGenerator::global();
+    const char* adj = kAdjectives[rng->bounded(static_cast<int>(std::size(kAdjectives)))];
+    const char* noun = kNouns[rng->bounded(static_cast<int>(std::size(kNouns)))];
+    const int num = rng->bounded(10, 100);
+    return QStringLiteral("%1-%2-%3").arg(QLatin1String(adj), QLatin1String(noun)).arg(num);
+}
 int availableLocalPort() {
     QTcpServer reservation;
     if (!reservation.listen(QHostAddress::LocalHost, 0)) return 0;
@@ -2010,18 +2030,9 @@ public:
         pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
         quitButton_ = new QPushButton("QUIT");
-        // Dumps the whole machine state of the running game -- 128 KiB of WRAM
-        // plus the CPU registers -- so a stage that misbehaves can be examined
-        // afterwards instead of guessed at. The game polls for the request
-        // every 20 fields, so it works mid-level without pausing anything.
-        dumpButton_ = new QPushButton("⤓  DUMP MEMORY");
-        dumpButton_->setObjectName("reopen");
-        dumpButton_->setToolTip("Write the running game's whole RAM and registers "
-                                "to the dump folder, with no pause.");
         actions->addWidget(clearButton_, 2);
         actions->addWidget(loseLifeButton_);
         actions->addWidget(reopenButton_);
-        actions->addWidget(dumpButton_);
         actions->addWidget(pauseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -2052,7 +2063,6 @@ public:
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
-        connect(dumpButton_, &QPushButton::clicked, this, [this] { requestMemoryDump(); });
         connect(&clearSoundPlayer_, &QMediaPlayer::errorOccurred, this,
             [this](QMediaPlayer::Error, const QString& text) { statusLabel_->setText("Custom level-clear sound failed: " + text); });
         connect(&lostLifeSoundPlayer_, &QMediaPlayer::errorOccurred, this,
@@ -3906,9 +3916,8 @@ private:
         process_.setArguments(arguments);
         process_.setWorkingDirectory(binary.absolutePath());
         QProcessEnvironment gameEnvironment = QProcessEnvironment::systemEnvironment();
-        // Where the overlay's DUMP MEMORY button will have the game write. The
-        // folder belongs to this launch, so the previous run's dumps go; the
-        // game is told the path and polls it once every twenty fields.
+        // Both NES and SNES runners automatically write the closing game's RAM
+        // to RR_MEM_DUMP_DIR/last-game-ram.txt on exit (overwriting prior dumps).
         const QString dumpDir = memoryDumpDirectory();
         for (const QFileInfo& stale : QDir(dumpDir).entryInfoList(QStringList() << QStringLiteral("dump-*"),
                                                                  QDir::Files))
@@ -4509,6 +4518,10 @@ private:
         warioClearDetector_.reset(-1);
         gameSignalTriggered_ = false;
         expectedExit_ = true;
+        if (runnerConnected_ && startupSocket_.state() == QAbstractSocket::ConnectedState &&
+            process_.state() == QProcess::Running) {
+            dumpNesRamBeforeStop();
+        }
         if (startupSocket_.state() == QAbstractSocket::ConnectedState)
             startupSocket_.disconnectFromHost();
         startupSocket_.abort();
@@ -4815,30 +4828,75 @@ private:
     QPushButton* loseLifeButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
-    QPushButton* dumpButton_ = nullptr;
 
-    // Folder the running game writes memory dumps into; the game is told where
-    // through RR_MEM_DUMP_DIR and the button drops a request file in it.
+    // Folder where the last closed game's RAM dump (last-game-ram.txt) is written.
     static QString memoryDumpDirectory() {
         const QString path = appDataRoot() + QStringLiteral("/memory-dumps");
         QDir().mkpath(path);
         return path;
     }
 
-    void requestMemoryDump() {
-        const QString dir = memoryDumpDirectory();
-        QFile request(dir + QStringLiteral("/request"));
-        if (!request.open(QIODevice::WriteOnly)) {
-            writeDiagnosticMessage(QStringLiteral("Memory dump: cannot write %1: %2")
-                                       .arg(request.fileName(), request.errorString()));
-            if (statusLabel_) statusLabel_->setText(QStringLiteral("Could not request a memory dump"));
-            return;
+    void dumpNesRamBeforeStop() {
+        auto readRange = [this](int addr, int len) -> QByteArray {
+            const int id = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", addr}, {"len", len}});
+            QElapsedTimer waitTimer;
+            waitTimer.start();
+            while (waitTimer.elapsed() < 160 && startupSocket_.state() == QAbstractSocket::ConnectedState) {
+                startupSocket_.waitForReadyRead(40);
+                debugResponseBuffer_.append(startupSocket_.readAll());
+                while (true) {
+                    const int nl = debugResponseBuffer_.indexOf('\n');
+                    if (nl < 0) break;
+                    const QByteArray line = debugResponseBuffer_.left(nl).trimmed();
+                    debugResponseBuffer_.remove(0, nl + 1);
+                    if (line.isEmpty()) continue;
+                    const auto doc = QJsonDocument::fromJson(line);
+                    if (!doc.isObject()) continue;
+                    const auto obj = doc.object();
+                    if (obj.value("id").toInt() == id && obj.value("ok").toBool()) {
+                        return QByteArray::fromHex(obj.value("hex").toString().toLatin1());
+                    }
+                }
+            }
+            return {};
+        };
+        const QByteArray internalRam = readRange(0x0000, 0x0800);
+        const QByteArray sramLo = readRange(0x6000, 0x1000);
+        const QByteArray sramHi = readRange(0x7000, 0x1000);
+        if (internalRam.size() != 0x0800 && sramLo.size() != 0x1000 && sramHi.size() != 0x1000) return;
+
+        const QString dumpPath = memoryDumpDirectory() + QStringLiteral("/last-game-ram.txt");
+        QSaveFile out(dumpPath);
+        if (!out.open(QIODevice::WriteOnly)) return;
+        QByteArray text;
+        text.append("console: NES\n");
+        if (stage_ < stages_.size()) {
+            const auto& stage = stages_.at(stage_);
+            const auto& game = games_.at(stage.gameIndex);
+            text.append(QStringLiteral("game: %1\nlevel: %2\n")
+                .arg(qs(game.title)).arg(stage.gameLevel).toUtf8());
         }
-        request.write("dump\n");
-        request.close();
-        writeDiagnosticMessage(QStringLiteral("Memory dump requested; the game writes it to %1")
-                                   .arg(dir));
-        if (statusLabel_) statusLabel_->setText(QStringLiteral("Memory dump requested"));
+        auto appendBlock = [&text](const char* heading, int baseAddr, const QByteArray& bytes) {
+            if (bytes.isEmpty()) return;
+            text.append('\n');
+            text.append(heading);
+            text.append('\n');
+            for (int off = 0; off < bytes.size(); off += 32) {
+                text.append(QStringLiteral("$%1:").arg(baseAddr + off, 4, 16, QChar('0')).toUpper().toLatin1());
+                const int count = std::min(32, static_cast<int>(bytes.size()) - off);
+                for (int i = 0; i < count; ++i) {
+                    const unsigned char b = static_cast<unsigned char>(bytes.at(off + i));
+                    text.append(QStringLiteral(" %1").arg(b, 2, 16, QChar('0')).toUpper().toLatin1());
+                }
+                text.append('\n');
+            }
+        };
+        appendBlock("-- internal RAM $0000-$07FF", 0x0000, internalRam);
+        QByteArray sram = sramLo;
+        sram.append(sramHi);
+        appendBlock("-- cart/WRAM $6000-$7FFF", 0x6000, sram);
+        out.write(text);
+        out.commit();
     }
 };
 
@@ -5015,14 +5073,10 @@ private:
 enum GameColumn {
     GameColumnUse = 0,
     GameColumnName,
-    GameColumnPublisher,
-    GameColumnYear,
-    GameColumnConsole,
-    GameColumnDifficulty,
+    GameColumnStatus,
     GameColumnWeight,
     GameColumnBuild,
     GameColumnMedal,
-    GameColumnMore,
     GameColumnRemove,
     GameColumnCount
 };
@@ -5680,17 +5734,7 @@ private:
             }
         }
         settings.sync();
-        if (softcoreStatusLabel_) {
-            softcoreStatusLabel_->setVisible(softcoreEnabled_);
-            softcoreStatusLabel_->setText(QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_));
-        }
-        if (courseGoalLabel_) courseGoalLabel_->setVisible(!softcoreEnabled_);
-        if (goalSpin_) goalSpin_->setVisible(!softcoreEnabled_);
-        if (blindSeedActions_) blindSeedActions_->setVisible(!softcoreEnabled_);
-        if (resumeButton_) {
-            resumeButton_->setVisible(!softcoreEnabled_);
-            resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
-        }
+        updateRunSummaryUi();
         if (table_) {
             table_->setColumnHidden(GameColumnMedal, !softcoreEnabled_);
             refreshTable();
@@ -5782,78 +5826,106 @@ private:
         auto* page = new QWidget;
         page->setObjectName("page");
         auto* outer = new QVBoxLayout(page);
-        outer->setContentsMargins(20, 14, 20, 12);
-        outer->setSpacing(11);
+        outer->setContentsMargins(18, 14, 18, 14);
+        outer->setSpacing(12);
 
+        // Top Header Bar
         auto* top = new QHBoxLayout;
-        top->setSpacing(16);
-        auto* brand = new QLabel("<span style='color:#171a14;background:#c5f36b;padding:6px 8px;border-radius:0'>RR</span> &nbsp; RETRO<span style='color:#c5f36b'>ROULETTE</span>");
+        top->setSpacing(12);
+        auto* brand = new QLabel("<span style='color:#12180f;background:#c5f36b;padding:5px 8px;font-weight:900'>RR</span> &nbsp; RETRO<span style='color:#c5f36b'>ROULETTE</span>");
         brand->setTextFormat(Qt::RichText);
-        brand->setStyleSheet("font-size:17px;font-weight:800;letter-spacing:2px;");
+        brand->setStyleSheet("font-size:17px;font-weight:800;letter-spacing:1.6px;");
+        auto* versionBadge = new QLabel(QStringLiteral("v") + QStringLiteral(RR_VERSION));
+        versionBadge->setStyleSheet("background:#1a2738;color:#9eb0c4;border:1px solid #2c3e54;padding:3px 8px;font:11px monospace;");
+        versionBadge->setToolTip("Retro Roulette launcher version");
         top->addWidget(brand);
+        top->addWidget(versionBadge);
         top->addStretch(1);
-        /* The window's own title, centred, with the two side blocks stretched
-         * evenly so it sits in the middle of the window rather than of what is
-         * left over. */
-        auto* gauntlet = new QLabel("The Retro Game Gauntlet");
-        gauntlet->setAlignment(Qt::AlignCenter);
-        gauntlet->setStyleSheet("color:#f4f1e9;font-size:34px;font-weight:600;letter-spacing:.4px;");
-        top->addWidget(gauntlet);
+
+        modePillLabel_ = new QLabel;
+        modePillLabel_->setAlignment(Qt::AlignCenter);
+        modePillLabel_->setStyleSheet("background:#192638;color:#c5f36b;border:1px solid #30475e;padding:6px 14px;font-size:11px;font-weight:800;letter-spacing:1px;");
+        top->addWidget(modePillLabel_);
         top->addStretch(1);
+
+        auto* soundboardBtn = new QPushButton("Soundboard");
+        soundboardBtn->setObjectName("secondary");
+        soundboardBtn->setCursor(Qt::PointingHandCursor);
+        soundboardBtn->setToolTip("Configure level clear, lost heart, and victory sound effects.");
+        soundboardBtn->setStyleSheet("QPushButton{background:#223346;color:#dfe7ef;border:1px solid #334a62;border-radius:0;padding:7px 14px;font-size:12px;font-weight:700;min-height:34px;} QPushButton:hover{background:#2d4259;color:#c5f36b;}");
         auto* settingsButton = new QPushButton("Settings");
         settingsButton->setToolTip("General settings");
         settingsButton->setAccessibleName("General settings");
         settingsButton->setCursor(Qt::PointingHandCursor);
-        settingsButton->setStyleSheet("QPushButton{background:#c5f36b;color:#12180f;border:0;border-radius:0;padding:6px 18px;font-size:21px;font-weight:600;min-height:30px;} QPushButton:hover{background:#d9ff83;}");
+        settingsButton->setStyleSheet("QPushButton{background:#c5f36b;color:#12180f;border:0;border-radius:0;padding:7px 16px;font-size:12px;font-weight:800;min-height:34px;} QPushButton:hover{background:#d9ff83;}");
+        top->addWidget(soundboardBtn);
         top->addWidget(settingsButton);
+        connect(soundboardBtn, &QPushButton::clicked, this, [this] { SoundboardDialog dialog(this); dialog.exec(); });
         connect(settingsButton, &QPushButton::clicked, this, [this] { openGeneralSettings(); });
         outer->addLayout(top);
 
+        // Main Two-Column Content
         auto* columns = new QHBoxLayout;
-        columns->setSpacing(12);
+        columns->setSpacing(14);
+
+        // Left: Game Library Card
         auto* library = new QFrame; library->setObjectName("card"); library->setStyleSheet(gameCardStyle());
-        auto* left = new QVBoxLayout(library); left->setContentsMargins(12, 12, 12, 12); left->setSpacing(8);
+        auto* left = new QVBoxLayout(library); left->setContentsMargins(14, 14, 14, 14); left->setSpacing(10);
+
         auto* libraryHead = new QHBoxLayout;
+        libraryHead->setSpacing(10);
         auto* libraryText = new QVBoxLayout;
-        auto* libraryTitle = new QLabel("YOUR CARTRIDGES"); libraryTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1px;");
-        auto* libraryHint = new QLabel("Add supported NES or SNES cartridges to your game rotation."); libraryHint->setStyleSheet("color:#a2a6ae;font-size:10px;");
-        libraryText->addWidget(libraryTitle); libraryText->addWidget(libraryHint);
-        libraryHead->addLayout(libraryText); libraryHead->addStretch();
-        buildAllNativeButton_ = new QPushButton("BUILD ALL NATIVE");
+        libraryText->setSpacing(2);
+        auto* libraryTitle = new QLabel("GAME LIBRARY");
+        libraryTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1.1px;color:#f4f1e9;");
+        librarySummaryLabel_ = new QLabel("Import verified NES or SNES ROMs to build your run pool.");
+        librarySummaryLabel_->setStyleSheet("color:#9da8b6;font-size:11px;");
+        libraryText->addWidget(libraryTitle);
+        libraryText->addWidget(librarySummaryLabel_);
+        libraryHead->addLayout(libraryText, 1);
+
+        buildAllNativeButton_ = new QPushButton("BUILD ALL");
         buildAllNativeButton_->setObjectName("secondary");
-        buildAllNativeButton_->setMinimumHeight(40);
-        buildAllNativeButton_->setToolTip("Rebuild every game in the library sequentially.");
+        buildAllNativeButton_->setMinimumHeight(36);
+        buildAllNativeButton_->setToolTip("Build or rebuild all installed games in the library.");
         connect(buildAllNativeButton_, &QPushButton::clicked, this, [this] { startBuildAllNative(); });
+        auto* import = new QPushButton("＋  ADD ROMS");
+        import->setObjectName("primary");
+        import->setMinimumHeight(36);
+        import->setStyleSheet("QPushButton{background:#c5f36b;color:#12180f;border:0;padding:8px 14px;font-size:12px;font-weight:800;min-height:36px;} QPushButton:hover{background:#d9ff83;}");
         libraryHead->addWidget(buildAllNativeButton_);
+        libraryHead->addWidget(import);
+        left->addLayout(libraryHead);
+
+        // Clean Filter Popup + Search & Sort Toolbar
         filterButton_ = new QToolButton;
         filterButton_->setObjectName("secondary");
         filterButton_->setText("FILTERS  ▾");
         filterButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
         filterButton_->setPopupMode(QToolButton::InstantPopup);
-        filterButton_->setMinimumHeight(40);
-        auto* import = new QPushButton("＋  ADD ROMS"); import->setObjectName("secondary");
-        libraryHead->addWidget(import);
-        left->addLayout(libraryHead);
+        filterButton_->setMinimumHeight(34);
+        filterButton_->setStyleSheet("QToolButton{background:#223346;border:1px solid #354b63;color:#dfe7ef;padding:6px 12px;font-size:11px;font-weight:700;min-height:34px;} QToolButton:hover{background:#2d4259;color:#c5f36b;}");
 
         auto* filterPanel = new QFrame;
         filterPanel->setObjectName("filterPanel");
-        filterPanel->setStyleSheet("QFrame#filterPanel{background:#243347;border:0;border-radius:0;}");
+        filterPanel->setStyleSheet("QFrame#filterPanel{background:#203044;border:1px solid #354b63;border-radius:0;}");
         auto* filterLayout = new QVBoxLayout(filterPanel);
-        filterLayout->setContentsMargins(9, 7, 9, 7);
-        filterLayout->setSpacing(5);
+        filterLayout->setContentsMargins(10, 8, 10, 10);
+        filterLayout->setSpacing(6);
         auto* filterHeading = new QHBoxLayout;
-        auto* filterTitle = new QLabel("FILTER GAMES · VISIBILITY ONLY; USE SELECTS THE RUN POOL");
-        filterTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;font-weight:700;letter-spacing:.5px;");
+        auto* filterTitle = new QLabel("FILTER VIEW · VISIBILITY ONLY");
+        filterTitle->setStyleSheet("color:#c5f36b;font:10px sans-serif;font-weight:700;letter-spacing:.6px;");
         filterResultsLabel_ = new QLabel("Showing all games");
         filterResultsLabel_->setStyleSheet("color:#c3ccd8;font-size:10px;");
-        auto* clearFilters = new QPushButton("RESET FILTERS");
+        auto* clearFilters = new QPushButton("RESET ALL");
         clearFilters->setObjectName("secondary");
-        clearFilters->setMinimumHeight(34);
+        clearFilters->setMinimumHeight(28);
         filterHeading->addWidget(filterTitle);
         filterHeading->addStretch();
         filterHeading->addWidget(filterResultsLabel_);
         filterHeading->addWidget(clearFilters);
         connect(clearFilters, &QPushButton::clicked, this, [this] {
+            if (searchInput_) searchInput_->clear();
             const QList<QComboBox*> controls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
                 yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
             for (auto* control : controls) if (control) control->setCurrentIndex(0);
@@ -5861,8 +5933,8 @@ private:
         filterLayout->addLayout(filterHeading);
         auto* filterGrid = new QGridLayout;
         filterGrid->setContentsMargins(0, 0, 0, 0);
-        filterGrid->setHorizontalSpacing(7);
-        filterGrid->setVerticalSpacing(4);
+        filterGrid->setHorizontalSpacing(8);
+        filterGrid->setVerticalSpacing(6);
         auto addFilter = [this, filterGrid](int row, int column, const QString& label, QComboBox*& combo) {
             auto* cell = new QWidget;
             auto* cellLayout = new QVBoxLayout(cell);
@@ -5885,19 +5957,18 @@ private:
             const QString genreName = QString::fromLatin1(genre);
             genreFilter_->addItem(genreName, genreName);
         }
-        addFilter(0, 1, "CONSOLE", consoleFilter_);
-        addFilter(0, 2, "PUBLISHER", publisherFilter_);
-        addFilter(0, 3, "SERIES", seriesFilter_);
+        addFilter(0, 1, "PUBLISHER", publisherFilter_);
+        addFilter(0, 2, "SERIES", seriesFilter_);
+        addFilter(0, 3, "NATIVE BUILD", buildFilter_);
+        buildFilter_->addItem("Any build", 0);
+        buildFilter_->addItem("Ready", 1);
+        buildFilter_->addItem("Needs build", 2);
         addFilter(1, 0, "RELEASE FROM", yearFromFilter_);
         addFilter(1, 1, "RELEASE THROUGH", yearToFilter_);
         addFilter(1, 2, "MINIMUM STARS", starFilter_);
         starFilter_->addItem("Any rating", 0);
         for (int rating = 1; rating <= 5; ++rating) starFilter_->addItem(QString("%1+ stars").arg(rating), rating);
-        addFilter(1, 3, "NATIVE BUILD", buildFilter_);
-        buildFilter_->addItem("Any build", 0);
-        buildFilter_->addItem("Built", 1);
-        buildFilter_->addItem("Needs build", 2);
-        addFilter(2, 0, "RUN POOL", runPoolFilter_);
+        addFilter(1, 3, "RUN POOL", runPoolFilter_);
         runPoolFilter_->addItem("Any", 0);
         runPoolFilter_->addItem("Selected", 1);
         runPoolFilter_->addItem("Not selected", 2);
@@ -5905,50 +5976,55 @@ private:
         runPoolFilter_->addItem("Weight is 0", 4);
         for (int column = 0; column < 4; ++column) filterGrid->setColumnStretch(column, 1);
         filterLayout->addLayout(filterGrid);
-        filterPanel->setMinimumWidth(640);
+        filterPanel->setMinimumWidth(580);
         auto* filterMenu = new QMenu(filterButton_);
         auto* filterWidgetAction = new QWidgetAction(filterMenu);
         filterWidgetAction->setDefaultWidget(filterPanel);
         filterMenu->addAction(filterWidgetAction);
         filterButton_->setMenu(filterMenu);
 
-        auto* sortPanel = new QFrame;
-        sortPanel->setObjectName("sortPanel");
-        sortPanel->setStyleSheet("QFrame#sortPanel{background:#283a50;border:0;border-radius:0;}");
-        auto* sortLayout = new QHBoxLayout(sortPanel);
-        sortLayout->setContentsMargins(9, 5, 9, 5);
-        sortLayout->setSpacing(7);
-        auto* sortTitle = new QLabel("SORT ALL GAMES");
-        sortTitle->setStyleSheet("color:#c5f36b;font:9px sans-serif;font-weight:700;letter-spacing:.7px;");
-        auto* sortNote = new QLabel("separate from filters");
-        sortNote->setStyleSheet("color:#898e97;font-size:9px;");
+        auto* toolbar = new QFrame;
+        toolbar->setObjectName("toolbarPanel");
+        toolbar->setStyleSheet("QFrame#toolbarPanel{background:#213145;border:1px solid #2e435b;border-radius:0;}");
+        auto* toolbarLayout = new QHBoxLayout(toolbar);
+        toolbarLayout->setContentsMargins(8, 6, 8, 6);
+        toolbarLayout->setSpacing(8);
+
+        searchInput_ = new QLineEdit;
+        searchInput_->setPlaceholderText("Search title, series, publisher, or genre…");
+        searchInput_->setClearButtonEnabled(true);
+        styleInput(searchInput_);
+        searchInput_->setMinimumHeight(34);
+
+        consoleFilter_ = new QComboBox;
+        styleInput(consoleFilter_);
+        consoleFilter_->setMinimumWidth(115);
+
         sortByCombo_ = new QComboBox;
-        sortByCombo_->addItem("Title", "title");
-        sortByCombo_->addItem("Publisher", "publisher");
-        sortByCombo_->addItem("Console", "console");
-        sortByCombo_->addItem("Series", "series");
-        sortByCombo_->addItem("Release year", "year");
-        sortByCombo_->addItem("Star rating", "stars");
-        sortByCombo_->addItem("Run weight", "weight");
-        sortByCombo_->addItem("Native build", "build");
-        sortByCombo_->setCurrentIndex(0); // default: title, A to Z
+        sortByCombo_->addItem("Sort: Title", "title");
+        sortByCombo_->addItem("Sort: Console", "console");
+        sortByCombo_->addItem("Sort: Year", "year");
+        sortByCombo_->addItem("Sort: Stars", "stars");
+        sortByCombo_->addItem("Sort: Weight", "weight");
+        sortByCombo_->addItem("Sort: Status", "build");
+        sortByCombo_->setCurrentIndex(0);
         styleInput(sortByCombo_);
+
         sortOrderCombo_ = new QComboBox;
-        sortOrderCombo_->addItem("Ascending", false);
-        sortOrderCombo_->addItem("Descending", true);
+        sortOrderCombo_->addItem("A → Z", false);
+        sortOrderCombo_->addItem("Z → A", true);
         sortOrderCombo_->setCurrentIndex(0);
         styleInput(sortOrderCombo_);
-        sortLayout->addWidget(filterButton_);
-        sortLayout->addWidget(sortTitle);
-        sortLayout->addWidget(sortNote);
-        sortLayout->addStretch();
-        sortLayout->addWidget(sortByCombo_);
-        sortLayout->addWidget(sortOrderCombo_);
-        left->addWidget(sortPanel);
+
+        toolbarLayout->addWidget(searchInput_, 1);
+        toolbarLayout->addWidget(consoleFilter_);
+        toolbarLayout->addWidget(filterButton_);
+        toolbarLayout->addWidget(sortByCombo_);
+        toolbarLayout->addWidget(sortOrderCombo_);
+        left->addWidget(toolbar);
 
         static const char* const columnTitles[GameColumnCount] = {
-            "", "Name", "Publisher", "Year", "CONSOLE", "DIFFICULTY",
-            "WEIGHT", "BUILD / DECOMP", "SOFTCORE MEDAL", "", ""};
+            "", "GAME", "STATUS", "WEIGHT", "ACTIONS", "MEDAL", ""};
         table_ = new QTableWidget(0, GameColumnCount);
         auto* useHeader = new UseSelectionHeader(table_);
         table_->setHorizontalHeader(useHeader);
@@ -5967,104 +6043,145 @@ private:
         header->setSectionResizeMode(GameColumnUse, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnUse, 44);
         header->setSectionResizeMode(GameColumnName, QHeaderView::Stretch);
-        table_->setColumnWidth(GameColumnName, 240);
-        header->setSectionResizeMode(GameColumnPublisher, QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(GameColumnYear, QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(GameColumnConsole, QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(GameColumnDifficulty, QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(GameColumnWeight, QHeaderView::ResizeToContents);
+        table_->setColumnWidth(GameColumnName, 260);
+        header->setSectionResizeMode(GameColumnStatus, QHeaderView::Fixed);
+        table_->setColumnWidth(GameColumnStatus, 118);
+        header->setSectionResizeMode(GameColumnWeight, QHeaderView::Fixed);
+        table_->setColumnWidth(GameColumnWeight, 78);
         header->setSectionResizeMode(GameColumnBuild, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnBuild, 172);
-        header->setSectionResizeMode(GameColumnMedal, QHeaderView::ResizeToContents);
-        header->setSectionResizeMode(GameColumnMore, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnMore, 42);
+        table_->setColumnWidth(GameColumnBuild, 186);
+        header->setSectionResizeMode(GameColumnMedal, QHeaderView::Fixed);
+        table_->setColumnWidth(GameColumnMedal, 92);
         header->setSectionResizeMode(GameColumnRemove, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnRemove, 42);
-        header->setMinimumHeight(42);
-        table_->setMinimumHeight(240);
-        table_->setStyleSheet("QTableWidget{background:#182638;border:1px solid #243950;border-radius:0;color:#e5e3dc;font-size:12px;} QHeaderView::section{background:#32465e;color:#d3dbe4;border:0;border-bottom:1px solid #405670;padding:10px 5px;font:11px sans-serif;font-weight:700;letter-spacing:.3px;} QTableWidget::item{border:0;border-bottom:1px solid #22364d;padding:4px 5px;} QTableWidget::item:selected{background:#33594e;}");
+        table_->setColumnWidth(GameColumnRemove, 40);
+        header->setMinimumHeight(38);
+        table_->setMinimumHeight(260);
+        table_->setStyleSheet(
+            "QTableWidget{background:#152132;border:1px solid #263950;border-radius:0;color:#e5e3dc;font-size:12px;}"
+            "QHeaderView::section{background:#293b52;color:#cdd7e3;border:0;border-bottom:1px solid #3a506b;padding:8px 6px;font:10px sans-serif;font-weight:800;letter-spacing:.7px;}"
+            "QTableWidget::item{border:0;border-bottom:1px solid #1f3146;padding:4px 6px;}");
         left->addWidget(table_, 1);
         columns->addWidget(library, 1);
 
-        auto* setup = new QFrame; setup->setObjectName("card"); setup->setStyleSheet(gameCardStyle()); setup->setMinimumWidth(272); setup->setMaximumWidth(335);
-        auto* right = new QVBoxLayout(setup); right->setContentsMargins(14, 13, 14, 12); right->setSpacing(8);
-        auto* setupTitle = new QLabel("RUN SETTINGS"); setupTitle->setStyleSheet("font-size:14px;font-weight:800;letter-spacing:1px;");
-        softcoreStatusLabel_ = new QLabel(QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_));
-        softcoreStatusLabel_->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
-        softcoreStatusLabel_->setVisible(softcoreEnabled_);
-        right->addWidget(setupTitle);
-        right->addWidget(softcoreStatusLabel_);
+        // Right: Run Setup Sidebar
+        auto* setup = new QFrame; setup->setObjectName("card"); setup->setStyleSheet(gameCardStyle());
+        setup->setMinimumWidth(295); setup->setMaximumWidth(345);
+        auto* right = new QVBoxLayout(setup); right->setContentsMargins(14, 14, 14, 14); right->setSpacing(10);
+
+        auto* setupHeader = new QHBoxLayout;
+        auto* setupTitle = new QLabel("RUN SETUP");
+        setupTitle->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:1.1px;color:#f4f1e9;");
+        setupHeader->addWidget(setupTitle);
+        setupHeader->addStretch();
+        right->addLayout(setupHeader);
+
+        // Card 1: Course Rules
+        auto* rulesCard = new QFrame;
+        rulesCard->setStyleSheet("QFrame{background:#1b293b;border:1px solid #2b3f57;border-radius:0;}");
+        auto* rulesLayout = new QVBoxLayout(rulesCard);
+        rulesLayout->setContentsMargins(12, 10, 12, 10);
+        rulesLayout->setSpacing(8);
+
+        softcoreStatusLabel_ = new QLabel;
+        softcoreStatusLabel_->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;border:0;");
+        rulesLayout->addWidget(softcoreStatusLabel_);
+
         auto* runLimits = new QGridLayout;
         runLimits->setHorizontalSpacing(10);
         runLimits->setVerticalSpacing(4);
-        courseGoalLabel_ = new QLabel("LEVELS TO CLEAR"); courseGoalLabel_->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
+        courseGoalLabel_ = new QLabel("LEVELS TO CLEAR");
+        courseGoalLabel_->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.5px;border:0;");
         goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_);
         goalSpin_->setToolTip("Number of levels in a Classic Hearts course.");
-        styleCompactNumber(goalSpin_, 92, 20);
+        styleCompactNumber(goalSpin_, 105, 19);
         goalSpin_->setStyleSheet(goalSpin_->styleSheet() + QStringLiteral(" QSpinBox{border:1px solid #c5f36b;}"));
-        auto* livesLabel = new QLabel("STARTING HEARTS"); livesLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:.35px;");
+
+        auto* livesLabel = new QLabel("STARTING HEARTS");
+        livesLabel->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.5px;border:0;");
         livesSpin_ = new QSpinBox; livesSpin_->setRange(1, HeartsWidget::kMaxHearts); livesSpin_->setValue(lives_);
         livesSpin_->setToolTip("Shared hearts for the run, up to twenty.");
-        styleCompactNumber(livesSpin_, 72, 20);
+        styleCompactNumber(livesSpin_, 105, 19);
         livesSpin_->setStyleSheet(livesSpin_->styleSheet() + QStringLiteral(" QSpinBox{border:1px solid #c5f36b;}"));
+
         runLimits->addWidget(courseGoalLabel_, 0, 0);
         runLimits->addWidget(livesLabel, 0, 1);
         runLimits->addWidget(goalSpin_, 1, 0);
         runLimits->addWidget(livesSpin_, 1, 1);
         runLimits->setColumnStretch(0, 1);
         runLimits->setColumnStretch(1, 1);
-        right->addLayout(runLimits);
-        courseGoalLabel_->setVisible(!softcoreEnabled_);
-        goalSpin_->setVisible(!softcoreEnabled_);
-        auto* seedLabel = new QLabel("RUN SEED"); seedLabel->setStyleSheet("color:#b9bbc0;font:9px sans-serif;letter-spacing:1px;");
+        rulesLayout->addLayout(runLimits);
+
+        auto* rampRow = new QHBoxLayout;
+        rampSummaryLabel_ = new QLabel;
+        rampSummaryLabel_->setStyleSheet("color:#b9c4d1;font-size:11px;border:0;");
+        auto* quickSettings = new QPushButton("Mode & Ramp…");
+        quickSettings->setCursor(Qt::PointingHandCursor);
+        quickSettings->setStyleSheet("QPushButton{background:transparent;color:#c5f36b;border:0;padding:2px 4px;font-size:11px;font-weight:700;min-height:20px;} QPushButton:hover{text-decoration:underline;}");
+        connect(quickSettings, &QPushButton::clicked, this, [this] { openGeneralSettings(); });
+        rampRow->addWidget(rampSummaryLabel_, 1);
+        rampRow->addWidget(quickSettings);
+        rulesLayout->addLayout(rampRow);
+        right->addWidget(rulesCard);
+
+        // Card 2: Seed & Sharing
+        auto* seedCard = new QFrame;
+        seedCard->setStyleSheet("QFrame{background:#1b293b;border:1px solid #2b3f57;border-radius:0;}");
+        auto* seedLayout = new QVBoxLayout(seedCard);
+        seedLayout->setContentsMargins(12, 10, 12, 10);
+        seedLayout->setSpacing(8);
+
+        auto* seedLabel = new QLabel("RUN SEED OR SHARE CODE");
+        seedLabel->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.6px;border:0;");
         auto* seedRow = new QHBoxLayout;
-        seedInput_ = new QLineEdit(generatedSeed()); seedInput_->setPlaceholderText("Any text makes a reproducible seed"); styleInput(seedInput_);
-        seedInput_->setStyleSheet(seedInput_->styleSheet() + QStringLiteral(" QLineEdit{border:1px solid #c5f36b;font-family:monospace;}"));
+        seedRow->setSpacing(6);
+        seedInput_ = new QLineEdit(generatedSeed());
+        seedInput_->setPlaceholderText("Seed word or paste RR1-… code");
+        styleInput(seedInput_);
+        seedInput_->setStyleSheet(seedInput_->styleSheet() + QStringLiteral(" QLineEdit{border:1px solid #c5f36b;font-family:monospace;font-weight:700;}"));
         auto* reroll = new QPushButton(QString::fromUtf8("🎲"));
-        reroll->setToolTip("Roll a new seed");
-        reroll->setStyleSheet("QPushButton{background:#344960;border:1px solid #c5f36b;border-radius:0;color:#c5f36b;padding:8px 10px;font-size:17px;} QPushButton:hover{background:#405c73;}");
-        seedRow->addWidget(seedInput_, 1); seedRow->addWidget(reroll); right->addWidget(seedLabel); right->addLayout(seedRow);
+        reroll->setToolTip("Roll a new random seed");
+        reroll->setFixedWidth(42);
+        reroll->setStyleSheet("QPushButton{background:#2d4057;border:1px solid #c5f36b;border-radius:0;color:#c5f36b;padding:4px;font-size:16px;min-height:32px;} QPushButton:hover{background:#3a526e;}");
+        seedRow->addWidget(seedInput_, 1);
+        seedRow->addWidget(reroll);
+        seedLayout->addWidget(seedLabel);
+        seedLayout->addLayout(seedRow);
+
         blindSeedActions_ = new QWidget;
+        blindSeedActions_->setStyleSheet("border:0;");
         auto* seedActions = new QHBoxLayout(blindSeedActions_);
         seedActions->setContentsMargins(0, 0, 0, 0);
-        auto* saveSeed = new QPushButton("SAVE BLIND SEED");
-        auto* openSeed = new QPushButton("OPEN BLIND SEED");
-        saveSeed->setObjectName("secondary");
-        openSeed->setObjectName("secondary");
-        seedActions->addWidget(saveSeed);
-        seedActions->addWidget(openSeed);
-        blindSeedActions_->setVisible(!softcoreEnabled_);
-        right->addWidget(blindSeedActions_);
-        auto* soundboard = new QPushButton("CUSTOM SOUNDBOARD");
-        soundboard->setObjectName("secondary");
-        soundboard->setToolTip("Import, preview, or clear sounds for level clears, lost lives, and winning a run.");
-        right->addWidget(soundboard);
-        auto* note = new QLabel("Use a cartridge's menu to generate C source or build its native game. ROMs and build outputs stay on this device.");
-        note->setWordWrap(true); note->setStyleSheet("background:#1b2836;border:0;border-left:3px solid #c5f36b;border-radius:0;color:#a9b3a0;padding:9px 10px;font-size:10px;line-height:1.35;");
-        right->addWidget(note);
-        auto* start = new QPushButton("SPIN UP A RUN   ↗"); start->setObjectName("primary"); start->setMinimumHeight(48); start->setCursor(Qt::PointingHandCursor);
+        seedActions->setSpacing(6);
+        auto* shareSeedBtn = new QPushButton("SHARE SEED…");
+        shareSeedBtn->setObjectName("secondary");
+        shareSeedBtn->setToolTip("Create a compact copy-paste share code or .rrseed file for friends (supports Blind Mode).");
+        auto* loadSeedBtn = new QPushButton("LOAD SEED…");
+        loadSeedBtn->setObjectName("secondary");
+        loadSeedBtn->setToolTip("Paste a friend's RR1-… share code or open a .rrseed file.");
+        seedActions->addWidget(shareSeedBtn, 1);
+        seedActions->addWidget(loadSeedBtn, 1);
+        seedLayout->addWidget(blindSeedActions_);
+        right->addWidget(seedCard);
+
+        // Pool Readiness + Primary Launch Controls
+        poolStatusLabel_ = new QLabel;
+        poolStatusLabel_->setWordWrap(true);
+        poolStatusLabel_->setStyleSheet("background:#182536;border-left:3px solid #c5f36b;color:#c5d0dc;padding:8px 10px;font-size:11px;line-height:1.35;");
+        right->addWidget(poolStatusLabel_);
+
+        auto* start = new QPushButton("SPIN UP A RUN   ↗");
+        start->setObjectName("primary");
+        start->setMinimumHeight(48);
+        start->setCursor(Qt::PointingHandCursor);
         right->addWidget(start);
+
         resumeButton_ = new QPushButton("RESUME SAVED LEVEL   ↻");
         resumeButton_->setObjectName("secondary");
-        resumeButton_->setMinimumHeight(42);
-        resumeButton_->setEnabled(QFileInfo::exists(checkpointMetadataPath()) && !softcoreEnabled_);
-        resumeButton_->setVisible(!softcoreEnabled_);
+        resumeButton_->setMinimumHeight(40);
         resumeButton_->setToolTip("Restore the latest automatically saved Classic Hearts level and run settings.");
         right->addWidget(resumeButton_);
         right->addStretch();
-        /* The version lives at the foot of the settings column, where it is
-         * readable without competing with the window title. */
-        auto* versionRow = new QHBoxLayout;
-        versionRow->setSpacing(6);
-        versionRow->addStretch();
-        auto* versionWord = new QLabel("Version");
-        versionWord->setStyleSheet("color:#f4f1e9;font-size:15px;font-weight:600;");
-        auto* versionNumber = new QLabel(QStringLiteral(RR_VERSION));
-        versionNumber->setStyleSheet("background:#16202c;color:#dfe4ea;border:1px solid #2c3a4a;padding:3px 7px;font:12px monospace;");
-        versionNumber->setToolTip("Retro Roulette launcher version");
-        versionRow->addWidget(versionWord);
-        versionRow->addWidget(versionNumber);
-        right->addLayout(versionRow);
+
         columns->addWidget(setup);
         outer->addLayout(columns, 1);
 
@@ -6072,13 +6189,33 @@ private:
         setStyleSheet("QMainWindow,#page{background:#101827;color:#f4f1e9;} QPushButton{font-size:12px;font-weight:700;letter-spacing:.4px;min-height:34px;}");
         connect(import, &QPushButton::clicked, this, [this] { importRoms(); });
         connect(reroll, &QPushButton::clicked, this, [this] { seedInput_->setText(generatedSeed()); });
-        connect(saveSeed, &QPushButton::clicked, this, [this] { saveBlindSeed(); });
-        connect(openSeed, &QPushButton::clicked, this, [this] { openBlindSeed(); });
-        connect(soundboard, &QPushButton::clicked, this, [this] { SoundboardDialog dialog(this); dialog.exec(); });
+        connect(seedInput_, &QLineEdit::returnPressed, this, [this] {
+            if (rr::looksLikeShareCode(ss(seedInput_->text()))) {
+                loadSeedDialog(seedInput_->text().trimmed());
+            }
+        });
+        connect(seedInput_, &QLineEdit::textEdited, this, [this](const QString& text) {
+            if (rr::looksLikeShareCode(ss(text))) {
+                const QString pasted = text.trimmed();
+                seedInput_->setText(generatedSeed());
+                loadSeedDialog(pasted);
+            }
+        });
+        connect(shareSeedBtn, &QPushButton::clicked, this, [this] { shareSeedDialog(); });
+        connect(loadSeedBtn, &QPushButton::clicked, this, [this] { loadSeedDialog(); });
         connect(start, &QPushButton::clicked, this, [this] { startRun(); });
         connect(resumeButton_, &QPushButton::clicked, this, [this] { resumeRun(); });
-        connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { goal_ = value; saveLibrary(); });
-        connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) { lives_ = value; saveLibrary(); });
+        connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+            goal_ = value;
+            updateRunSummaryUi();
+            saveLibrary();
+        });
+        connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+            lives_ = value;
+            updateRunSummaryUi();
+            saveLibrary();
+        });
+        connect(searchInput_, &QLineEdit::textChanged, this, [this] { applyFilters(); });
         const QList<QComboBox*> filterControls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
             yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
         for (auto* control : filterControls)
@@ -6096,7 +6233,36 @@ private:
             saveLibrary();
             applyFilters();
         });
+        updateRunSummaryUi();
         refreshFilterOptions();
+    }
+    void updateRunSummaryUi() {
+        const QString rampName = [&] {
+            switch (static_cast<rr::RampStyle>(rampStyle_)) {
+            case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed ramp");
+            case rr::RampStyle::Steady: return QStringLiteral("Steady ramp");
+            case rr::RampStyle::Escalating: return QStringLiteral("Escalating ramp");
+            case rr::RampStyle::FlatRandom: return QStringLiteral("Flat random");
+            }
+            return QStringLiteral("Steady ramp");
+        }();
+        if (modePillLabel_) {
+            modePillLabel_->setText(softcoreEnabled_
+                ? QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_)
+                : QString("CLASSIC HEARTS · %1 LEVELS · %2 HEARTS").arg(goal_).arg(lives_));
+        }
+        if (softcoreStatusLabel_) {
+            softcoreStatusLabel_->setVisible(softcoreEnabled_);
+            softcoreStatusLabel_->setText(QString("SOFTCORE MEDALS · %1 MIN TARGET").arg(survivalMinutes_));
+        }
+        if (courseGoalLabel_) courseGoalLabel_->setVisible(!softcoreEnabled_);
+        if (goalSpin_) goalSpin_->setVisible(!softcoreEnabled_);
+        if (blindSeedActions_) blindSeedActions_->setVisible(!softcoreEnabled_);
+        if (rampSummaryLabel_) rampSummaryLabel_->setText(QStringLiteral("Difficulty: ") + rampName);
+        if (resumeButton_) {
+            resumeButton_->setVisible(!softcoreEnabled_);
+            resumeButton_->setEnabled(!softcoreEnabled_ && QFileInfo::exists(checkpointMetadataPath()));
+        }
     }
     void styleInput(QWidget* widget) {
         widget->setStyleSheet("QSpinBox,QLineEdit,QComboBox{background:#162234;border:1px solid #3b526c;border-radius:0;color:#c5f36b;padding:8px;font:12px sans-serif;min-height:30px;} QSpinBox::up-button,QSpinBox::down-button{width:20px;border:0;} QComboBox::drop-down{border:0;width:22px;} QComboBox QAbstractItemView{background:#1d2b3d;color:#c5f36b;selection-background-color:#33594e;border:1px solid #3b526c;}");
@@ -6147,7 +6313,7 @@ private:
             publishers << qs(rom.publisher);
             series << qs(rom.series);
         }
-        populateTextFilter(consoleFilter_, "Any console", consoles);
+        populateTextFilter(consoleFilter_, "All consoles", consoles);
         populateTextFilter(publisherFilter_, "Any publisher", publishers);
         populateTextFilter(seriesFilter_, "Any series", series);
         populateYearFilter(yearFromFilter_);
@@ -6224,37 +6390,73 @@ private:
         };
         std::stable_sort(order.begin(), order.end(), compare);
         table_->setRowCount(static_cast<int>(order.size()));
+        auto makeGameCell = [](const QString& title, const QString& console, const QString& publisher,
+                               int year, int stars, const QString& tip, bool installed) {
+            auto* cell = new QWidget;
+            auto* vbox = new QVBoxLayout(cell);
+            vbox->setContentsMargins(6, 5, 6, 5);
+            vbox->setSpacing(2);
+            auto* titleLbl = new QLabel(installed ? title : (title + QStringLiteral("  ·  Not Imported")));
+            titleLbl->setStyleSheet(installed
+                ? QStringLiteral("color:#f4f1e9;font-size:14px;font-weight:700;")
+                : QStringLiteral("color:#8b95a3;font-size:13px;font-weight:600;"));
+            const QString yearStr = year > 0 ? QString::number(year) : QStringLiteral("—");
+            const QString starStr = QString(stars, QChar(0x2605)) + QString(std::max(0, 5 - stars), QChar(0x2606));
+            auto* metaLbl = new QLabel(QString("%1  ·  %2  ·  %3  ·  <span style='color:%4'>%5</span>")
+                .arg(console.toHtmlEscaped(), publisher.toHtmlEscaped(), yearStr,
+                     installed ? QStringLiteral("#e5c15b") : QStringLiteral("#7a8491"), starStr));
+            metaLbl->setTextFormat(Qt::RichText);
+            metaLbl->setStyleSheet("color:#8f9aa8;font-size:11px;");
+            cell->setToolTip(tip);
+            vbox->addWidget(titleLbl);
+            vbox->addWidget(metaLbl);
+            return cell;
+        };
+        auto makeStatusPill = [](const QString& text, const QString& bg, const QString& fg, const QString& border, const QString& tip) {
+            auto* wrap = new QWidget;
+            auto* hbox = new QHBoxLayout(wrap);
+            hbox->setContentsMargins(4, 0, 4, 0);
+            auto* pill = new QLabel(text);
+            pill->setAlignment(Qt::AlignCenter);
+            pill->setFixedHeight(24);
+            pill->setStyleSheet(QString("background:%1;color:%2;border:1px solid %3;padding:2px 8px;font:10px sans-serif;font-weight:800;letter-spacing:.6px;").arg(bg, fg, border));
+            pill->setToolTip(tip);
+            hbox->addWidget(pill);
+            return wrap;
+        };
         for (int row = 0; row < static_cast<int>(order.size()); ++row) {
             const auto& entry = order[static_cast<std::size_t>(row)];
             if (!entry.game) {
                 const auto& catalog = *entry.missing;
                 const QString rowId = QStringLiteral("catalog:") + qs(catalog.sha1);
-                const QString title = QStringLiteral("%1  ·  NOT INSTALLED · %2")
-                    .arg(qs(catalog.gameTitle), qs(catalog.revision));
+                const QString tip = QString("Import the exact supported %1 ROM (%2) to enable this game.\nExpected size: %3 bytes\nSHA-1: %4")
+                    .arg(qs(catalog.gameTitle), qs(catalog.revision))
+                    .arg(static_cast<qulonglong>(catalog.fileSize)).arg(qs(catalog.sha1));
                 auto disabledItem = [&](const QString& text) {
                     auto* item = new QTableWidgetItem(text);
                     item->setFlags(Qt::NoItemFlags);
-                    item->setForeground(QColor("#77808c"));
+                    item->setForeground(QColor("#697380"));
+                    item->setTextAlignment(Qt::AlignCenter);
                     item->setData(Qt::UserRole, rowId);
-                    item->setToolTip(QString("Import the exact supported %1 ROM to enable this game.\nExpected file size: %2 bytes\nSHA-1: %3")
-                        .arg(qs(catalog.gameTitle)).arg(static_cast<qulonglong>(catalog.fileSize)).arg(qs(catalog.sha1)));
+                    item->setToolTip(tip);
                     return item;
                 };
                 table_->setItem(row, GameColumnUse, disabledItem(QStringLiteral("—")));
-                table_->setItem(row, GameColumnName, disabledItem(title));
-                table_->setItem(row, GameColumnPublisher, disabledItem(QStringLiteral("—")));
-                table_->setItem(row, GameColumnYear, disabledItem(QStringLiteral("—")));
-                table_->setItem(row, GameColumnConsole, disabledItem(qs(catalog.console)));
-                table_->setItem(row, GameColumnDifficulty, disabledItem(QString(catalog.difficulty, QChar(0x2605))));
+                auto* nameAnchor = disabledItem(QString());
+                table_->setItem(row, GameColumnName, nameAnchor);
+                table_->setCellWidget(row, GameColumnName, makeGameCell(
+                    qs(catalog.gameTitle), qs(catalog.console), qs(catalog.publisher),
+                    catalog.releaseYear, catalog.difficulty, tip, false));
+                table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
+                    "MISSING ROM", "#1c2737", "#7f8b99", "#2a394c", tip));
                 table_->setItem(row, GameColumnWeight, disabledItem(QStringLiteral("—")));
-                auto* unavailable = new QLabel("IMPORT ROM TO PLAY");
+                auto* unavailable = new QLabel("Import ROM to play");
                 unavailable->setAlignment(Qt::AlignCenter);
-                unavailable->setStyleSheet("color:#77808c;font-size:9px;font-weight:700;");
+                unavailable->setStyleSheet("color:#6f7b89;font-size:11px;font-weight:600;");
                 table_->setCellWidget(row, GameColumnBuild, unavailable);
                 table_->setItem(row, GameColumnMedal, disabledItem(QStringLiteral("—")));
-                table_->setItem(row, GameColumnMore, disabledItem(QStringLiteral("—")));
                 table_->setItem(row, GameColumnRemove, disabledItem(QStringLiteral("—")));
-                table_->setRowHeight(row, 60);
+                table_->setRowHeight(row, 58);
                 continue;
             }
             const auto& game = *entry.game;
@@ -6268,65 +6470,55 @@ private:
             QStringList tags;
             for (const auto& genre : game.genres) tags << qs(genre);
             const QString year = game.releaseYear > 0 ? QString::number(game.releaseYear) : QStringLiteral("—");
-            auto* name = new QTableWidgetItem(qs(game.title));
-            name->setToolTip(QString("%1\nPublisher: %2\nSeries: %3\nFirst release: %4\nGenres: %5")
-                .arg(qs(game.title), qs(game.publisher), qs(game.series), year, tags.join(", ")));
+            const QString tip = QString("%1\nConsole: %2\nPublisher: %3\nSeries: %4\nRelease: %5\nGenres: %6")
+                .arg(qs(game.title), qs(game.console), qs(game.publisher), qs(game.series), year, tags.join(", "));
+            auto* name = new QTableWidgetItem;
             name->setData(Qt::UserRole, qs(game.id));
-            name->setForeground(QColor("#f1efe9"));
-            QFont nameFont = name->font();
-            nameFont.setPixelSize(15);
-            nameFont.setBold(true);
-            name->setFont(nameFont);
-            name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+            name->setFlags(Qt::ItemIsEnabled);
             table_->setItem(row, GameColumnName, name);
-            QFont sideFont = name->font();
-            sideFont.setPixelSize(11);
-            sideFont.setBold(false);
-            auto* publisher = new QTableWidgetItem(qs(game.publisher));
-            publisher->setFlags(publisher->flags() & ~Qt::ItemIsEditable);
-            publisher->setForeground(QColor("#a3a9b1"));
-            publisher->setFont(sideFont);
-            publisher->setToolTip(name->toolTip());
-            table_->setItem(row, GameColumnPublisher, publisher);
-            auto* releaseYear = new QTableWidgetItem(year);
-            releaseYear->setFlags(releaseYear->flags() & ~Qt::ItemIsEditable);
-            releaseYear->setForeground(QColor("#a3a9b1"));
-            releaseYear->setFont(sideFont);
-            releaseYear->setToolTip(name->toolTip());
-            table_->setItem(row, GameColumnYear, releaseYear);
-            const QString rating(game.difficulty, QChar(0x2605));
-            auto* difficulty = new QLabel(rating);
-            difficulty->setAlignment(Qt::AlignCenter);
-            difficulty->setToolTip(QString("Catalog reference rating: %1 of 5; it does not change roulette odds.").arg(game.difficulty));
-            difficulty->setStyleSheet("color:#e5c15b;font-size:14px;letter-spacing:1px;");
+            table_->setCellWidget(row, GameColumnName, makeGameCell(
+                qs(game.title), qs(game.console), qs(game.publisher),
+                game.releaseYear, game.difficulty, tip, true));
+
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            const bool built = nativeBuildIsCurrent(game) && hasExecutable;
+            if (built) {
+                table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
+                    "READY", "#1e372c", "#c5f36b", "#37654a", "Native runner is built and current."));
+            } else if (hasExecutable) {
+                table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
+                    "UPDATE", "#332a1b", "#e5c15b", "#644f27", "A newer launcher patch is available; click Rebuild."));
+            } else {
+                table_->setCellWidget(row, GameColumnStatus, makeStatusPill(
+                    "NEEDS BUILD", "#2a2822", "#d9b466", "#4f4733", "Click Build to compile the native runner."));
+            }
+
+            auto* weightWrap = new QWidget;
+            auto* weightLayout = new QHBoxLayout(weightWrap);
+            weightLayout->setContentsMargins(2, 0, 2, 0);
+            weightLayout->setAlignment(Qt::AlignCenter);
             auto* weightControl = new QSpinBox;
             weightControl->setRange(0, 500);
             weightControl->setValue(std::clamp(game.selectionWeight, 0, 500));
             weightControl->setSuffix("%");
             weightControl->setToolTip("Relative selection weight: 100% is baseline; 0% excludes this game from roulette.");
-            styleCompactNumber(weightControl, 60, 11);
+            styleCompactNumber(weightControl, 66, 11);
             connect(weightControl, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
                 if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
                 saveLibrary();
                 applyFilters();
             });
-            auto* console = new QTableWidgetItem(qs(game.console));
-            console->setData(Qt::UserRole, qs(game.id));
-            console->setForeground(QColor("#a3a9b1"));
-            console->setFont(sideFont);
-            table_->setItem(row, GameColumnConsole, console);
-            table_->setCellWidget(row, GameColumnDifficulty, difficulty);
-            table_->setCellWidget(row, GameColumnWeight, weightControl);
-            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
-            const bool built = nativeBuildIsCurrent(game) && hasExecutable;
+            weightLayout->addWidget(weightControl);
+            table_->setCellWidget(row, GameColumnWeight, weightWrap);
+
             auto* buildActions = new QWidget;
             auto* buildLayout = new QHBoxLayout(buildActions);
-            buildLayout->setContentsMargins(0, 0, 0, 0);
-            buildLayout->setSpacing(4);
-            auto* native = new QPushButton((built || hasExecutable) ? "REBUILD NATIVE" : "BUILD NATIVE");
+            buildLayout->setContentsMargins(4, 0, 4, 0);
+            buildLayout->setSpacing(6);
+            auto* native = new QPushButton(built ? "REBUILD" : (hasExecutable ? "UPDATE" : "BUILD"));
             native->setObjectName(built ? "secondary" : "primary");
-            native->setFixedHeight(38);
-            native->setMinimumWidth(142);
+            native->setFixedHeight(34);
+            native->setMinimumWidth(120);
             native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             native->setEnabled(true);
             native->setToolTip(game.console == "SNES"
@@ -6335,10 +6527,10 @@ private:
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { buildNative(id, false); });
             auto* more = new QToolButton;
             more->setText("⋯");
-            more->setToolTip("More build actions");
-            more->setFixedSize(34, 38);
+            more->setToolTip("More build & test actions");
+            more->setFixedSize(34, 34);
             more->setPopupMode(QToolButton::InstantPopup);
-            more->setStyleSheet("QToolButton{background:#344960;border:0;color:#c5f36b;font-size:16px;font-weight:800;} QToolButton:hover{background:#405c73;}");
+            more->setStyleSheet("QToolButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;} QToolButton:hover{background:#374d67;}");
             auto* buildMenu = new QMenu(more);
             auto* reportIssue = buildMenu->addAction("REPORT GAME ISSUE…");
             reportIssue->setToolTip("Manually check problem areas, describe what you observed, and generate a shareable text report. Does not run or test the game.");
@@ -6354,7 +6546,9 @@ private:
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { buildNative(id, true); });
             more->setMenu(buildMenu);
             buildLayout->addWidget(native);
+            buildLayout->addWidget(more);
             table_->setCellWidget(row, GameColumnBuild, buildActions);
+
             const int medalTier = bestSoftcoreMedal(qs(game.id));
             auto* medal = new QTableWidgetItem(medalTierName(medalTier));
             medal->setTextAlignment(Qt::AlignCenter);
@@ -6365,13 +6559,12 @@ private:
             medal->setFlags(medal->flags() & ~Qt::ItemIsEditable);
             table_->setItem(row, GameColumnMedal, medal);
             auto* remove = new QPushButton("×");
-            remove->setFixedSize(34, 32);
+            remove->setFixedSize(32, 32);
             remove->setToolTip("Remove this game from the library");
-            remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#e5c15b;font-size:21px;font-weight:700;padding:0;} QPushButton:hover{color:#ff7886;}");
+            remove->setStyleSheet("QPushButton{background:transparent;border:0;color:#8e99a8;font-size:20px;font-weight:700;padding:0;} QPushButton:hover{color:#ff7886;}");
             connect(remove, &QPushButton::clicked, this, [this, id = game.id] { removeGame(id); });
-            table_->setCellWidget(row, GameColumnMore, more);
             table_->setCellWidget(row, GameColumnRemove, remove);
-            table_->setRowHeight(row, 60);
+            table_->setRowHeight(row, 58);
         }
         table_->blockSignals(false);
         emptyState();
@@ -6417,15 +6610,54 @@ private:
     }
     void updateFilterButton() {
         if (!filterButton_) return;
-        const QList<QComboBox*> controls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
+        const QList<QComboBox*> controls{genreFilter_, publisherFilter_, seriesFilter_,
             yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
         int active = 0;
         for (const auto* control : controls) if (control && control->currentIndex() > 0) ++active;
         filterButton_->setText(active > 0 ? QString("FILTERS · %1  ▾").arg(active) : QStringLiteral("FILTERS  ▾"));
     }
+    void updatePoolReadinessLabels() {
+        int readyInstalled = 0;
+        int selectedReady = 0;
+        int selectedNeedsBuild = 0;
+        for (const auto& game : games_) {
+            const bool built = nativeBuildIsCurrent(game) &&
+                !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            if (built) ++readyInstalled;
+            const auto found = useSelection_.find(game.id);
+            const bool selected = (found == useSelection_.end() || found->second) && game.selectionWeight > 0;
+            if (selected) {
+                if (built) ++selectedReady;
+                else ++selectedNeedsBuild;
+            }
+        }
+        if (librarySummaryLabel_) {
+            librarySummaryLabel_->setText(games_.empty()
+                ? QStringLiteral("No ROMs imported yet — click Add ROMs to begin.")
+                : QString("%1 installed (%2 ready) · %3 in active run pool")
+                    .arg(games_.size()).arg(readyInstalled).arg(selectedReady));
+        }
+        if (poolStatusLabel_) {
+            if (games_.empty()) {
+                poolStatusLabel_->setText("Import at least one supported NES or SNES ROM, then click Build to prepare it.");
+            } else if (selectedReady == 0 && selectedNeedsBuild == 0) {
+                poolStatusLabel_->setText("Check at least one game with weight above 0% to include it in your run.");
+            } else if (selectedNeedsBuild > 0) {
+                poolStatusLabel_->setText(QString("%1 ready in pool · %2 selected %3 still need%4 a native build.")
+                    .arg(selectedReady).arg(selectedNeedsBuild)
+                    .arg(selectedNeedsBuild == 1 ? QStringLiteral("game") : QStringLiteral("games"))
+                    .arg(selectedNeedsBuild == 1 ? QStringLiteral("s") : QString()));
+            } else {
+                poolStatusLabel_->setText(QString("%1 %2 ready in your run pool.")
+                    .arg(selectedReady)
+                    .arg(selectedReady == 1 ? QStringLiteral("game is") : QStringLiteral("games are")));
+            }
+        }
+    }
     void applyFilters() {
         if (!table_ || !filterResultsLabel_) return;
         updateFilterButton();
+        const QString search = searchInput_ ? searchInput_->text().trimmed() : QString();
         const QString genre = genreFilter_->currentData().toString();
         const QString console = consoleFilter_->currentData().toString();
         const QString publisher = publisherFilter_->currentData().toString();
@@ -6445,6 +6677,7 @@ private:
             const auto* missing = game ? nullptr : findCatalogRom(rowId);
             if (!game && !missing) continue;
             ++represented;
+            const QString rowTitle = game ? qs(game->title) : qs(missing->gameTitle);
             const QString rowConsole = game ? qs(game->console) : qs(missing->console);
             const QString rowPublisher = game ? qs(game->publisher) : qs(missing->publisher);
             const QString rowSeries = game ? qs(game->series) : qs(missing->series);
@@ -6455,7 +6688,21 @@ private:
                 !game->executablePath.empty() && QFileInfo::exists(qs(game->executablePath));
             const bool selected = game && (useSelection_.find(game->id) == useSelection_.end() || useSelection_.at(game->id));
             const auto& genres = game ? game->genres : missing->genres;
-            const bool match = (genre.isEmpty() || std::find(genres.begin(), genres.end(), ss(genre)) != genres.end()) &&
+            bool searchMatch = search.isEmpty() ||
+                rowTitle.contains(search, Qt::CaseInsensitive) ||
+                rowPublisher.contains(search, Qt::CaseInsensitive) ||
+                rowSeries.contains(search, Qt::CaseInsensitive) ||
+                rowConsole.contains(search, Qt::CaseInsensitive);
+            if (!searchMatch) {
+                for (const auto& g : genres) {
+                    if (qs(g).contains(search, Qt::CaseInsensitive)) {
+                        searchMatch = true;
+                        break;
+                    }
+                }
+            }
+            const bool match = searchMatch &&
+                (genre.isEmpty() || std::find(genres.begin(), genres.end(), ss(genre)) != genres.end()) &&
                 (console.isEmpty() || rowConsole == console) &&
                 (publisher.isEmpty() || rowPublisher == publisher) &&
                 (series.isEmpty() || rowSeries == series) &&
@@ -6469,6 +6716,7 @@ private:
         }
         filterResultsLabel_->setText(QString("%1 of %2 visible").arg(visible).arg(represented));
         updateSelectAllGamesCheck();
+        updatePoolReadinessLabels();
     }
     void emptyState() {
         if (!games_.empty() || !hideMissingGames_) return;
@@ -7803,17 +8051,19 @@ private:
         }
         return selected;
     }
-    void saveBlindSeed() {
+    std::optional<rr::SharedSeedPackage> buildCurrentSharePackage(bool blind, QString& errorOut) {
         const auto selected = selectedGameIndexes();
         if (selected.empty()) {
-            QMessageBox::information(this, "Choose games", "Select at least one game to include in the shared blind seed.");
-            return;
+            errorOut = QStringLiteral("Select at least one game to include in the shared seed.");
+            return std::nullopt;
         }
+        if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         rr::SharedSeedPackage package;
         package.seed = ss(seedInput_->text().trimmed());
         package.goal = goalSpin_->value();
         package.startingLives = livesSpin_->value();
         package.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
+        package.blind = blind;
         bool hasPositiveWeight = false;
         for (const auto index : selected) {
             const auto& game = games_.at(index);
@@ -7823,103 +8073,355 @@ private:
             const auto hashes = hashRomFile(qs(game.romPath));
             const auto* catalog = hashes ? rr::findSupportedRom(hashes->bytes, ss(hashes->sha1)) : nullptr;
             if (!catalog) {
-                QMessageBox::warning(this, "ROM verification failed",
-                    "The selected " + qs(game.title) + " ROM is missing or no longer matches the supported catalog.");
-                return;
+                errorOut = "The selected " + qs(game.title) + " ROM is missing or no longer matches the supported catalog.";
+                return std::nullopt;
             }
             package.games.push_back({catalog->fileSize, catalog->sha1, weight});
         }
         if (!hasPositiveWeight) {
-            QMessageBox::information(this, "Set a game weight", "At least one selected game needs a positive weight to appear in the blind run.");
-            return;
+            errorOut = QStringLiteral("At least one selected game needs a weight above 0% to share this setup.");
+            return std::nullopt;
         }
-        std::string error;
-        const auto encoded = rr::serializeSharedSeed(package, error);
-        if (!encoded) {
-            QMessageBox::warning(this, "Cannot save blind seed", qs(error));
-            return;
-        }
-        QString path = QFileDialog::getSaveFileName(this, "Save blind seed", QDir::homePath() + "/blind-seed.rrseed",
-            "Retro Roulette seed files (*.rrseed)");
-        if (path.isEmpty()) return;
-        if (!path.endsWith(".rrseed", Qt::CaseInsensitive)) path += ".rrseed";
-        QSaveFile output(path);
-        const QByteArray bytes(encoded->data(), static_cast<qsizetype>(encoded->size()));
-        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
-            QMessageBox::warning(this, "Cannot save blind seed", "The seed file could not be written.");
-            return;
-        }
-        QMessageBox::information(this, "Blind seed saved",
-            "Share this .rrseed file with the other player. It includes the seed, run settings, and exact game fingerprints—not ROM files.");
+        return package;
     }
-    void openBlindSeed() {
-        const QString path = QFileDialog::getOpenFileName(this, "Open blind seed", QDir::homePath(),
-            "Retro Roulette seed files (*.rrseed);;All files (*)");
-        if (path.isEmpty()) return;
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024) {
-            QMessageBox::warning(this, "Cannot open blind seed", "The file could not be read or is not a valid seed package.");
+    void shareSeedDialog() {
+        QString buildError;
+        const auto initial = buildCurrentSharePackage(false, buildError);
+        if (!initial) {
+            QMessageBox::information(this, "Cannot share seed", buildError);
             return;
         }
-        const QByteArray bytes = file.readAll();
-        std::string parseError;
-        const auto package = rr::parseSharedSeed(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())), parseError);
-        if (!package) {
-            QMessageBox::warning(this, "Invalid blind seed", qs(parseError));
-            return;
-        }
-        std::vector<rr::Game> runGames;
-        QStringList missingRoms;
-        QStringList missingBuilds;
-        for (const auto& requirement : package->games) {
-            const auto* catalog = rr::findSupportedRom(requirement.fileSize, requirement.sha1);
-            if (!catalog) {
-                QMessageBox::warning(this, "Unsupported blind seed", "This seed requires a ROM fingerprint that this version of Retro Roulette does not support.");
+        QDialog dialog(this);
+        dialog.setWindowTitle("Share Seed");
+        dialog.setMinimumWidth(520);
+        dialog.setStyleSheet("QDialog{background:#182436;color:#f4f1e9;} QLabel{color:#dfe6ee;} QCheckBox{color:#f4f1e9;font-size:12px;}");
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(16, 16, 16, 16);
+        layout->setSpacing(12);
+
+        auto* heading = new QLabel("SHARE YOUR EXACT RUN SETUP");
+        heading->setStyleSheet("font-size:14px;font-weight:800;letter-spacing:1px;color:#c5f36b;");
+        auto* hint = new QLabel("Share a compact code in chat or save a .rrseed file. It includes your seed, rules, weights, and game fingerprints — never ROM data.");
+        hint->setWordWrap(true);
+        hint->setStyleSheet("color:#a6b2c0;font-size:11px;");
+        layout->addWidget(heading);
+        layout->addWidget(hint);
+
+        auto* blindCheck = new QCheckBox("Blind mode (hide seed, game list, and upcoming stage info during the run)");
+        blindCheck->setChecked(false);
+        layout->addWidget(blindCheck);
+
+        auto* summaryLbl = new QLabel;
+        summaryLbl->setWordWrap(true);
+        summaryLbl->setStyleSheet("background:#1f2e43;border-left:3px solid #c5f36b;padding:8px 10px;font-size:11px;color:#d6e0ea;");
+        layout->addWidget(summaryLbl);
+
+        auto* codeLbl = new QLabel("SHARE CODE (PASTE INTO RETRO ROULETTE OR CHAT)");
+        codeLbl->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.6px;");
+        auto* codeBox = new QLineEdit;
+        codeBox->setReadOnly(true);
+        styleInput(codeBox);
+        codeBox->setStyleSheet(codeBox->styleSheet() + QStringLiteral(" QLineEdit{font-family:monospace;font-size:12px;border:1px solid #c5f36b;}"));
+        layout->addWidget(codeLbl);
+        layout->addWidget(codeBox);
+
+        auto* statusLbl = new QLabel;
+        statusLbl->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
+        layout->addWidget(statusLbl);
+
+        auto regenerate = [&]() {
+            QString err;
+            auto pkg = buildCurrentSharePackage(blindCheck->isChecked(), err);
+            if (!pkg) {
+                codeBox->clear();
+                statusLbl->setText(err);
                 return;
             }
-            const rr::Game* match = nullptr;
-            for (const auto& candidate : games_) {
-                const auto hashes = hashRomFile(qs(candidate.romPath));
-                if (hashes && hashes->bytes == requirement.fileSize && hashes->sha1 == QString::fromStdString(catalog->sha1)) {
-                    match = &candidate;
-                    break;
+            std::string encodeErr;
+            const auto code = rr::encodeShareCode(*pkg, encodeErr);
+            if (!code) {
+                codeBox->clear();
+                statusLbl->setText(qs(encodeErr));
+                return;
+            }
+            codeBox->setText(qs(*code));
+            codeBox->setCursorPosition(0);
+            const QString rampName = [&] {
+                switch (pkg->rampStyle) {
+                case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed");
+                case rr::RampStyle::Steady: return QStringLiteral("Steady");
+                case rr::RampStyle::Escalating: return QStringLiteral("Escalating");
+                case rr::RampStyle::FlatRandom: return QStringLiteral("Flat");
+                }
+                return QStringLiteral("Steady");
+            }();
+            summaryLbl->setText(QString("Seed: %1  ·  %2 levels  ·  %3 hearts  ·  %4 ramp  ·  %5 games  ·  %6")
+                .arg(qs(pkg->seed)).arg(pkg->goal).arg(pkg->startingLives).arg(rampName)
+                .arg(pkg->games.size()).arg(pkg->blind ? QStringLiteral("Blind") : QStringLiteral("Open")));
+            statusLbl->clear();
+        };
+        regenerate();
+        connect(blindCheck, &QCheckBox::toggled, &dialog, [&] { regenerate(); });
+
+        auto* actions = new QHBoxLayout;
+        actions->setSpacing(8);
+        auto* copyBtn = new QPushButton("COPY SHARE CODE");
+        copyBtn->setObjectName("primary");
+        auto* saveFileBtn = new QPushButton("SAVE .RRSEED FILE…");
+        saveFileBtn->setObjectName("secondary");
+        auto* closeBtn = new QPushButton("DONE");
+        closeBtn->setObjectName("secondary");
+        actions->addWidget(copyBtn, 1);
+        actions->addWidget(saveFileBtn);
+        actions->addWidget(closeBtn);
+        layout->addLayout(actions);
+
+        connect(copyBtn, &QPushButton::clicked, &dialog, [&] {
+            if (codeBox->text().isEmpty()) return;
+            QApplication::clipboard()->setText(codeBox->text());
+            statusLbl->setText("Share code copied to clipboard!");
+        });
+        connect(saveFileBtn, &QPushButton::clicked, &dialog, [&] {
+            QString err;
+            auto pkg = buildCurrentSharePackage(blindCheck->isChecked(), err);
+            if (!pkg) { QMessageBox::warning(&dialog, "Cannot save seed", err); return; }
+            std::string serErr;
+            const auto encoded = rr::serializeSharedSeed(*pkg, serErr);
+            if (!encoded) { QMessageBox::warning(&dialog, "Cannot save seed", qs(serErr)); return; }
+            const QString defaultName = pkg->blind ? QStringLiteral("/blind-seed.rrseed") : QStringLiteral("/shared-seed.rrseed");
+            QString path = QFileDialog::getSaveFileName(&dialog, "Save seed file", QDir::homePath() + defaultName,
+                "Retro Roulette seed files (*.rrseed)");
+            if (path.isEmpty()) return;
+            if (!path.endsWith(".rrseed", Qt::CaseInsensitive)) path += ".rrseed";
+            QSaveFile output(path);
+            const QByteArray bytes(encoded->data(), static_cast<qsizetype>(encoded->size()));
+            if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+                QMessageBox::warning(&dialog, "Cannot save seed", "The seed file could not be written.");
+                return;
+            }
+            statusLbl->setText("Saved " + QFileInfo(path).fileName());
+        });
+        connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+    }
+    void loadSeedDialog(const QString& initialCode = {}) {
+        QDialog dialog(this);
+        dialog.setWindowTitle("Load Shared Seed");
+        dialog.setMinimumWidth(540);
+        dialog.setStyleSheet("QDialog{background:#182436;color:#f4f1e9;} QLabel{color:#dfe6ee;}");
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(16, 16, 16, 16);
+        layout->setSpacing(10);
+
+        auto* heading = new QLabel("LOAD A FRIEND'S SHARE CODE OR .RRSEED FILE");
+        heading->setStyleSheet("font-size:14px;font-weight:800;letter-spacing:1px;color:#c5f36b;");
+        layout->addWidget(heading);
+
+        auto* inputRow = new QHBoxLayout;
+        inputRow->setSpacing(6);
+        auto* codeInput = new QLineEdit;
+        codeInput->setPlaceholderText("Paste an RR1-… share code here, or open a .rrseed file →");
+        styleInput(codeInput);
+        codeInput->setStyleSheet(codeInput->styleSheet() + QStringLiteral(" QLineEdit{font-family:monospace;}"));
+        auto* openFileBtn = new QPushButton("OPEN .RRSEED FILE…");
+        openFileBtn->setObjectName("secondary");
+        inputRow->addWidget(codeInput, 1);
+        inputRow->addWidget(openFileBtn);
+        layout->addLayout(inputRow);
+
+        auto* previewBox = new QLabel("Paste a share code above or pick a .rrseed file to preview its rules and check your ROMs.");
+        previewBox->setWordWrap(true);
+        previewBox->setStyleSheet("background:#1f2e43;border-left:3px solid #3c536d;padding:10px 12px;font-size:11px;color:#cdd7e2;line-height:1.4;");
+        layout->addWidget(previewBox);
+
+        auto* buttons = new QHBoxLayout;
+        buttons->setSpacing(8);
+        auto* applyBtn = new QPushButton("APPLY TO LAUNCHER");
+        applyBtn->setObjectName("secondary");
+        applyBtn->setEnabled(false);
+        auto* startBtn = new QPushButton("START SHARED RUN   ↗");
+        startBtn->setObjectName("primary");
+        startBtn->setEnabled(false);
+        auto* cancelBtn = new QPushButton("CANCEL");
+        cancelBtn->setObjectName("secondary");
+        buttons->addWidget(applyBtn);
+        buttons->addWidget(startBtn, 1);
+        buttons->addWidget(cancelBtn);
+        layout->addLayout(buttons);
+
+        struct LoadedState {
+            std::optional<rr::SharedSeedPackage> package;
+            std::vector<rr::Game> matchedGames;
+            std::unordered_map<std::string, int> matchedWeights;
+            bool allImported = false;
+            bool allBuilt = false;
+        };
+        auto state = std::make_shared<LoadedState>();
+
+        auto evaluatePackage = [this, state, previewBox, applyBtn, startBtn](std::optional<rr::SharedSeedPackage> pkg, const QString& errText) {
+            state->package = std::move(pkg);
+            state->matchedGames.clear();
+            state->matchedWeights.clear();
+            state->allImported = false;
+            state->allBuilt = false;
+            applyBtn->setEnabled(false);
+            startBtn->setEnabled(false);
+            if (!state->package) {
+                previewBox->setStyleSheet("background:#2b2128;border-left:3px solid #ff7886;padding:10px 12px;font-size:11px;color:#f3c4ca;line-height:1.4;");
+                previewBox->setText(errText.isEmpty() ? QStringLiteral("Invalid seed data.") : errText);
+                return;
+            }
+            const auto& p = *state->package;
+            QStringList missingRoms;
+            QStringList missingBuilds;
+            QStringList gameLines;
+            for (const auto& req : p.games) {
+                const auto* catalog = rr::findSupportedRom(req.fileSize, req.sha1);
+                if (!catalog) {
+                    previewBox->setStyleSheet("background:#2b2128;border-left:3px solid #ff7886;padding:10px 12px;font-size:11px;color:#f3c4ca;");
+                    previewBox->setText("This seed references a game not supported by this version of Retro Roulette.");
+                    return;
+                }
+                const rr::Game* match = nullptr;
+                for (const auto& candidate : games_) {
+                    const auto hashes = hashRomFile(qs(candidate.romPath));
+                    if (hashes && hashes->bytes == req.fileSize && hashes->sha1 == QString::fromStdString(catalog->sha1)) {
+                        match = &candidate;
+                        break;
+                    }
+                }
+                const QString title = p.blind ? QStringLiteral("Mystery Game") : qs(catalog->gameTitle);
+                if (!match) {
+                    missingRoms << qs(catalog->gameTitle);
+                    gameLines << QString("✕ %1 (ROM not imported)").arg(qs(catalog->gameTitle));
+                    continue;
+                }
+                const bool built = nativeBuildIsCurrent(*match) &&
+                    !match->executablePath.empty() && QFileInfo::exists(qs(match->executablePath));
+                if (!built) {
+                    missingBuilds << qs(catalog->gameTitle);
+                    gameLines << QString("⚠ %1 (needs native build)").arg(title);
+                } else {
+                    gameLines << QString("✓ %1 (%2%)").arg(title).arg(req.selectionWeight);
+                }
+                rr::Game copy = *match;
+                copy.selectionWeight = req.selectionWeight;
+                state->matchedGames.push_back(std::move(copy));
+                state->matchedWeights[match->id] = req.selectionWeight;
+            }
+            state->allImported = missingRoms.isEmpty();
+            state->allBuilt = missingRoms.isEmpty() && missingBuilds.isEmpty();
+            const QString rampName = [&] {
+                switch (p.rampStyle) {
+                case rr::RampStyle::Relaxed: return QStringLiteral("Relaxed");
+                case rr::RampStyle::Steady: return QStringLiteral("Steady");
+                case rr::RampStyle::Escalating: return QStringLiteral("Escalating");
+                case rr::RampStyle::FlatRandom: return QStringLiteral("Flat");
+                }
+                return QStringLiteral("Steady");
+            }();
+            QString summary = p.blind
+                ? QString("<b>BLIND SEED</b>  ·  %1 levels  ·  %2 hearts  ·  %3 ramp<br>")
+                    .arg(p.goal).arg(p.startingLives).arg(rampName)
+                : QString("<b>Seed:</b> %1  ·  %2 levels  ·  %3 hearts  ·  %4 ramp<br>")
+                    .arg(qs(p.seed).toHtmlEscaped()).arg(p.goal).arg(p.startingLives).arg(rampName);
+            summary += QString("<b>Games (%1):</b><br>").arg(p.games.size());
+            summary += gameLines.join(QStringLiteral("<br>"));
+            if (!missingRoms.isEmpty()) {
+                summary += "<br><br>Import missing ROMs first: " + missingRoms.join(", ");
+            } else if (!missingBuilds.isEmpty()) {
+                summary += "<br><br>Build these native games first: " + missingBuilds.join(", ");
+            }
+            previewBox->setTextFormat(Qt::RichText);
+            previewBox->setStyleSheet(state->allBuilt
+                ? QStringLiteral("background:#1a2d27;border-left:3px solid #c5f36b;padding:10px 12px;font-size:11px;color:#e6f2ea;line-height:1.45;")
+                : QStringLiteral("background:#2c281f;border-left:3px solid #e5c15b;padding:10px 12px;font-size:11px;color:#efe6ce;line-height:1.45;"));
+            previewBox->setText(summary);
+            applyBtn->setEnabled(state->allImported && !p.blind);
+            applyBtn->setToolTip(p.blind ? QStringLiteral("Blind seeds hide the setup and launch directly.") : QStringLiteral("Load these rules, weights, and seed into the main launcher."));
+            startBtn->setEnabled(state->allBuilt);
+        };
+
+        connect(codeInput, &QLineEdit::textChanged, &dialog, [evaluatePackage, previewBox](const QString& text) {
+            const QString trimmed = text.trimmed();
+            if (trimmed.isEmpty()) {
+                previewBox->setTextFormat(Qt::PlainText);
+                previewBox->setStyleSheet("background:#1f2e43;border-left:3px solid #3c536d;padding:10px 12px;font-size:11px;color:#cdd7e2;");
+                previewBox->setText("Paste a share code above or pick a .rrseed file to preview its rules and check your ROMs.");
+                return;
+            }
+            std::string err;
+            auto pkg = rr::decodeShareCode(ss(trimmed), err);
+            evaluatePackage(std::move(pkg), qs(err));
+        });
+        connect(openFileBtn, &QPushButton::clicked, &dialog, [&] {
+            const QString path = QFileDialog::getOpenFileName(&dialog, "Open shared seed file", QDir::homePath(),
+                "Retro Roulette seed files (*.rrseed);;All files (*)");
+            if (path.isEmpty()) return;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024) {
+                evaluatePackage(std::nullopt, QStringLiteral("The file could not be read or is not a valid seed package."));
+                return;
+            }
+            const QByteArray bytes = file.readAll();
+            std::string parseError;
+            auto pkg = rr::parseSharedSeed(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())), parseError);
+            evaluatePackage(std::move(pkg), qs(parseError));
+        });
+        connect(applyBtn, &QPushButton::clicked, &dialog, [&] {
+            if (!state->package || !state->allImported || state->package->blind) return;
+            const auto& p = *state->package;
+            goal_ = p.goal;
+            lives_ = p.startingLives;
+            rampStyle_ = static_cast<int>(p.rampStyle);
+            softcoreEnabled_ = false;
+            runMode_ = RunMode::ClassicHearts;
+            if (goalSpin_) goalSpin_->setValue(goal_);
+            if (livesSpin_) livesSpin_->setValue(lives_);
+            if (seedInput_) seedInput_->setText(qs(p.seed));
+            for (auto& g : games_) {
+                const auto it = state->matchedWeights.find(g.id);
+                if (it != state->matchedWeights.end()) {
+                    useSelection_[g.id] = true;
+                    g.selectionWeight = it->second;
+                } else {
+                    useSelection_[g.id] = false;
                 }
             }
-            if (!match) {
-                missingRoms << qs(catalog->gameTitle);
-                continue;
+            updateRunSummaryUi();
+            saveLibrary();
+            refreshTable();
+            dialog.accept();
+        });
+        connect(startBtn, &QPushButton::clicked, &dialog, [&] {
+            if (!state->package || !state->allBuilt) return;
+            const auto& p = *state->package;
+            std::vector<std::size_t> indexes;
+            indexes.reserve(state->matchedGames.size());
+            for (std::size_t i = 0; i < state->matchedGames.size(); ++i) indexes.push_back(i);
+            rr::RunSettings settings;
+            settings.rampStyle = p.rampStyle;
+            const QString seed = QString::fromUtf8(p.seed.data(), static_cast<qsizetype>(p.seed.size()));
+            auto* run = new RunWindow(state->matchedGames, indexes, p.goal, p.startingLives,
+                                      seed, settings, nullptr, p.blind);
+            run->setAttribute(Qt::WA_DeleteOnClose);
+            activeRun_ = run;
+            connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
+            dialog.accept();
+            run->begin();
+            run->show();
+        });
+        connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+
+        if (!initialCode.isEmpty()) {
+            codeInput->setText(initialCode);
+        } else {
+            const QString clip = QApplication::clipboard()->text().trimmed();
+            if (rr::looksLikeShareCode(ss(clip))) {
+                codeInput->setText(clip);
             }
-            const bool currentBuild = nativeBuildIsCurrent(*match) &&
-                !match->executablePath.empty() && QFileInfo::exists(qs(match->executablePath));
-            if (!currentBuild) {
-                missingBuilds << qs(catalog->gameTitle);
-                continue;
-            }
-            rr::Game copy = *match;
-            copy.selectionWeight = requirement.selectionWeight;
-            runGames.push_back(std::move(copy));
         }
-        if (!missingRoms.isEmpty() || !missingBuilds.isEmpty()) {
-            QString message;
-            if (!missingRoms.isEmpty())
-                message += "Import these exact ROMs first:\n" + missingRoms.join("\n") + "\n\n";
-            if (!missingBuilds.isEmpty())
-                message += "Build or refresh these native games first:\n" + missingBuilds.join("\n");
-            QMessageBox::warning(this, "Games required by this blind seed", message.trimmed());
-            return;
-        }
-        std::vector<std::size_t> indexes;
-        indexes.reserve(runGames.size());
-        for (std::size_t i = 0; i < runGames.size(); ++i) indexes.push_back(i);
-        rr::RunSettings settings;
-        settings.rampStyle = package->rampStyle;
-        const QString seed = QString::fromUtf8(package->seed.data(), static_cast<qsizetype>(package->seed.size()));
-        auto* run = new RunWindow(runGames, indexes, package->goal, package->startingLives,
-                                  seed, settings, nullptr, true);
-        run->setAttribute(Qt::WA_DeleteOnClose);
-        activeRun_ = run;
-        run->begin();
-        run->show();
+        dialog.exec();
     }
     void resumeRun() {
         QFile file(checkpointMetadataPath());
@@ -8009,7 +8511,7 @@ private:
         }
         if (!missing.isEmpty()) {
             QMessageBox::warning(this, "Build or refresh selected games",
-                "Use BUILD NATIVE beside each listed ROM to build or refresh its native runner before starting the roulette:\n\n" + missing.join("\n")); return;
+                "Use BUILD beside each listed ROM to build or refresh its native runner before starting the roulette:\n\n" + missing.join("\n")); return;
         }
         if (seedInput_->text().trimmed().isEmpty()) seedInput_->setText(generatedSeed());
         saveLibrary();
@@ -8037,6 +8539,7 @@ private:
     int goal_ = 30;
     int lives_ = 3;
     QTableWidget* table_ = nullptr;
+    QLineEdit* searchInput_ = nullptr;
     QComboBox* genreFilter_ = nullptr;
     QComboBox* consoleFilter_ = nullptr;
     QComboBox* publisherFilter_ = nullptr;
@@ -8049,6 +8552,10 @@ private:
     QComboBox* sortByCombo_ = nullptr;
     QComboBox* sortOrderCombo_ = nullptr;
     QLabel* filterResultsLabel_ = nullptr;
+    QLabel* librarySummaryLabel_ = nullptr;
+    QLabel* modePillLabel_ = nullptr;
+    QLabel* rampSummaryLabel_ = nullptr;
+    QLabel* poolStatusLabel_ = nullptr;
     UseSelectionHeader* selectionHeader_ = nullptr;
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;

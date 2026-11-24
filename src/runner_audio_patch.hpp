@@ -16,4 +16,7 @@ std::optional<std::string> patchRunnerFullPause(std::string_view source);
 std::optional<std::string> patchRunnerBackgroundControllerInput(std::string_view source);
 // Do not let a RAM-cheat-only window schedule replace live controller input.
 std::optional<std::string> patchWindowInputControllerPassthrough(std::string_view source);
+// Dump CPU RAM ($0000-$07FF) and cart/WRAM ($6000-$7FFF) to RR_MEM_DUMP_DIR/last-game-ram.txt
+// when the NES runner exits cleanly.
+std::optional<std::string> patchRunnerExitRamDump(std::string_view source);
 } // namespace rr

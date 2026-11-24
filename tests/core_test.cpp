@@ -461,6 +461,8 @@ int main() {
         ? rr::patchRunnerStageOverlayTcp(*actualTetrisTcp) : std::nullopt;
     const auto actualSigpipePatch = actualStageTcp
         ? rr::patchRunnerIgnoreSigpipe(*actualStageTcp) : std::nullopt;
+    const auto actualExitDumpPatch = actualSigpipePatch
+        ? rr::patchRunnerExitRamDump(*actualSigpipePatch) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
     check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
@@ -470,6 +472,9 @@ int main() {
     check(actualSigpipePatch.has_value());
     check(actualSigpipePatch->find("signal(SIGPIPE, SIG_IGN);") != std::string::npos);
     check(!rr::patchRunnerIgnoreSigpipe("different upstream source").has_value());
+    check(actualExitDumpPatch.has_value());
+    check(actualExitDumpPatch->find("last-game-ram.txt") != std::string::npos);
+    check(!rr::patchRunnerExitRamDump("different upstream source").has_value());
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
@@ -492,6 +497,7 @@ int main() {
     sharedSeed.goal = 24;
     sharedSeed.startingLives = 4;
     sharedSeed.rampStyle = rr::RampStyle::Fast;
+    sharedSeed.blind = true;
     sharedSeed.games = {
         {24592, "e7d818e128593109b5c480497a050facc0744f1b", 175},
         {65552, "5911a6fe7a20a514f130fbca3b9ef5e8481fd9f2", 0},
@@ -503,9 +509,26 @@ int main() {
     check(parsedSharedSeed.has_value() && seedError.empty());
     check(parsedSharedSeed->seed == sharedSeed.seed && parsedSharedSeed->goal == sharedSeed.goal);
     check(parsedSharedSeed->startingLives == sharedSeed.startingLives && parsedSharedSeed->rampStyle == sharedSeed.rampStyle);
+    check(parsedSharedSeed->blind == true);
     check(parsedSharedSeed->games.size() == 2);
     check(parsedSharedSeed->games[0].sha1 == sharedSeed.games[0].sha1);
     check(parsedSharedSeed->games[0].selectionWeight == 175 && parsedSharedSeed->games[1].selectionWeight == 0);
+    const auto shareCode = rr::encodeShareCode(sharedSeed, seedError);
+    check(shareCode.has_value() && seedError.empty() && rr::looksLikeShareCode(*shareCode));
+    const auto decodedShare = rr::decodeShareCode("  " + *shareCode + "\n", seedError);
+    check(decodedShare.has_value() && seedError.empty());
+    check(decodedShare->seed == sharedSeed.seed && decodedShare->goal == sharedSeed.goal);
+    check(decodedShare->startingLives == sharedSeed.startingLives && decodedShare->rampStyle == sharedSeed.rampStyle);
+    check(decodedShare->blind == sharedSeed.blind);
+    check(decodedShare->games.size() == 2);
+    check(decodedShare->games[0].fileSize == sharedSeed.games[0].fileSize &&
+          decodedShare->games[0].sha1 == sharedSeed.games[0].sha1 &&
+          decodedShare->games[0].selectionWeight == 175);
+    check(decodedShare->games[1].selectionWeight == 0);
+    std::string tamperedCode = *shareCode;
+    tamperedCode.back() = (tamperedCode.back() == 'A') ? 'B' : 'A';
+    check(!rr::decodeShareCode(tamperedCode, seedError).has_value());
+    check(!rr::looksLikeShareCode("COSMIC-STAR-42"));
     check(rr::parseSharedSeed("RETRO-ROULETTE-SEED\t2\n", seedError) == std::nullopt);
     auto allDisabledSeed = sharedSeed;
     allDisabledSeed.games[0].selectionWeight = 0;
@@ -527,43 +550,40 @@ int main() {
     check(smb && smb->gameTitle == "Super Mario Bros." && smb->revision == "Europe (alternate 1)" && smb->difficulty == 3);
     check(smb->publisher == "Nintendo" && smb->series == "Super Mario Bros." && smb->releaseYear == 1987);
     check(std::find(smb->genres.begin(), smb->genres.end(), "Platformer") != smb->genres.end());
-    const auto* excitebike = rr::findSupportedRom(24592, "406542b9f2bd1b88ed6f3cfc58b6d55bbbbae2da");
-    check(excitebike && excitebike->gameTitle == "Excitebike" && excitebike->revision == "Europe");
-    check(std::find(excitebike->genres.begin(), excitebike->genres.end(), "Racing") != excitebike->genres.end());
     const auto* marioYoshi = rr::findSupportedRom(163856, "9ca35258a3637b43c45ef7f17a75c7b32ea969a8");
     check(marioYoshi && marioYoshi->gameTitle == "Mario & Yoshi" && marioYoshi->revision == "Europe");
     check(std::find(marioYoshi->genres.begin(), marioYoshi->genres.end(), "Puzzle") != marioYoshi->genres.end());
-    const auto* metroid = rr::findSupportedRom(131088, "3fee66db182cfcf38249815abacf579b933896cb");
-    check(metroid && metroid->gameTitle == "Metroid" && metroid->revision == "Europe");
     const auto* punchOut = rr::findSupportedRom(262160, "fad710ce737b489b35834aaf43d6660fc3a6b79f");
     check(punchOut && punchOut->gameTitle == "Mike Tyson’s Punch-Out!!" && punchOut->revision == "Europe (PRG 1)");
-    const auto* turtles = rr::findSupportedRom(262160, "1975dcab8a9ef18439fe7633b718ae283afcdd10");
-    check(turtles && turtles->gameTitle == "Teenage Mutant Hero Turtles" && turtles->revision == "Europe");
     const auto* zelda2 = rr::findSupportedRom(262160, "354577d85f6cdaf105b708013b20ac936dc32fa1");
     check(zelda2 && zelda2->gameTitle == "Zelda II: The Adventure of Link" && zelda2->revision == "Europe (PRG 2)");
-    const std::vector<std::pair<std::uint64_t, std::string>> newRepositoryRoms{
-        {262160, "7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1"},
-        {131088, "0d6e5910d09cba12fb8b61123e6f3087a90f503c"},
-        {131088, "c9ea66bb7cb30ad5343f1721b1d4d3219859319b"},
-        {65552, "c44b17be729ab8dbfa534d92d931503bb42e56d4"},
-        {131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698"},
-        {786448, "f324e7c8c3ad102ecdcca011ecc494f6f345d768"},
-        {262160, "62e587ce49ff641fac3be1e6268d21038212d0fa"},
-        {131088, "166a5b1344b17f98b6b18794094f745f8a7435b8"},
-        {262288, "82e8d9e63a2f7cdaefc89ca3a8946b793b15db76"},
-        {262160, "6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb"},
-        {49168, "a99f922e9da20b2a27e4398348505d2e9d15271b"},
+    const std::vector<std::pair<std::uint64_t, std::string>> remainingRepositoryRoms{
+        {262160, "7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1"},  // The Adventures of Bayou Billy
+        {786448, "f324e7c8c3ad102ecdcca011ecc494f6f345d768"},  // Kirby's Adventure
+        {262288, "82e8d9e63a2f7cdaefc89ca3a8946b793b15db76"},  // Ninja Gaiden
+        {49168, "a99f922e9da20b2a27e4398348505d2e9d15271b"},   // Tetris
     };
-    for (const auto& fingerprint : newRepositoryRoms)
+    for (const auto& fingerprint : remainingRepositoryRoms)
         check(rr::findSupportedRom(fingerprint.first, fingerprint.second) != nullptr);
-    check(rr::findSupportedRom(131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698")->gameTitle == "Ghosts’n Goblins (USA)");
-    check(rr::findSupportedRom(131088, "166a5b1344b17f98b6b18794094f745f8a7435b8")->gameTitle == "Metroid (USA)");
+    const std::vector<std::pair<std::uint64_t, std::string>> removedRoms{
+        {24592, "406542b9f2bd1b88ed6f3cfc58b6d55bbbbae2da"},   // Excitebike
+        {131088, "3fee66db182cfcf38249815abacf579b933896cb"},  // Metroid (Europe)
+        {262160, "1975dcab8a9ef18439fe7633b718ae283afcdd10"},  // Teenage Mutant Hero Turtles
+        {131088, "0d6e5910d09cba12fb8b61123e6f3087a90f503c"},  // Castlevania
+        {131088, "c9ea66bb7cb30ad5343f1721b1d4d3219859319b"},  // Contra
+        {65552, "c44b17be729ab8dbfa534d92d931503bb42e56d4"},   // Donkey Kong Classics
+        {131088, "1e7e0147dd9275737ca2143de2047cbc9bb12698"},  // Ghosts'n Goblins (USA)
+        {131088, "166a5b1344b17f98b6b18794094f745f8a7435b8"},  // Metroid (USA)
+        {262160, "62e587ce49ff641fac3be1e6268d21038212d0fa"},  // Lemmings
+        {262160, "6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb"},  // Teenage Mutant Ninja Turtles (USA)
+        {3145728, "754bfab196c40799a74a79d2bf51dbb850163334"}, // Super Metroid
+    };
+    for (const auto& fingerprint : removedRoms)
+        check(rr::findSupportedRom(fingerprint.first, fingerprint.second) == nullptr);
     const auto* dkcSnes = rr::findSupportedRom(4194304, "cd606e77ab2034438e06891cd2d067dad69b4d1a");
     check(dkcSnes && dkcSnes->gameTitle == "Donkey Kong Country" && dkcSnes->console == "SNES");
     const auto* smwSnes = rr::findSupportedRom(524288, "6b47bb75d16514b6a476aa0c73a683a2a4c18765");
     check(smwSnes && smwSnes->gameTitle == "Super Mario World" && smwSnes->console == "SNES");
-    const auto* superMetroidSnes = rr::findSupportedRom(3145728, "754bfab196c40799a74a79d2bf51dbb850163334");
-    check(superMetroidSnes && superMetroidSnes->gameTitle == "Super Metroid" && superMetroidSnes->console == "SNES");
     const auto* yoshisIslandSnes = rr::findSupportedRom(
         2097152, "34612a93741f156d6e497462ab7f253cb8a959a0");
     check(yoshisIslandSnes && yoshisIslandSnes->gameTitle == "Super Mario World 2: Yoshi’s Island" &&
@@ -585,9 +605,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 27);
-    check(catalogTitles.size() == 27);
-    check(snesCatalogEntries == 5);
+    check(rr::supportedRoms().size() == 16);
+    check(catalogTitles.size() == 16);
+    check(snesCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
     // field has to be last and default to empty: the entry is then retired and
