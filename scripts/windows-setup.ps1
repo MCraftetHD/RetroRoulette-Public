@@ -518,11 +518,67 @@ try {
     }
 
     $deployedExe = Join-Path $repoRoot 'build-all\windows-native\dist\bin\retro-roulette.exe'
+    $rawExe = Join-Path $repoRoot 'build-all\windows-native\retro-roulette.exe'
+    $qtKit = if ($script:QtKitPath) { $script:QtKitPath } else { Find-ExistingQt6MsvcKit }
+    if ($qtKit) {
+        $qtBinDir = Join-Path $qtKit 'bin'
+        $qtPluginsDir = Join-Path $qtKit 'plugins'
+        $windeployqt = Join-Path $qtBinDir 'windeployqt.exe'
+        $requiredQtDlls = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6Multimedia.dll', 'Qt6WebSockets.dll')
+        foreach ($targetExe in @($deployedExe, $rawExe)) {
+            if (-not (Test-Path -LiteralPath $targetExe)) { continue }
+            $targetDir = Split-Path -Parent $targetExe
+            $missingDll = $false
+            foreach ($dll in $requiredQtDlls) {
+                if (-not (Test-Path -LiteralPath (Join-Path $targetDir $dll))) {
+                    $missingDll = $true
+                    break
+                }
+            }
+            if ($missingDll -or -not (Test-Path -LiteralPath (Join-Path $targetDir 'platforms\qwindows.dll'))) {
+                if (Test-Path -LiteralPath $windeployqt) {
+                    Write-Step "Deploying Qt 6 DLLs alongside $targetExe"
+                    & $windeployqt --release --no-translations --compiler-runtime $targetExe
+                }
+                foreach ($dll in $requiredQtDlls) {
+                    $srcDll = Join-Path $qtBinDir $dll
+                    $dstDll = Join-Path $targetDir $dll
+                    if ((-not (Test-Path -LiteralPath $dstDll)) -and (Test-Path -LiteralPath $srcDll)) {
+                        Copy-Item -LiteralPath $srcDll -Destination $dstDll -Force
+                    }
+                }
+                foreach ($pluginSubdir in @('platforms', 'multimedia', 'tls', 'styles', 'imageformats')) {
+                    $srcPluginDir = Join-Path $qtPluginsDir $pluginSubdir
+                    $dstPluginDir = Join-Path $targetDir $pluginSubdir
+                    if (-not (Test-Path -LiteralPath $srcPluginDir)) { continue }
+                    if (-not (Test-Path -LiteralPath $dstPluginDir)) {
+                        New-Item -ItemType Directory -Path $dstPluginDir -Force | Out-Null
+                    }
+                    foreach ($pluginDll in @(Get-ChildItem -LiteralPath $srcPluginDir -File -Filter '*.dll' -ErrorAction SilentlyContinue)) {
+                        if ($pluginDll.BaseName -like '*d') {
+                            $releaseSibling = Join-Path $srcPluginDir ($pluginDll.BaseName.Substring(0, $pluginDll.BaseName.Length - 1) + '.dll')
+                            if (Test-Path -LiteralPath $releaseSibling) { continue }
+                        }
+                        $dstPlugin = Join-Path $dstPluginDir $pluginDll.Name
+                        if (-not (Test-Path -LiteralPath $dstPlugin)) {
+                            Copy-Item -LiteralPath $pluginDll.FullName -Destination $dstPlugin -Force
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Write-Host "`nRetro Roulette is installed and built!" -ForegroundColor Green
     if (Test-Path -LiteralPath $deployedExe) {
-        Write-Host "Runnable launcher: $deployedExe" -ForegroundColor Cyan
+        Write-Host "Runnable launcher (with Qt6 DLLs deployed): $deployedExe" -ForegroundColor Cyan
         if ($Launch) {
             Start-Process -FilePath $deployedExe
+        }
+    } elseif (Test-Path -LiteralPath $rawExe) {
+        Write-Host "Runnable launcher: $rawExe" -ForegroundColor Cyan
+        if ($Launch) {
+            Start-Process -FilePath $rawExe
         }
     }
 }
