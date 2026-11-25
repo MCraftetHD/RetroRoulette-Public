@@ -1011,7 +1011,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Kirby’s Adventure") return QStringLiteral("kirby-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man") return QStringLiteral("megaman1-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 2") return QStringLiteral("megaman2-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 2") return QStringLiteral("megaman2-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man 3") return QStringLiteral("megaman3-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man 4") return QStringLiteral("megaman4-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man 5") return QStringLiteral("megaman5-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
@@ -1035,7 +1035,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 22;
+inline constexpr int kNesRunnerBuildVersion = 23;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {

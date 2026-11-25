@@ -971,6 +971,17 @@ int main() {
         mm2[hk2] = 0x20; mm2[hk2 + 1] = 0x57; mm2[hk2 + 2] = 0xC5;
         check(rr::applyMegaMan2StageStartupPatch(mm2));
         check(mm2[hk2] == 0x4C && mm2[hk2 + 1] == 0x00 && mm2[hk2 + 2] == 0xF3);
+        const std::size_t st2 = 16 + 15 * 0x4000 + (0xF300 - 0xC000);
+        // Verify BCC +4 skips only $9A=$FF (leaving $9B=$07 and $9C..$A6=$1C unconditional).
+        check(mm2[st2 + 0x16] == 0xC9 && mm2[st2 + 0x17] == 0x08 &&
+              mm2[st2 + 0x18] == 0x90 && mm2[st2 + 0x19] == 0x04);
+        check(mm2[st2 + 0x1A] == 0xA9 && mm2[st2 + 0x1B] == 0xFF &&
+              mm2[st2 + 0x1C] == 0x85 && mm2[st2 + 0x1D] == 0x9A);
+        check(mm2[st2 + 0x1E] == 0xA9 && mm2[st2 + 0x1F] == 0x07 &&
+              mm2[st2 + 0x20] == 0x85 && mm2[st2 + 0x21] == 0x9B);
+        check(mm2[st2 + 0x22] == 0xA2 && mm2[st2 + 0x23] == 0x0A &&
+              mm2[st2 + 0x24] == 0xA9 && mm2[st2 + 0x25] == 0x1C &&
+              mm2[st2 + 0x26] == 0x95 && mm2[st2 + 0x27] == 0x9C);
         check(!rr::applyMegaMan2StageStartupPatch(mm2));
     }
     {
