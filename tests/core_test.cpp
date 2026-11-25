@@ -2,6 +2,7 @@
 #include "game_completion.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
+#include "run_history.hpp"
 #include "runner_audio_patch.hpp"
 #include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
@@ -1092,5 +1093,96 @@ int main() {
         check(!d6.observe(5, 0)); // arms
         check(!d6.observe(5, 1));
         check(d6.observe(5, 1));
+    }
+
+    // Shared seed validation supports up to 20 starting hearts (matching HeartsWidget::kMaxHearts).
+    {
+        rr::SharedSeedPackage pkg;
+        pkg.seed = "twenty-hearts";
+        pkg.goal = 10;
+        pkg.startingLives = 20;
+        pkg.rampStyle = rr::RampStyle::Steady;
+        pkg.games.push_back({24592, "e7d818e128593109b5c480497a050facc0744f1b", 100});
+        std::string err;
+        const auto code = rr::encodeShareCode(pkg, err);
+        check(code.has_value());
+        const auto decoded = rr::decodeShareCode(*code, err);
+        check(decoded.has_value());
+        check(decoded->startingLives == 20);
+        pkg.startingLives = 21;
+        check(!rr::encodeShareCode(pkg, err).has_value());
+        pkg.startingLives = 0;
+        check(!rr::encodeShareCode(pkg, err).has_value());
+    }
+
+    // Run history TSV serialization, cap, career stats, and clipboard formatting.
+    {
+        check(rr::formatDurationMs(0) == "00:00");
+        check(rr::formatDurationMs(65432) == "01:05");
+        check(rr::formatDurationMs(3661000) == "01:01:01");
+
+        rr::RunHistoryEntry win1;
+        win1.timestampUtc = "2026-11-22T10:00:00Z";
+        win1.seed = "alpha\tseed";
+        win1.softcore = false;
+        win1.outcome = rr::RunOutcome::Won;
+        win1.goal = 2;
+        win1.levelsCleared = 2;
+        win1.startingLives = 3;
+        win1.heartsRemaining = 2;
+        win1.totalDurationMs = 120000;
+        win1.splits.push_back(rr::StageSplitRecord{1, "mm1", "Mega Man", "NES", "Cut Man", 40000, rr::StageOutcome::Cleared});
+        win1.splits.push_back(rr::StageSplitRecord{2, "mm2", "Mega Man 2", "NES", "Air Man", 30000, rr::StageOutcome::LifeLost});
+        win1.splits.push_back(rr::StageSplitRecord{3, "mm1", "Mega Man", "NES", "Elec Man", 50000, rr::StageOutcome::Cleared});
+
+        rr::RunHistoryEntry loss;
+        loss.timestampUtc = "2026-11-22T11:00:00Z";
+        loss.seed = "beta";
+        loss.softcore = false;
+        loss.outcome = rr::RunOutcome::OutOfHearts;
+        loss.goal = 5;
+        loss.levelsCleared = 1;
+        loss.startingLives = 1;
+        loss.heartsRemaining = 0;
+        loss.totalDurationMs = 45000;
+        loss.splits.push_back(rr::StageSplitRecord{1, "mm1", "Mega Man", "NES", "Ice Man", 20000, rr::StageOutcome::Cleared});
+        loss.splits.push_back(rr::StageSplitRecord{2, "mm2", "Mega Man 2", "NES", "Quick Man", 25000, rr::StageOutcome::LifeLost});
+
+        rr::RunHistoryEntry win2 = win1;
+        win2.timestampUtc = "2026-11-22T12:00:00Z";
+        win2.seed = "gamma";
+        win2.totalDurationMs = 95000;
+
+        // Stored chronological or newest-first; computeCareerStats inspects entries in order.
+        const std::vector<rr::RunHistoryEntry> entries{win1, loss, win2};
+        const std::string tsv = rr::serializeRunHistory(entries);
+        const auto parsed = rr::parseRunHistory(tsv);
+        check(parsed.size() == 3);
+        check(parsed[0].seed == "alpha\tseed" && parsed[0].outcome == rr::RunOutcome::Won);
+        check(parsed[0].splits.size() == 3 && parsed[0].splits[0].durationMs == 40000);
+        check(parsed[1].outcome == rr::RunOutcome::OutOfHearts && parsed[1].splits.size() == 2);
+        check(parsed[2].seed == "gamma" && parsed[2].outcome == rr::RunOutcome::Won);
+
+        const rr::CareerStatsSummary stats = rr::computeCareerStats(parsed);
+        check(stats.totalRuns == 3);
+        check(stats.classicWins == 2);
+        check(stats.classicRuns == 3);
+        check(stats.bestWinStreak == 1);
+        check(stats.fastestWinMs == 95000);
+        check(stats.totalStagesCleared == 5);
+        check(stats.totalLifeLosses == 3);
+        check(stats.perGame.size() == 2);
+        check(stats.perGame[0].gameId == "mm1" && stats.perGame[0].clears == 5 && stats.perGame[0].fastestClearMs == 20000);
+        check(stats.perGame[1].gameId == "mm2" && stats.perGame[1].lifeLosses == 3);
+
+        const std::string summary = rr::formatRunSummaryText(win1);
+        check(summary.find("Retro Roulette") != std::string::npos);
+        check(summary.find("Cut Man") != std::string::npos);
+        check(summary.find("CLEARED") != std::string::npos);
+
+        // Verify 200-entry cap on serialization.
+        std::vector<rr::RunHistoryEntry> many(250, win2);
+        const auto capped = rr::parseRunHistory(rr::serializeRunHistory(many));
+        check(capped.size() == 200);
     }
 }

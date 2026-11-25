@@ -87,7 +87,7 @@ void TwitchIntegration::disconnectAccount() {
     if (reconnectSocket_) { reconnectSocket_->close(); reconnectSocket_->deleteLater(); reconnectSocket_ = nullptr; }
     accessToken_.clear(); broadcasterId_.clear(); broadcasterName_.clear();
     resetRewardId_.clear(); rewindRewardId_.clear(); oauthState_.clear();
-    existingRewards_.clear(); seenMessageIds_.clear(); redemptionRewardIds_.clear();
+    existingRewards_.clear(); seenMessageIds_.clear(); seenMessageOrder_.clear(); redemptionRewardIds_.clear();
     emit connectedChanged(false);
     setStatus("Not connected");
 }
@@ -396,7 +396,10 @@ void TwitchIntegration::subscribeToReward(const QString& sessionId, const QStrin
 void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonObject& event) {
     if (messageId.isEmpty() || seenMessageIds_.contains(messageId)) return;
     seenMessageIds_.insert(messageId);
-    if (seenMessageIds_.size() > 2048) seenMessageIds_.clear();
+    seenMessageOrder_.append(messageId);
+    while (seenMessageOrder_.size() > 2048) {
+        seenMessageIds_.remove(seenMessageOrder_.takeFirst());
+    }
     const QJsonObject reward = event.value("reward").toObject();
     const QString rewardId = reward.value("id").toString();
     const QString title = reward.value("title").toString();
@@ -445,8 +448,10 @@ void TwitchIntegration::acceptOverlayConnections() {
     while (overlayServer_.hasPendingConnections()) {
         auto* socket = overlayServer_.nextPendingConnection();
         if (!socket) continue;
+        overlayBuffers_.insert(socket, {});
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] { handleOverlaySocket(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+            overlayBuffers_.remove(socket);
             for (auto it = overlayClients_.begin(); it != overlayClients_.end();) {
                 if (!*it || it->data() == socket) it = overlayClients_.erase(it);
                 else ++it;
@@ -457,9 +462,14 @@ void TwitchIntegration::acceptOverlayConnections() {
 }
 
 void TwitchIntegration::handleOverlaySocket(QTcpSocket* socket) {
-    if (!socket) return;
-    const QByteArray request = socket->readAll();
-    const QByteArray line = request.left(request.indexOf("\r\n"));
+    if (!socket || !overlayBuffers_.contains(socket)) return;
+    QByteArray& buffer = overlayBuffers_[socket];
+    buffer += socket->readAll();
+    if (buffer.size() > 16384) { socket->disconnectFromHost(); return; }
+    const qsizetype headerEnd = buffer.indexOf("\r\n\r\n");
+    if (headerEnd < 0) return;
+    const QByteArray line = buffer.left(buffer.indexOf("\r\n")).trimmed();
+    overlayBuffers_.remove(socket);
     const auto parts = line.split(' ');
     if (parts.size() < 2 || parts[0] != "GET") {
         socket->write(httpResponse(400, "text/plain", "Bad request")); socket->disconnectFromHost(); return;
