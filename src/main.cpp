@@ -1007,7 +1007,7 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Mega Man 3") return QStringLiteral("megaman3-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man 4") return QStringLiteral("megaman4-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Mega Man 5") return QStringLiteral("megaman5-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
@@ -1027,7 +1027,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 21;
+inline constexpr int kNesRunnerBuildVersion = 22;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {

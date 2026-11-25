@@ -1018,9 +1018,16 @@ int main() {
         mm6[in6] = 0x20; mm6[in6 + 1] = 0x28; mm6[in6 + 2] = 0xCB;
         const std::size_t hk6 = 16 + 0x3E * 0x2000 + (0xCD46 - 0xC000);
         mm6[hk6] = 0x20; mm6[hk6 + 1] = 0x5E; mm6[hk6 + 2] = 0xF0;
+        const std::size_t j6 = 16 + 0x38 * 0x2000 + (0x932A - 0x8000);
+        const std::size_t p6 = 16 + 0x38 * 0x2000 + (0x933A - 0x8000);
+        const std::uint8_t origJet[] = {0xAD, 0x95, 0x06, 0x29, 0x01};
+        const std::uint8_t origPow[] = {0xAD, 0x94, 0x06, 0x29, 0x01};
+        std::copy(std::begin(origJet), std::end(origJet), mm6.begin() + j6);
+        std::copy(std::begin(origPow), std::end(origPow), mm6.begin() + p6);
         check(rr::applyMegaMan6StageStartupPatch(mm6));
         check(mm6[in6] == 0x4C && mm6[in6 + 1] == 0x24 && mm6[in6 + 2] == 0xCD);
         check(mm6[hk6] == 0x20 && mm6[hk6 + 1] == 0xE0 && mm6[hk6 + 2] == 0xEF);
+        check(mm6[j6 + 4] == 0x09 && mm6[p6 + 4] == 0x09);
         check(!rr::applyMegaMan6StageStartupPatch(mm6));
     }
 

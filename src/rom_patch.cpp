@@ -456,14 +456,24 @@ bool applyMegaMan6StageStartupPatch(std::vector<std::uint8_t>& rom) {
     constexpr std::uint8_t origIntro[] = {0x20, 0x28, 0xCB};
     constexpr std::size_t hookOffset = 16 + 0x3E * 0x2000 + (0xCD46 - 0xC000);
     constexpr std::uint8_t origHook[] = {0x20, 0x5E, 0xF0};
+    constexpr std::size_t jetMaskOffset = 16 + 0x38 * 0x2000 + (0x932A - 0x8000);
+    constexpr std::uint8_t origJetMask[] = {0xAD, 0x95, 0x06, 0x29, 0x01};
+    constexpr std::size_t powMaskOffset = 16 + 0x38 * 0x2000 + (0x933A - 0x8000);
+    constexpr std::uint8_t origPowMask[] = {0xAD, 0x94, 0x06, 0x29, 0x01};
     constexpr std::size_t stubOffset = 16 + 0x3F * 0x2000 + (0xEFE0 - 0xE000);
     constexpr std::uint8_t stub[] = {
         0x20, 0x2B, 0xC6,
         0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xA9, 0x08, 0x8D, 0x94, 0x06, 0x8D, 0x95, 0x06,
         0xAD, 0x81, 0x01, 0x85, 0x51,
-        0xC9, 0x08, 0x90, 0x12,
+        0xC9, 0x08, 0x90, 0x03,
+        0x4C, 0xA9, 0xFA,
+        0x60,
+    };
+    constexpr std::size_t fortressStubOffset = 16 + 0x3F * 0x2000 + (0xFAA9 - 0xE000);
+    constexpr std::uint8_t fortressStub[] = {
         0xA2, 0x09, 0xA9, 0x1B, 0x9D, 0x88, 0x06, 0xCA, 0x10, 0xFA,
-        0xA2, 0x03, 0xA9, 0xFF, 0x9D, 0x92, 0x06, 0xCA, 0x10, 0xFA,
+        0xA2, 0x03, 0xA9, 0x0F, 0x9D, 0x92, 0x06, 0xCA, 0x10, 0xFA,
         0x60,
     };
     if (rom.size() != expectedSize) return false;
@@ -473,8 +483,14 @@ bool applyMegaMan6StageStartupPatch(std::vector<std::uint8_t>& rom) {
         if (rom[introOffset + i] != origIntro[i]) return false;
     for (std::size_t i = 0; i < sizeof(origHook); ++i)
         if (rom[hookOffset + i] != origHook[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origJetMask); ++i)
+        if (rom[jetMaskOffset + i] != origJetMask[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origPowMask); ++i)
+        if (rom[powMaskOffset + i] != origPowMask[i]) return false;
     for (std::size_t i = 0; i < sizeof(stub); ++i)
         if (rom[stubOffset + i] != 0x00) return false;
+    for (std::size_t i = 0; i < sizeof(fortressStub); ++i)
+        if (rom[fortressStubOffset + i] != 0x00) return false;
 
     rom[introOffset] = 0x4C;
     rom[introOffset + 1] = 0x24;
@@ -482,7 +498,10 @@ bool applyMegaMan6StageStartupPatch(std::vector<std::uint8_t>& rom) {
     rom[hookOffset] = 0x20;
     rom[hookOffset + 1] = 0xE0;
     rom[hookOffset + 2] = 0xEF;
+    rom[jetMaskOffset + 4] = 0x09;
+    rom[powMaskOffset + 4] = 0x09;
     for (std::size_t i = 0; i < sizeof(stub); ++i) rom[stubOffset + i] = stub[i];
+    for (std::size_t i = 0; i < sizeof(fortressStub); ++i) rom[fortressStubOffset + i] = fortressStub[i];
     return true;
 }
 
