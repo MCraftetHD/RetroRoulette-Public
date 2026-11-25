@@ -619,8 +619,8 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 16);
-    check(catalogTitles.size() == 16);
+    check(rr::supportedRoms().size() == 22);
+    check(catalogTitles.size() == 22);
     check(snesCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
@@ -914,4 +914,176 @@ int main() {
     try { (void)rr::makeRun(disabledGames, all, 10, "zero-all"); }
     catch (const std::invalid_argument&) { threw = true; }
     check(threw);
+
+    // Mega Man 1-6 catalog, stage pools, startup patchers, and clear detectors.
+    check(rr::findSupportedRom(131088, "f0cc04fbebb2552687309da9af94750f7161d722") != nullptr);
+    check(rr::findSupportedRom(262160, "6b5b9235c3f630486ed8f07a133b044eaa2e22b2") != nullptr);
+    check(rr::findSupportedRom(393232, "53197445e137e47a73fd4876b87e288ed0fed5c6") != nullptr);
+    check(rr::findSupportedRom(524304, "2ae9a049dafc8c7577584b4b9256f7ef8932b29c") != nullptr);
+    check(rr::findSupportedRom(524304, "1748e9b6ecff0c01dd14ecc7a48575e74f88b778") != nullptr);
+    check(rr::findSupportedRom(524304, "32774f6a0982534272679ac424c4191f1be5f689") != nullptr);
+
+    const std::vector<rr::Game> megaManGames{
+        {"mm1", "Mega Man", "NES", 4, "", "", ""},
+        {"mm2", "Mega Man 2", "NES", 4, "", "", ""},
+        {"mm3", "Mega Man 3", "NES", 4, "", "", ""},
+        {"mm4", "Mega Man 4", "NES", 4, "", "", ""},
+        {"mm5", "Mega Man 5", "NES", 4, "", "", ""},
+        {"mm6", "Mega Man 6", "NES", 4, "", "", ""},
+    };
+    const int mmMaxStages[] = {9, 13, 17, 15, 15, 15};
+    for (std::size_t gi = 0; gi < megaManGames.size(); ++gi) {
+        const auto run = rr::makeRun(megaManGames, {gi}, 120, "megaman-ramp");
+        int earlyTotal = 0;
+        int lateTotal = 0;
+        std::set<int> seen;
+        for (std::size_t i = 0; i < run.size(); ++i) {
+            check(run[i].gameLevel >= 0 && run[i].gameLevel <= mmMaxStages[gi]);
+            seen.insert(run[i].gameLevel);
+            if (i < 20) earlyTotal += run[i].gameLevel;
+            if (i >= 100) lateTotal += run[i].gameLevel;
+        }
+        check(seen.size() > 5);
+        check(lateTotal > earlyTotal + 20 * (mmMaxStages[gi] / 3));
+    }
+
+    // Synthetic ROM tests for Mega Man 1-6 startup patchers (positive + reject).
+    {
+        std::vector<std::uint8_t> mm1(16 + 8 * 0x4000, 0x00);
+        const std::uint8_t h1[] = {0x4E, 0x45, 0x53, 0x1A, 0x08, 0x00, 0x21, 0x44, 0x69, 0x73, 0x6B};
+        std::copy(std::begin(h1), std::end(h1), mm1.begin());
+        const std::size_t hk1 = 16 + 5 * 0x4000 + (0x9046 - 0x8000);
+        mm1[hk1] = 0x20; mm1[hk1 + 1] = 0x56; mm1[hk1 + 2] = 0xF9;
+        const std::size_t np1 = 16 + 7 * 0x4000 + (0xD890 - 0xC000);
+        mm1[np1] = 0x20; mm1[np1 + 1] = 0xF6; mm1[np1 + 2] = 0xBF;
+        check(rr::applyMegaMan1StageStartupPatch(mm1));
+        check(mm1[7] == 0x00 && mm1[15] == 0x00);
+        check(mm1[hk1] == 0x4C && mm1[hk1 + 1] == 0x76 && mm1[hk1 + 2] == 0xBF);
+        check(mm1[np1] == 0xEA && mm1[np1 + 2] == 0xEA);
+        check(!rr::applyMegaMan1StageStartupPatch(mm1));
+    }
+    {
+        std::vector<std::uint8_t> mm2(16 + 16 * 0x4000, 0xFF);
+        const std::uint8_t h2[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x00, 0x11, 0x00};
+        std::copy(std::begin(h2), std::end(h2), mm2.begin());
+        const std::size_t hk2 = 16 + 14 * 0x4000 + (0x805F - 0x8000);
+        mm2[hk2] = 0x20; mm2[hk2 + 1] = 0x57; mm2[hk2 + 2] = 0xC5;
+        check(rr::applyMegaMan2StageStartupPatch(mm2));
+        check(mm2[hk2] == 0x4C && mm2[hk2 + 1] == 0x00 && mm2[hk2 + 2] == 0xF3);
+        check(!rr::applyMegaMan2StageStartupPatch(mm2));
+    }
+    {
+        std::vector<std::uint8_t> mm3(16 + 16 * 0x4000 + 16 * 0x2000, 0xFF);
+        const std::uint8_t h3[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x10, 0x40, 0x00};
+        std::copy(std::begin(h3), std::end(h3), mm3.begin());
+        const std::size_t hk3 = 16 + 0x18 * 0x2000 + (0x9009 - 0x8000);
+        const std::uint8_t p3[] = {0x20, 0x52, 0xC7, 0x20, 0x21, 0xFF, 0x20, 0x31};
+        const std::uint8_t s3[] = {0xA0, 0x00, 0x20, 0x9D, 0xC5, 0x20, 0x3B};
+        std::copy(std::begin(p3), std::end(p3), mm3.begin() + hk3);
+        std::copy(std::begin(s3), std::end(s3), mm3.begin() + hk3 + 27);
+        check(rr::applyMegaMan3StageStartupPatch(mm3));
+        check(mm3[hk3 + 33] == 0x60);
+        check(!rr::applyMegaMan3StageStartupPatch(mm3));
+    }
+    {
+        std::vector<std::uint8_t> mm4(16 + 32 * 0x4000, 0xFF);
+        const std::uint8_t h4[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x00, 0x40, 0x00};
+        std::copy(std::begin(h4), std::end(h4), mm4.begin());
+        const std::size_t hk4 = 16 + 0x39 * 0x2000;
+        const std::uint8_t p4[] = {0x4C, 0x0C, 0x80, 0x4C, 0x7C, 0x8C, 0x4C, 0xAD};
+        const std::uint8_t s4[] = {0x04, 0x85, 0x2A, 0x20, 0x95, 0x84, 0xA2, 0x78};
+        std::copy(std::begin(p4), std::end(p4), mm4.begin() + hk4);
+        std::copy(std::begin(s4), std::end(s4), mm4.begin() + hk4 + 28);
+        const std::size_t np4 = 16 + 0x3E * 0x2000 + (0xC555 - 0xC000);
+        mm4[np4] = 0x20; mm4[np4 + 1] = 0x06; mm4[np4 + 2] = 0x80;
+        check(rr::applyMegaMan4StageStartupPatch(mm4));
+        check(mm4[hk4 + 35] == 0x60 && mm4[np4] == 0xEA);
+        check(!rr::applyMegaMan4StageStartupPatch(mm4));
+    }
+    {
+        std::vector<std::uint8_t> mm5(16 + 16 * 0x4000 + 32 * 0x2000, 0x00);
+        const std::uint8_t h5[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x20, 0x40, 0x00};
+        std::copy(std::begin(h5), std::end(h5), mm5.begin());
+        const std::size_t hk5 = 16 + 0x1E * 0x2000 + (0xDE20 - 0xC000);
+        mm5[hk5] = 0x20; mm5[hk5 + 1] = 0x00; mm5[hk5 + 2] = 0x80;
+        check(rr::applyMegaMan5StageStartupPatch(mm5));
+        check(mm5[hk5] == 0x20 && mm5[hk5 + 1] == 0x5F && mm5[hk5 + 2] == 0xDC);
+        check(!rr::applyMegaMan5StageStartupPatch(mm5));
+    }
+    {
+        std::vector<std::uint8_t> mm6(16 + 32 * 0x4000, 0x00);
+        const std::uint8_t h6[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x00, 0x40, 0x00};
+        std::copy(std::begin(h6), std::end(h6), mm6.begin());
+        const std::size_t in6 = 16 + 0x3E * 0x2000 + (0xCCE7 - 0xC000);
+        mm6[in6] = 0x20; mm6[in6 + 1] = 0x28; mm6[in6 + 2] = 0xCB;
+        const std::size_t hk6 = 16 + 0x3E * 0x2000 + (0xCD46 - 0xC000);
+        mm6[hk6] = 0x20; mm6[hk6 + 1] = 0x5E; mm6[hk6 + 2] = 0xF0;
+        check(rr::applyMegaMan6StageStartupPatch(mm6));
+        check(mm6[in6] == 0x4C && mm6[in6 + 1] == 0x24 && mm6[in6 + 2] == 0xCD);
+        check(mm6[hk6] == 0x20 && mm6[hk6 + 1] == 0xE0 && mm6[hk6 + 2] == 0xEF);
+        check(!rr::applyMegaMan6StageStartupPatch(mm6));
+    }
+
+    // Clear detector tests for Mega Man 1-6.
+    {
+        rr::MegaMan1ClearDetector d1;
+        d1.reset(0); // Cut Man (0x20)
+        check(!d1.observe(0, 0x20)); // not armed while already set
+        check(!d1.observe(0, 0x00)); // arms
+        check(!d1.observe(0, 0x20)); // sample 1
+        check(d1.observe(0, 0x20));  // sample 2 -> clear
+        d1.reset(6); // Wily 1
+        check(!d1.observe(0, 0x7F)); // wrong stage
+        check(!d1.observe(6, 0x7F)); // arms
+        check(!d1.observe(7, 0x7F)); // sample 1
+        check(d1.observe(7, 0x7F));  // sample 2 -> clear
+    }
+    {
+        rr::MegaMan2ClearDetector d2;
+        d2.reset(2); // Wood Man (bit 2 = 0x04)
+        check(!d2.observe(2, 0x00)); // arms
+        check(!d2.observe(2, 0x04));
+        check(d2.observe(2, 0x04));
+        d2.reset(8); // Wily 1
+        check(!d2.observe(0, 0xFF)); // pre-patch stage 0 must not trigger
+        check(!d2.observe(8, 0xFF)); // arms
+        check(!d2.observe(9, 0xFF));
+        check(d2.observe(9, 0xFF));
+    }
+    {
+        rr::MegaMan3ClearDetector d3;
+        d3.reset(8);
+        check(!d3.observe(0, 1, 0)); // not armed
+        check(!d3.observe(8, 0, 0)); // arms
+        check(!d3.observe(8, 1, 0));
+        check(d3.observe(8, 1, 0));
+        d3.reset(0);
+        check(!d3.observe(0, 0, 0)); // arms
+        check(!d3.observe(0, 0, 0x80));
+        check(d3.observe(0, 0, 0x80));
+    }
+    {
+        rr::MegaMan4ClearDetector d4;
+        d4.reset(3);
+        check(!d4.observe(3, 0x08)); // not armed
+        check(!d4.observe(3, 0x00)); // arms
+        check(!d4.observe(3, 0x08));
+        check(d4.observe(3, 0x08));
+    }
+    {
+        rr::MegaMan5ClearDetector d5;
+        d5.reset(12);
+        check(!d5.observe(12, 0x10)); // not armed
+        check(!d5.observe(12, 0x00)); // arms
+        check(!d5.observe(12, 0x23));
+        check(d5.observe(12, 0x23));
+    }
+    {
+        rr::MegaMan6ClearDetector d6;
+        d6.reset(5);
+        check(!d6.observe(5, 1)); // not armed
+        check(!d6.observe(5, 0)); // arms
+        check(!d6.observe(5, 1));
+        check(d6.observe(5, 1));
+    }
 }

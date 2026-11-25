@@ -460,4 +460,246 @@ private:
     int clearSamples_ = 0;
 };
 
+class MegaMan1ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM1 stores stage in $0031 (0..5 Robot Masters, 6..9 Wily Fortress) and
+    // defeated Robot Master bits in $005D (bank 7 $C148 mask table).
+    bool observe(int stage, int bossMask) {
+        static constexpr int kBossMasks[6] = {0x20, 0x10, 0x02, 0x40, 0x04, 0x08};
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 9 || stage < 0 || bossMask < 0)
+            return false;
+        const bool isRobotMaster = expectedStage_ < 6;
+        const int mask = isRobotMaster ? kBossMasks[expectedStage_] : 0;
+        if (!armed_) {
+            if (stage == expectedStage_ && (!isRobotMaster || (bossMask & mask) == 0)) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        const bool clearedNow = isRobotMaster ? ((bossMask & mask) != 0) : (stage != expectedStage_);
+        if (clearedNow) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
+class MegaMan2ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM2 stores stage in $002A (0..7 Robot Masters, 8..13 Wily Castle) and
+    // defeated Robot Master bits in $009A (1 << stage).
+    bool observe(int stage, int bossMask) {
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 13 || stage < 0 || bossMask < 0)
+            return false;
+        const bool isRobotMaster = expectedStage_ < 8;
+        const int mask = isRobotMaster ? (1 << expectedStage_) : 0;
+        if (!armed_) {
+            if (stage == expectedStage_ && (!isRobotMaster || (bossMask & mask) == 0)) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        const bool clearedNow = isRobotMaster ? ((bossMask & mask) != 0) : (stage != expectedStage_);
+        if (clearedNow) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
+class MegaMan3ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM3 stores stage in $0022 (0..17) and exits its main stage loop at bank
+    // $1E $CB4C when $0059 != 0 (Doc/Wily clear) or $0074 != 0 (Robot Master
+    // clear), leaving death/Game Over on $003C.
+    bool observe(int stage, int clearFlag59, int clearFlag74) {
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 17 ||
+            stage < 0 || clearFlag59 < 0 || clearFlag74 < 0)
+            return false;
+        if (!armed_) {
+            if (stage == expectedStage_ && clearFlag59 == 0 && clearFlag74 == 0) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        if (clearFlag59 != 0 || clearFlag74 != 0) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
+class MegaMan4ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM4 stores stage in $0022 (0..15) and mode in $0030 (0x00 in gameplay;
+    // 0x08/0x09/0x13 on stage clear / ending).
+    bool observe(int stage, int mode) {
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 15 || stage < 0 || mode < 0)
+            return false;
+        if (!armed_) {
+            if (stage == expectedStage_ && mode == 0x00) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        if (mode == 0x08 || mode == 0x09 || mode == 0x13) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
+class MegaMan5ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM5 stores stage in $0026 (0..15) and mode in $0030 (0x00 in gameplay;
+    // 0x10/0x23 on stage clear / ending).
+    bool observe(int stage, int mode) {
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 15 || stage < 0 || mode < 0)
+            return false;
+        if (!armed_) {
+            if (stage == expectedStage_ && mode == 0x00) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        if (mode == 0x10 || mode == 0x23) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
+class MegaMan6ClearDetector {
+public:
+    void reset(int expectedStage) {
+        expectedStage_ = expectedStage;
+        armed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+    }
+
+    // MM6 stores stage in $0051 (0..15) and sets $00F0 = 0x01 on stage clear.
+    bool observe(int stage, int clearFlag) {
+        if (completed_ || expectedStage_ < 0 || expectedStage_ > 15 || stage < 0 || clearFlag < 0)
+            return false;
+        if (!armed_) {
+            if (stage == expectedStage_ && clearFlag == 0) {
+                armed_ = true;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+        if (clearFlag == 1) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    int expectedStage_ = -1;
+    bool armed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+};
+
 } // namespace rr

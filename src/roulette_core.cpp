@@ -180,6 +180,24 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
         } else if (games[gameIndex].title == "Kirby’s Adventure") {
             // 46 stages + world bosses across Worlds 1-7 (ordered 1-1 .. 7-Boss).
             gameLevel = chooseBiasedLevel(45, 8.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man") {
+            // 6 Robot Masters (0..5) + 4 Wily Fortress stages (6..9).
+            gameLevel = chooseBiasedLevel(9, 2.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man 2") {
+            // 8 Robot Masters (0..7) + 6 Wily Castle stages (8..13).
+            gameLevel = chooseBiasedLevel(13, 2.5, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man 3") {
+            // 8 Robot Masters (0..7) + 4 Doc Robot stages (8..11) + 6 Wily Castle stages (12..17).
+            gameLevel = chooseBiasedLevel(17, 3.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man 4") {
+            // 8 Robot Masters (0..7) + 4 Cossack Citadel stages (8..11) + 4 Wily Castle stages (12..15).
+            gameLevel = chooseBiasedLevel(15, 3.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man 5") {
+            // 8 Robot Masters (0..7) + 4 Proto Man's Castle stages (8..11) + 4 Wily Castle stages (12..15).
+            gameLevel = chooseBiasedLevel(15, 3.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Mega Man 6") {
+            // 8 Robot Masters (0..7) + 4 Mr. X's Fortress stages (8..11) + 4 Wily Castle stages (12..15).
+            gameLevel = chooseBiasedLevel(15, 3.0, rampProgress, rng);
         } else if (games[gameIndex].title == "Teenage Mutant Ninja Turtles IV: Turtles in Time") {
             // Ten scenes, zero-based, matching the ten scene records the game
             // selects out of the table at $81:F429 (see
