@@ -24,6 +24,12 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Ghosts’n Goblins (USA) | 131088 | `1e7e0147dd9275737ca2143de2047cbc9bb12698` | 2 (UxROM) |
 | Kirby’s Adventure (USA PRG 1) | 786448 | `f324e7c8c3ad102ecdcca011ecc494f6f345d768` | 4 (MMC3) |
 | Lemmings (USA) | 262160 | `62e587ce49ff641fac3be1e6268d21038212d0fa` | 1 (MMC1) |
+| Mega Man (USA) | 131088 | `f0cc04fbebb2552687309da9af94750f7161d722` | 2 (UxROM; private legacy-header cleanup) |
+| Mega Man 2 (USA) | 262160 | `6b5b9235c3f630486ed8f07a133b044eaa2e22b2` | 1 (MMC1) |
+| Mega Man 3 (USA) | 393232 | `53197445e137e47a73fd4876b87e288ed0fed5c6` | 4 (MMC3) |
+| Mega Man 4 (USA) | 524304 | `2ae9a049dafc8c7577584b4b9256f7ef8932b29c` | 4 (MMC3) |
+| Mega Man 5 (USA) | 524304 | `1748e9b6ecff0c01dd14ecc7a48575e74f88b778` | 4 (MMC3) |
+| Mega Man 6 (USA) | 524304 | `32774f6a0982534272679ac424c4191f1be5f689` | 4 (MMC3) |
 | Metroid (USA) | 131088 | `166a5b1344b17f98b6b18794094f745f8a7435b8` | 1 (MMC1) |
 | Ninja Gaiden (USA alternate 2) | 262288 | `82e8d9e63a2f7cdaefc89ca3a8946b793b15db76` | 1 (MMC1) |
 | Teenage Mutant Ninja Turtles (USA) | 262160 | `6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb` | 1 (MMC1) |

@@ -41,4 +41,14 @@ bool applyZelda2StageStartupPatch(std::vector<std::uint8_t>& rom);
 // ($C067) so --window-input HOLD bytes $07C6..$07C9 are live, and jump directly
 // into the chosen stage via Bank 63 $E452.
 bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom);
+// On the exact US Mega Man 1-6 ROMs, skip title/stage-select menus, wait via
+// the game's own frame-wait routine until $0180 == $5A, load the chosen stage
+// from $0181 (pre-unlocking Robot Master weapons for Fortress stages), and
+// launch directly into stage entry (cleaning MM1's DiskDude! iNES header).
+bool applyMegaMan1StageStartupPatch(std::vector<std::uint8_t>& rom);
+bool applyMegaMan2StageStartupPatch(std::vector<std::uint8_t>& rom);
+bool applyMegaMan3StageStartupPatch(std::vector<std::uint8_t>& rom);
+bool applyMegaMan4StageStartupPatch(std::vector<std::uint8_t>& rom);
+bool applyMegaMan5StageStartupPatch(std::vector<std::uint8_t>& rom);
+bool applyMegaMan6StageStartupPatch(std::vector<std::uint8_t>& rom);
 } // namespace rr

@@ -516,6 +516,127 @@ const KirbyStageSpec* kirbyStageFor(int index) {
     };
     return index >= 0 && index < static_cast<int>(std::size(stages)) ? &stages[index] : nullptr;
 }
+struct MegaManStageSpec {
+    const char* name;
+    const char* objective;
+};
+bool isMegaManTitle(const QString& title) {
+    return title == "Mega Man" || title == "Mega Man 2" || title == "Mega Man 3" ||
+        title == "Mega Man 4" || title == "Mega Man 5" || title == "Mega Man 6";
+}
+const MegaManStageSpec* megaManStageFor(const QString& title, int index) {
+    static constexpr MegaManStageSpec mm1Stages[] = {
+        {"Cut Man", "Defeat Cut Man"},
+        {"Ice Man", "Defeat Ice Man"},
+        {"Bomb Man", "Defeat Bomb Man"},
+        {"Fire Man", "Defeat Fire Man"},
+        {"Elec Man", "Defeat Elec Man"},
+        {"Guts Man", "Defeat Guts Man"},
+        {"Wily Fortress 1", "Clear Wily Fortress Stage 1"},
+        {"Wily Fortress 2", "Clear Wily Fortress Stage 2"},
+        {"Wily Fortress 3", "Clear Wily Fortress Stage 3"},
+        {"Wily Fortress 4", "Defeat Dr. Wily"},
+    };
+    static constexpr MegaManStageSpec mm2Stages[] = {
+        {"Heat Man", "Defeat Heat Man"},
+        {"Air Man", "Defeat Air Man"},
+        {"Wood Man", "Defeat Wood Man"},
+        {"Bubble Man", "Defeat Bubble Man"},
+        {"Quick Man", "Defeat Quick Man"},
+        {"Flash Man", "Defeat Flash Man"},
+        {"Metal Man", "Defeat Metal Man"},
+        {"Crash Man", "Defeat Crash Man"},
+        {"Wily Castle 1", "Clear Wily Castle Stage 1"},
+        {"Wily Castle 2", "Clear Wily Castle Stage 2"},
+        {"Wily Castle 3", "Clear Wily Castle Stage 3"},
+        {"Wily Castle 4", "Clear Wily Castle Stage 4"},
+        {"Wily Castle 5", "Defeat the Wily Machine"},
+        {"Wily Castle 6", "Defeat the Alien"},
+    };
+    static constexpr MegaManStageSpec mm3Stages[] = {
+        {"Needle Man", "Defeat Needle Man"},
+        {"Magnet Man", "Defeat Magnet Man"},
+        {"Gemini Man", "Defeat Gemini Man"},
+        {"Hard Man", "Defeat Hard Man"},
+        {"Top Man", "Defeat Top Man"},
+        {"Snake Man", "Defeat Snake Man"},
+        {"Spark Man", "Defeat Spark Man"},
+        {"Shadow Man", "Defeat Shadow Man"},
+        {"Doc Robot · Spark", "Clear Doc Robot Spark Stage"},
+        {"Doc Robot · Needle", "Clear Doc Robot Needle Stage"},
+        {"Doc Robot · Gemini", "Clear Doc Robot Gemini Stage"},
+        {"Doc Robot · Shadow", "Clear Doc Robot Shadow Stage"},
+        {"Wily Castle 1", "Clear Wily Castle Stage 1"},
+        {"Wily Castle 2", "Clear Wily Castle Stage 2"},
+        {"Wily Castle 3", "Clear Wily Castle Stage 3"},
+        {"Wily Castle 4", "Clear Wily Castle Stage 4"},
+        {"Wily Castle 5", "Clear Wily Castle Stage 5"},
+        {"Wily Castle 6", "Defeat Gamma"},
+    };
+    static constexpr MegaManStageSpec mm4Stages[] = {
+        {"Bright Man", "Defeat Bright Man"},
+        {"Toad Man", "Defeat Toad Man"},
+        {"Drill Man", "Defeat Drill Man"},
+        {"Pharaoh Man", "Defeat Pharaoh Man"},
+        {"Ring Man", "Defeat Ring Man"},
+        {"Dust Man", "Defeat Dust Man"},
+        {"Dive Man", "Defeat Dive Man"},
+        {"Skull Man", "Defeat Skull Man"},
+        {"Cossack Citadel 1", "Clear Cossack Citadel Stage 1"},
+        {"Cossack Citadel 2", "Clear Cossack Citadel Stage 2"},
+        {"Cossack Citadel 3", "Clear Cossack Citadel Stage 3"},
+        {"Cossack Citadel 4", "Defeat Dr. Cossack"},
+        {"Wily Castle 1", "Clear Wily Castle Stage 1"},
+        {"Wily Castle 2", "Clear Wily Castle Stage 2"},
+        {"Wily Castle 3", "Clear Wily Castle Stage 3"},
+        {"Wily Castle 4", "Defeat Dr. Wily"},
+    };
+    static constexpr MegaManStageSpec mm5Stages[] = {
+        {"Gravity Man", "Defeat Gravity Man"},
+        {"Wave Man", "Defeat Wave Man"},
+        {"Stone Man", "Defeat Stone Man"},
+        {"Gyro Man", "Defeat Gyro Man"},
+        {"Star Man", "Defeat Star Man"},
+        {"Charge Man", "Defeat Charge Man"},
+        {"Napalm Man", "Defeat Napalm Man"},
+        {"Crystal Man", "Defeat Crystal Man"},
+        {"Proto Man’s Castle 1", "Clear Proto Man’s Castle Stage 1"},
+        {"Proto Man’s Castle 2", "Clear Proto Man’s Castle Stage 2"},
+        {"Proto Man’s Castle 3", "Clear Proto Man’s Castle Stage 3"},
+        {"Proto Man’s Castle 4", "Defeat Dark Man IV"},
+        {"Wily Castle 1", "Clear Wily Castle Stage 1"},
+        {"Wily Castle 2", "Clear Wily Castle Stage 2"},
+        {"Wily Castle 3", "Clear Wily Castle Stage 3"},
+        {"Wily Castle 4", "Defeat Dr. Wily"},
+    };
+    static constexpr MegaManStageSpec mm6Stages[] = {
+        {"Blizzard Man", "Defeat Blizzard Man"},
+        {"Centaur Man", "Defeat Centaur Man"},
+        {"Plant Man", "Defeat Plant Man"},
+        {"Flame Man", "Defeat Flame Man"},
+        {"Yamato Man", "Defeat Yamato Man"},
+        {"Tomahawk Man", "Defeat Tomahawk Man"},
+        {"Knight Man", "Defeat Knight Man"},
+        {"Wind Man", "Defeat Wind Man"},
+        {"Mr. X’s Fortress 1", "Clear Mr. X’s Fortress Stage 1"},
+        {"Mr. X’s Fortress 2", "Clear Mr. X’s Fortress Stage 2"},
+        {"Mr. X’s Fortress 3", "Clear Mr. X’s Fortress Stage 3"},
+        {"Mr. X’s Fortress 4", "Defeat Mr. X"},
+        {"Wily Castle 1", "Clear Wily Castle Stage 1"},
+        {"Wily Castle 2", "Clear Wily Castle Stage 2"},
+        {"Wily Castle 3", "Clear Wily Castle Stage 3"},
+        {"Wily Castle 4", "Defeat Dr. Wily"},
+    };
+    const MegaManStageSpec* table = nullptr;
+    int count = 0;
+    if (title == "Mega Man") { table = mm1Stages; count = static_cast<int>(std::size(mm1Stages)); }
+    else if (title == "Mega Man 2") { table = mm2Stages; count = static_cast<int>(std::size(mm2Stages)); }
+    else if (title == "Mega Man 3") { table = mm3Stages; count = static_cast<int>(std::size(mm3Stages)); }
+    else if (title == "Mega Man 4") { table = mm4Stages; count = static_cast<int>(std::size(mm4Stages)); }
+    else if (title == "Mega Man 5") { table = mm5Stages; count = static_cast<int>(std::size(mm5Stages)); }
+    else if (title == "Mega Man 6") { table = mm6Stages; count = static_cast<int>(std::size(mm6Stages)); }
+    return (table && index >= 0 && index < count) ? &table[index] : nullptr;
+}
 QString punchOutOpponentName(int index) {
     static const char* const opponents[] = {
         "Glass Joe (Minor #3)",
@@ -881,6 +1002,12 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
     if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     if (game.title == "Kirby’s Adventure") return QStringLiteral("kirby-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man") return QStringLiteral("megaman1-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 2") return QStringLiteral("megaman2-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 3") return QStringLiteral("megaman3-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 4") return QStringLiteral("megaman4-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 5") return QStringLiteral("megaman5-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
+    if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
     return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
@@ -900,7 +1027,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 20;
+inline constexpr int kNesRunnerBuildVersion = 21;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -1233,7 +1360,14 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool tmnt4 = game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
     const bool zelda2 = game.title == "Zelda II: The Adventure of Link";
     const bool kirby = game.title == "Kirby’s Adventure";
-    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2 && !kirby) {
+    const bool megaMan1 = game.title == "Mega Man";
+    const bool megaMan2 = game.title == "Mega Man 2";
+    const bool megaMan3 = game.title == "Mega Man 3";
+    const bool megaMan4 = game.title == "Mega Man 4";
+    const bool megaMan5 = game.title == "Mega Man 5";
+    const bool megaMan6 = game.title == "Mega Man 6";
+    const bool megaMan = megaMan1 || megaMan2 || megaMan3 || megaMan4 || megaMan5 || megaMan6;
+    if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2 && !kirby && !megaMan) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
     }
@@ -1247,6 +1381,12 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : punchOut ? rr::applyPunchOutOpponentStartupPatch(patched)
         : zelda2 ? rr::applyZelda2StageStartupPatch(patched)
         : kirby ? rr::applyKirbyAdventureStageStartupPatch(patched)
+        : megaMan1 ? rr::applyMegaMan1StageStartupPatch(patched)
+        : megaMan2 ? rr::applyMegaMan2StageStartupPatch(patched)
+        : megaMan3 ? rr::applyMegaMan3StageStartupPatch(patched)
+        : megaMan4 ? rr::applyMegaMan4StageStartupPatch(patched)
+        : megaMan5 ? rr::applyMegaMan5StageStartupPatch(patched)
+        : megaMan6 ? rr::applyMegaMan6StageStartupPatch(patched)
         : rr::applyTmnt4AreaPatch(patched);
     if (!patchApplied) {
         error = QString("The catalogued %1 startup instructions did not match; no ROM was changed.")
@@ -1262,6 +1402,12 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
         : punchOut ? QStringLiteral("punchout-opponent-select")
         : zelda2 ? QStringLiteral("zelda2-stage-select")
         : kirby ? QStringLiteral("kirby-stage-select")
+        : megaMan1 ? QStringLiteral("megaman1-stage-select")
+        : megaMan2 ? QStringLiteral("megaman2-stage-select")
+        : megaMan3 ? QStringLiteral("megaman3-stage-select")
+        : megaMan4 ? QStringLiteral("megaman4-stage-select")
+        : megaMan5 ? QStringLiteral("megaman5-stage-select")
+        : megaMan6 ? QStringLiteral("megaman6-stage-select")
         : QStringLiteral("tmnt4-area");
     const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) + "-" + patchName +
         (tmnt4 ? QStringLiteral(".sfc") : QStringLiteral(".nes"));
@@ -1570,6 +1716,30 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
             .toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Kirby’s Adventure startup schedule.";
+            return false;
+        }
+        inputPath = QFileInfo(destination).absoluteFilePath();
+        return true;
+    }
+    if (isMegaManTitle(qs(game.title))) {
+        const QString title = qs(game.title);
+        if (!megaManStageFor(title, stage.gameLevel)) {
+            error = QString("The selected %1 stage is outside the supported pool.").arg(title);
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
+            QStringLiteral("-stage-%1.input").arg(stage.gameLevel);
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = QString("Could not create the private %1 startup schedule.").arg(title);
+            return false;
+        }
+        QSaveFile output(destination);
+        const QByteArray schedule = QStringLiteral(
+            "0 HOLD 0180 5A\n0 HOLD 0181 %1\n300 UNHOLD 0180-0181\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0'))
+            .toUpper().toLatin1();
+        if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
+            error = QString("Could not write the private %1 startup schedule.").arg(title);
             return false;
         }
         inputPath = QFileInfo(destination).absoluteFilePath();
@@ -2389,6 +2559,11 @@ public:
                              ? kirbyStageFor(stage.gameLevel) : nullptr)
                     statusLabel_->setText(QString("Kirby’s Adventure · %1 · %2")
                         .arg(QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
+                else if (const auto* spec = megaManStageFor(qs(games_.at(stage.gameIndex).title), stage.gameLevel))
+                    statusLabel_->setText(QString("%1 · %2 · %3")
+                        .arg(qs(games_.at(stage.gameIndex).title),
+                             QString::fromLatin1(spec->name),
+                             QString::fromLatin1(spec->objective)));
                 else
                     statusLabel_->setText("Game running · debug connection unavailable; controls are unaffected");
                 if (experimentalAutoAdvance_ && games_.at(stage.gameIndex).title != "Tetris") {
@@ -2397,7 +2572,7 @@ public:
                         (stage.gameLevel >= 0 && (title == "Pac-Man" || title == "Super Mario Bros." ||
                          title == "Wario’s Woods" || title == "Yoshi’s Cookie" || title == "Contra" ||
                          title == "Dr. Mario" || title == "Zelda II: The Adventure of Link" ||
-                         title == "Kirby’s Adventure")) ||
+                         title == "Kirby’s Adventure" || isMegaManTitle(title))) ||
                         title == "Castlevania";
                     statusLabel_->setText(statusLabel_->text() + (hasRamDetector
                         ? " · RAM clear detector unavailable; clear manually"
@@ -2419,6 +2594,7 @@ public:
             pollDrMarioCompletion();
             pollZelda2Completion();
             pollKirbyCompletion();
+            pollMegaManCompletion();
             pollYoshiMode();
             pollWarioMode();
             pollTetrisChallenge();
@@ -2646,6 +2822,27 @@ public:
                         pollKirbyCompletion();
                     }
                 }
+            } else if (isMegaManTitle(qs(game.title)) && stage.gameLevel >= 0) {
+                const QString title = qs(game.title);
+                if (const auto* spec = megaManStageFor(title, stage.gameLevel)) {
+                    megaManActiveTitle_ = title;
+                    megaMan1ClearDetector_.reset(stage.gameLevel);
+                    megaMan2ClearDetector_.reset(stage.gameLevel);
+                    megaMan3ClearDetector_.reset(stage.gameLevel);
+                    megaMan4ClearDetector_.reset(stage.gameLevel);
+                    megaMan5ClearDetector_.reset(stage.gameLevel);
+                    megaMan6ClearDetector_.reset(stage.gameLevel);
+                    megaManCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                    sendStageOverlay(true, QString("%1 · %2").arg(title.toUpper(), QString::fromLatin1(spec->name).toUpper()),
+                                     QString::fromLatin1(spec->objective));
+                    statusLabel_->setText(QString("%1 · %2 · %3")
+                        .arg(title, QString::fromLatin1(spec->name), QString::fromLatin1(spec->objective)));
+                    if (megaManCompletionMonitoring_) {
+                        levelPollTimer_.setInterval(100);
+                        levelPollTimer_.start();
+                        pollMegaManCompletion();
+                    }
+                }
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
@@ -2842,6 +3039,9 @@ public:
                     warioStartPhase_ = 0;
                     kirbyReadPending_ = false;
                     kirbyCompletionMonitoring_ = false;
+                    megaManReadPending_ = false;
+                    megaManCompletionMonitoring_ = false;
+                    megaManActiveTitle_.clear();
 #ifdef Q_OS_WIN
                     gameWindowTrackTimer_.stop();
                     gameWindowHwnd_ = nullptr;
@@ -3081,6 +3281,21 @@ private:
         // (world, stage-in-world, and hub/level room high byte).
         kirbyReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0521}, {"len", 0x3F}});
     }
+    void pollMegaManCompletion() {
+        if (!megaManCompletionMonitoring_ || megaManReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        int addr = 0;
+        int len = 0;
+        if (megaManActiveTitle_ == "Mega Man") { addr = 0x0031; len = 0x2D; }
+        else if (megaManActiveTitle_ == "Mega Man 2") { addr = 0x002A; len = 0x71; }
+        else if (megaManActiveTitle_ == "Mega Man 3") { addr = 0x0022; len = 0x53; }
+        else if (megaManActiveTitle_ == "Mega Man 4") { addr = 0x0022; len = 0x0F; }
+        else if (megaManActiveTitle_ == "Mega Man 5") { addr = 0x0026; len = 0x0B; }
+        else if (megaManActiveTitle_ == "Mega Man 6") { addr = 0x0051; len = 0xA0; }
+        else return;
+        megaManReadPending_ = true;
+        megaManReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", addr}, {"len", len}});
+    }
 #ifdef Q_OS_WIN
     void trackGameWindow() {
         if (process_.state() != QProcess::Running) {
@@ -3212,7 +3427,7 @@ private:
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra" ||
              game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link" ||
-             game.title == "Kirby’s Adventure")) return true;
+             game.title == "Kirby’s Adventure" || isMegaManTitle(qs(game.title)))) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -3615,6 +3830,82 @@ private:
                     levelPollTimer_.stop();
                     sendStageOverlay(false);
                     statusLabel_->setText("Kirby’s Adventure · stage cleared · advancing");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
+            if (megaManReadPending_ && responseId == megaManReadRequestId_) {
+                megaManReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    megaManCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("%1 · RAM completion signal unavailable; clear manually").arg(megaManActiveTitle_));
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                int expectedHexLen = 0;
+                if (megaManActiveTitle_ == "Mega Man") expectedHexLen = 0x2D * 2;
+                else if (megaManActiveTitle_ == "Mega Man 2") expectedHexLen = 0x71 * 2;
+                else if (megaManActiveTitle_ == "Mega Man 3") expectedHexLen = 0x53 * 2;
+                else if (megaManActiveTitle_ == "Mega Man 4") expectedHexLen = 0x0F * 2;
+                else if (megaManActiveTitle_ == "Mega Man 5") expectedHexLen = 0x0B * 2;
+                else if (megaManActiveTitle_ == "Mega Man 6") expectedHexLen = 0xA0 * 2;
+                if (expectedHexLen == 0 || memory.size() < expectedHexLen) {
+                    megaManCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("%1 · RAM completion signal unavailable; clear manually").arg(megaManActiveTitle_));
+                    continue;
+                }
+                const auto readByte = [&](int byteOffset, bool& ok) -> int {
+                    return memory.mid(byteOffset * 2, 2).toInt(&ok, 16);
+                };
+                bool cleared = false;
+                if (megaManActiveTitle_ == "Mega Man") {
+                    bool sOk = false, bOk = false;
+                    const int st = readByte(0x00, sOk);
+                    const int boss = readByte(0x2C, bOk);
+                    if (sOk && bOk) cleared = megaMan1ClearDetector_.observe(st, boss);
+                } else if (megaManActiveTitle_ == "Mega Man 2") {
+                    bool sOk = false, bOk = false;
+                    const int st = readByte(0x00, sOk);
+                    const int boss = readByte(0x70, bOk);
+                    if (sOk && bOk) cleared = megaMan2ClearDetector_.observe(st, boss);
+                } else if (megaManActiveTitle_ == "Mega Man 3") {
+                    bool sOk = false, c1Ok = false, c2Ok = false;
+                    const int st = readByte(0x00, sOk);
+                    const int c1 = readByte(0x37, c1Ok);
+                    const int c2 = readByte(0x52, c2Ok);
+                    if (sOk && c1Ok && c2Ok) cleared = megaMan3ClearDetector_.observe(st, c1, c2);
+                } else if (megaManActiveTitle_ == "Mega Man 4") {
+                    bool sOk = false, mOk = false;
+                    const int st = readByte(0x00, sOk);
+                    const int mode = readByte(0x0E, mOk);
+                    if (sOk && mOk) cleared = megaMan4ClearDetector_.observe(st, mode);
+                } else if (megaManActiveTitle_ == "Mega Man 5") {
+                    bool sOk = false, mOk = false;
+                    const int st = readByte(0x00, sOk);
+                    const int mode = readByte(0x0A, mOk);
+                    if (sOk && mOk) cleared = megaMan5ClearDetector_.observe(st, mode);
+                } else if (megaManActiveTitle_ == "Mega Man 6") {
+                    bool sOk = false, cOk = false;
+                    const int st = readByte(0x00, sOk);
+                    const int cf = readByte(0x9F, cOk);
+                    if (sOk && cOk) cleared = megaMan6ClearDetector_.observe(st, cf);
+                }
+                if (megaManCompletionMonitoring_ && saveCheckpointRequestId_ == 0 && cleared) {
+                    megaManCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    sendStageOverlay(false);
+                    statusLabel_->setText(QString("%1 · stage cleared · advancing").arg(megaManActiveTitle_));
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -4093,6 +4384,16 @@ private:
             const QString fallback = QStringLiteral("Kirby’s Adventure stage %1").arg(stage.gameLevel + 1);
             return {QStringLiteral("TARGET: ") + fallback, fallback};
         }
+        if (isMegaManTitle(qs(game.title)) && stage.gameLevel >= 0) {
+            const QString title = qs(game.title);
+            if (const auto* spec = megaManStageFor(title, stage.gameLevel)) {
+                const QString name = QString::fromLatin1(spec->name);
+                const QString obj = QString::fromLatin1(spec->objective);
+                return {QStringLiteral("TARGET: %1 · %2").arg(name, obj), QStringLiteral("%1 · %2").arg(name, obj)};
+            }
+            const QString fallback = QStringLiteral("%1 stage %2").arg(title).arg(stage.gameLevel + 1);
+            return {QStringLiteral("TARGET: ") + fallback, fallback};
+        }
         if (game.title == "Donkey Kong Country") {
             int count = 0;
             const auto* table = dkcLevelsTable(count);
@@ -4283,6 +4584,15 @@ private:
         kirbyReadPending_ = false;
         kirbyCompletionMonitoring_ = false;
         kirbyClearDetector_.reset(-1, -1);
+        megaManReadPending_ = false;
+        megaManCompletionMonitoring_ = false;
+        megaManActiveTitle_.clear();
+        megaMan1ClearDetector_.reset(-1);
+        megaMan2ClearDetector_.reset(-1);
+        megaMan3ClearDetector_.reset(-1);
+        megaMan4ClearDetector_.reset(-1);
+        megaMan5ClearDetector_.reset(-1);
+        megaMan6ClearDetector_.reset(-1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -4316,7 +4626,7 @@ private:
              game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
              game.title == "Mike Tyson’s Punch-Out!!" || game.title == "Ghosts’n Goblins (USA)" || game.title == "Contra" || game.title == "Tetris" ||
              game.title == "Teenage Mutant Hero Turtles" || game.title == "Zelda II: The Adventure of Link" ||
-             game.title == "Kirby’s Adventure") &&
+             game.title == "Kirby’s Adventure" || isMegaManTitle(qs(game.title))) &&
             resumeStatePath_.isEmpty()) {
             QString inputPath;
             QString inputError;
@@ -4534,7 +4844,7 @@ private:
     void stopGame() {
         setRunClockActive(false);
         if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
-        if (zelda2CompletionMonitoring_ || kirbyCompletionMonitoring_) sendStageOverlay(false);
+        if (zelda2CompletionMonitoring_ || kirbyCompletionMonitoring_ || megaManCompletionMonitoring_) sendStageOverlay(false);
 #ifdef Q_OS_WIN
         gameWindowTrackTimer_.stop();
         gameWindowHwnd_ = nullptr;
@@ -4587,6 +4897,15 @@ private:
         kirbyReadPending_ = false;
         kirbyCompletionMonitoring_ = false;
         kirbyClearDetector_.reset(-1, -1);
+        megaManReadPending_ = false;
+        megaManCompletionMonitoring_ = false;
+        megaManActiveTitle_.clear();
+        megaMan1ClearDetector_.reset(-1);
+        megaMan2ClearDetector_.reset(-1);
+        megaMan3ClearDetector_.reset(-1);
+        megaMan4ClearDetector_.reset(-1);
+        megaMan5ClearDetector_.reset(-1);
+        megaMan6ClearDetector_.reset(-1);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -4833,6 +5152,16 @@ private:
     bool kirbyCompletionMonitoring_ = false;
     int kirbyReadRequestId_ = 0;
     rr::KirbyAdventureClearDetector kirbyClearDetector_;
+    bool megaManReadPending_ = false;
+    bool megaManCompletionMonitoring_ = false;
+    int megaManReadRequestId_ = 0;
+    QString megaManActiveTitle_;
+    rr::MegaMan1ClearDetector megaMan1ClearDetector_;
+    rr::MegaMan2ClearDetector megaMan2ClearDetector_;
+    rr::MegaMan3ClearDetector megaMan3ClearDetector_;
+    rr::MegaMan4ClearDetector megaMan4ClearDetector_;
+    rr::MegaMan5ClearDetector megaMan5ClearDetector_;
+    rr::MegaMan6ClearDetector megaMan6ClearDetector_;
     bool drMarioCompletionMonitoring_ = false;
     bool drMarioModePending_ = false;
     bool drMarioCountPending_ = false;
@@ -6113,7 +6442,7 @@ private:
 
         auto* autoAdvanceCheck = new QCheckBox("Auto-advance on detected completion");
         autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, Castlevania, Zelda II, and Kirby's Adventure use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
+        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, Castlevania, Zelda II, Kirby's Adventure, and Mega Man 1–6 use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
         expCard->addWidget(autoAdvanceCheck);
         expCard->addWidget(makeHint("Uses RAM signals for supported NES titles and scene-change heuristics elsewhere; hover for details."));
         libraryPage->addStretch();

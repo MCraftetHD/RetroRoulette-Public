@@ -293,4 +293,197 @@ bool applyKirbyAdventureStageStartupPatch(std::vector<std::uint8_t>& rom) {
     return true;
 }
 
+bool applyMegaMan1StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 8 * 0x4000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x08, 0x00, 0x21};
+    constexpr std::size_t hookOffset = 16 + 5 * 0x4000 + (0x9046 - 0x8000);
+    constexpr std::uint8_t origHook[] = {0x20, 0x56, 0xF9};
+    constexpr std::size_t stubOffset = 16 + 5 * 0x4000 + (0xBF76 - 0x8000);
+    constexpr std::size_t nopOffset = 16 + 7 * 0x4000 + (0xD890 - 0xC000);
+    constexpr std::uint8_t origNop[] = {0x20, 0xF6, 0xBF};
+    constexpr std::uint8_t stub[] = {
+        0xA5, 0xFF, 0x09, 0x80, 0x85, 0xFF, 0x8D, 0x00, 0x20,
+        0x20, 0x1B, 0xC0,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0x20, 0x95, 0xD4,
+        0xAD, 0x81, 0x01, 0x85, 0x31, 0x85, 0xAC,
+        0xC9, 0x06, 0x90, 0x04, 0xA9, 0x7F, 0x85, 0x5D,
+        0x4C, 0x52, 0x90,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origHook); ++i)
+        if (rom[hookOffset + i] != origHook[i]) return false;
+    for (std::size_t i = 0; i < sizeof(stub); ++i)
+        if (rom[stubOffset + i] != 0x00) return false;
+    for (std::size_t i = 0; i < sizeof(origNop); ++i)
+        if (rom[nopOffset + i] != origNop[i]) return false;
+
+    // Strip the legacy "DiskDude!" tag in iNES bytes 7..15 so NESRecomp
+    // recognizes UxROM (mapper 2) cleanly.
+    for (std::size_t i = 7; i < 16; ++i) rom[i] = 0x00;
+    rom[hookOffset] = 0x4C;
+    rom[hookOffset + 1] = 0x76;
+    rom[hookOffset + 2] = 0xBF;
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[stubOffset + i] = stub[i];
+    for (std::size_t i = 0; i < sizeof(origNop); ++i) rom[nopOffset + i] = 0xEA;
+    return true;
+}
+
+bool applyMegaMan2StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 16 * 0x4000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x00, 0x11, 0x00};
+    constexpr std::size_t hookOffset = 16 + 14 * 0x4000 + (0x805F - 0x8000);
+    constexpr std::uint8_t origHook[] = {0x20, 0x57, 0xC5};
+    constexpr std::size_t stubOffset = 16 + 15 * 0x4000 + (0xF300 - 0xC000);
+    constexpr std::uint8_t stub[] = {
+        0xA9, 0x90, 0x85, 0xF7, 0x8D, 0x00, 0x20,
+        0x20, 0xAB, 0xC0,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xAD, 0x81, 0x01, 0x85, 0x2A,
+        0xC9, 0x08, 0x90, 0x08, 0xA9, 0xFF, 0x85, 0x9A, 0xA9, 0x07, 0x85, 0x9B,
+        0xA9, 0x0E, 0x20, 0x00, 0xC0,
+        0x4C, 0x79, 0x80,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origHook); ++i)
+        if (rom[hookOffset + i] != origHook[i]) return false;
+    for (std::size_t i = 0; i < sizeof(stub); ++i)
+        if (rom[stubOffset + i] != 0xFF) return false;
+
+    rom[hookOffset] = 0x4C;
+    rom[hookOffset + 1] = 0x00;
+    rom[hookOffset + 2] = 0xF3;
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[stubOffset + i] = stub[i];
+    return true;
+}
+
+bool applyMegaMan3StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 16 * 0x4000 + 16 * 0x2000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x10, 0x40, 0x00};
+    constexpr std::size_t hookOffset = 16 + 0x18 * 0x2000 + (0x9009 - 0x8000);
+    constexpr std::uint8_t origPrefix[] = {0x20, 0x52, 0xC7, 0x20, 0x21, 0xFF, 0x20, 0x31};
+    constexpr std::uint8_t origSuffix[] = {0xA0, 0x00, 0x20, 0x9D, 0xC5, 0x20, 0x3B};
+    constexpr std::uint8_t stub[] = {
+        0x20, 0x21, 0xFF,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xAD, 0x81, 0x01, 0x85, 0x22,
+        0xC9, 0x08, 0x90, 0x0D,
+        0xA9, 0xFF, 0x85, 0x60,
+        0xA0, 0x0B, 0xA9, 0x9C, 0x99, 0xA2, 0x00, 0x88, 0x10, 0xFA,
+        0x60,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origPrefix); ++i)
+        if (rom[hookOffset + i] != origPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origSuffix); ++i)
+        if (rom[hookOffset + 27 + i] != origSuffix[i]) return false;
+
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[hookOffset + i] = stub[i];
+    return true;
+}
+
+bool applyMegaMan4StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 32 * 0x4000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x00, 0x40, 0x00};
+    constexpr std::size_t hookOffset = 16 + 0x39 * 0x2000;
+    constexpr std::uint8_t origPrefix[] = {0x4C, 0x0C, 0x80, 0x4C, 0x7C, 0x8C, 0x4C, 0xAD};
+    constexpr std::uint8_t origSuffix[] = {0x04, 0x85, 0x2A, 0x20, 0x95, 0x84, 0xA2, 0x78};
+    constexpr std::size_t nopOffset = 16 + 0x3E * 0x2000 + (0xC555 - 0xC000);
+    constexpr std::uint8_t origNop[] = {0x20, 0x06, 0x80};
+    constexpr std::uint8_t stub[] = {
+        0x20, 0x1C, 0xFF,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xAD, 0x81, 0x01, 0x85, 0x22,
+        0xA9, 0x00, 0x85, 0x1F,
+        0xA5, 0x22, 0xC9, 0x08, 0x90, 0x09,
+        0xA0, 0x0E, 0xA9, 0x9C, 0x99, 0xB0, 0x00, 0x88, 0x10, 0xFA,
+        0x60,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origPrefix); ++i)
+        if (rom[hookOffset + i] != origPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origSuffix); ++i)
+        if (rom[hookOffset + 28 + i] != origSuffix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origNop); ++i)
+        if (rom[nopOffset + i] != origNop[i]) return false;
+
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[hookOffset + i] = stub[i];
+    for (std::size_t i = 0; i < sizeof(origNop); ++i) rom[nopOffset + i] = 0xEA;
+    return true;
+}
+
+bool applyMegaMan5StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 16 * 0x4000 + 32 * 0x2000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x10, 0x20, 0x40, 0x00};
+    constexpr std::size_t hookOffset = 16 + 0x1E * 0x2000 + (0xDE20 - 0xC000);
+    constexpr std::uint8_t origHook[] = {0x20, 0x00, 0x80};
+    constexpr std::size_t stubOffset = 16 + 0x1E * 0x2000 + (0xDC5F - 0xC000);
+    constexpr std::uint8_t stub[] = {
+        0x20, 0x22, 0xFF,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xAD, 0x81, 0x01, 0x85, 0x26, 0x85, 0x6C,
+        0xC9, 0x08, 0x90, 0x09,
+        0xA0, 0x0C, 0xA9, 0x9C, 0x99, 0xB0, 0x00, 0x88, 0x10, 0xFA,
+        0x60,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origHook); ++i)
+        if (rom[hookOffset + i] != origHook[i]) return false;
+    for (std::size_t i = 0; i < sizeof(stub); ++i)
+        if (rom[stubOffset + i] != 0x00) return false;
+
+    rom[hookOffset] = 0x20;
+    rom[hookOffset + 1] = 0x5F;
+    rom[hookOffset + 2] = 0xDC;
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[stubOffset + i] = stub[i];
+    return true;
+}
+
+bool applyMegaMan6StageStartupPatch(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t expectedSize = 16 + 32 * 0x4000;
+    constexpr std::uint8_t headerPrefix[] = {0x4E, 0x45, 0x53, 0x1A, 0x20, 0x00, 0x40, 0x00};
+    constexpr std::size_t introOffset = 16 + 0x3E * 0x2000 + (0xCCE7 - 0xC000);
+    constexpr std::uint8_t origIntro[] = {0x20, 0x28, 0xCB};
+    constexpr std::size_t hookOffset = 16 + 0x3E * 0x2000 + (0xCD46 - 0xC000);
+    constexpr std::uint8_t origHook[] = {0x20, 0x5E, 0xF0};
+    constexpr std::size_t stubOffset = 16 + 0x3F * 0x2000 + (0xEFE0 - 0xE000);
+    constexpr std::uint8_t stub[] = {
+        0x20, 0x2B, 0xC6,
+        0xAD, 0x80, 0x01, 0xC9, 0x5A, 0xD0, 0xF6,
+        0xAD, 0x81, 0x01, 0x85, 0x51,
+        0xC9, 0x08, 0x90, 0x12,
+        0xA2, 0x09, 0xA9, 0x1B, 0x9D, 0x88, 0x06, 0xCA, 0x10, 0xFA,
+        0xA2, 0x03, 0xA9, 0xFF, 0x9D, 0x92, 0x06, 0xCA, 0x10, 0xFA,
+        0x60,
+    };
+    if (rom.size() != expectedSize) return false;
+    for (std::size_t i = 0; i < sizeof(headerPrefix); ++i)
+        if (rom[i] != headerPrefix[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origIntro); ++i)
+        if (rom[introOffset + i] != origIntro[i]) return false;
+    for (std::size_t i = 0; i < sizeof(origHook); ++i)
+        if (rom[hookOffset + i] != origHook[i]) return false;
+    for (std::size_t i = 0; i < sizeof(stub); ++i)
+        if (rom[stubOffset + i] != 0x00) return false;
+
+    rom[introOffset] = 0x4C;
+    rom[introOffset + 1] = 0x24;
+    rom[introOffset + 2] = 0xCD;
+    rom[hookOffset] = 0x20;
+    rom[hookOffset + 1] = 0xE0;
+    rom[hookOffset + 2] = 0xEF;
+    for (std::size_t i = 0; i < sizeof(stub); ++i) rom[stubOffset + i] = stub[i];
+    return true;
+}
+
 } // namespace rr
