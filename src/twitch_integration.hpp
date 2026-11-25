@@ -59,6 +59,7 @@ private:
     QTcpServer oauthServer_;
     QTcpServer overlayServer_;
     QHash<QTcpSocket*, QByteArray> oauthBuffers_;
+    QHash<QTcpSocket*, QByteArray> overlayBuffers_;
     QList<QPointer<QTcpSocket>> overlayClients_;
     QWebSocket* socket_ = nullptr;
     QWebSocket* reconnectSocket_ = nullptr;
@@ -81,5 +82,6 @@ private:
     bool disconnecting_ = false;
     bool authorized_ = false;
     QSet<QString> seenMessageIds_;
+    QList<QString> seenMessageOrder_;
     QSet<QString> subscribedRewardIds_;
 };

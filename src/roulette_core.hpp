@@ -26,6 +26,8 @@ struct Game {
     // Human-readable runner build version (e.g. "v18" for NES, "v56" for SNES).
     // Launching is allowed whenever this matches what Retro Roulette requires.
     std::string buildVersion = {};
+    // Verified lowercase SHA-1 cached on load/import to avoid re-hashing on UI refreshes.
+    std::string romSha1 = {};
 };
 
 struct Stage {

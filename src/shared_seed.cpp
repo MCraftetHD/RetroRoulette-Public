@@ -77,8 +77,8 @@ bool validate(const SharedSeedPackage& package, std::string& error) {
         error = "The shared run must contain 1–100 levels.";
         return false;
     }
-    if (package.startingLives < 1 || package.startingLives > 9) {
-        error = "The shared run must start with 1–9 hearts.";
+    if (package.startingLives < 1 || package.startingLives > 20) {
+        error = "The shared run must start with 1–20 hearts.";
         return false;
     }
     if (package.rampStyle < RampStyle::Steady || package.rampStyle > RampStyle::None) {
