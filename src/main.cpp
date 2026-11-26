@@ -1,5 +1,6 @@
 #include "roulette_core.hpp"
 #include "game_completion.hpp"
+#include "invincibility.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "run_history.hpp"
@@ -28,6 +29,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -2397,6 +2399,7 @@ public:
         clearSoundPlayer_.setAudioOutput(&clearSoundOutput_);
         lostLifeSoundPlayer_.setAudioOutput(&lostLifeSoundOutput_);
         runWonSoundPlayer_.setAudioOutput(&runWonSoundOutput_);
+        loadInvincibilitySettings();
         setMinimumWidth(680);
         setStyleSheet(QStringLiteral("QDialog{background:#141e2d;color:#f4f1e9;} QLabel{color:#f4f1e9;}"));
         auto* root = new QVBoxLayout(this);
@@ -2958,6 +2961,7 @@ public:
             } else {
                 statusLabel_->setText("Game running · all controls remain manual");
             }
+            applyInvincibilityCheatsIfEnabled(game, stage);
             if (experimentalAutoAdvance_ && game.title != "Tetris") {
                 resetSceneAutoAdvance();
                 if (game.console == "SNES") {
@@ -3197,6 +3201,27 @@ public:
         statusLabel_->setText(QString("Twitch reward · rewinding up to %1 seconds…").arg(seconds));
         return true;
     }
+    void reloadInvincibilitySettings() {
+        loadInvincibilitySettings();
+        if (stage_ >= stages_.size() || !runnerConnected_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState ||
+            process_.state() != QProcess::Running) {
+            return;
+        }
+        const auto& stage = stages_.at(stage_);
+        const auto& game = games_.at(stage.gameIndex);
+        if (game.console != "NES") return;
+        const bool shouldHold = invincibilityEnabled_ && invincibilityTitles_.contains(qs(game.title));
+        if (shouldHold && activeInvincibilityHolds_.empty()) {
+            applyInvincibilityCheatsIfEnabled(game, stage);
+        } else if (!shouldHold && !activeInvincibilityHolds_.empty()) {
+            clearActiveInvincibilityHolds();
+            if (statusLabel_) {
+                statusLabel_->setText(statusLabel_->text().replace(QStringLiteral(" · INVINCIBLE"), QString()));
+            }
+            writeDiagnosticMessage(QStringLiteral("Invincibility override disabled for %1").arg(qs(game.title)));
+        }
+    }
 
 protected:
     void showEvent(QShowEvent* event) override {
@@ -3238,6 +3263,51 @@ private:
     }
     void sendCheat(const QString& text) {
         sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
+    }
+    void loadInvincibilitySettings() {
+        QSettings settings;
+        invincibilityEnabled_ = settings.value("cheats/invincibilityEnabled", false).toBool();
+        invincibilityTitles_.clear();
+        for (const QString& title : settings.value("cheats/invincibilityGames").toStringList()) {
+            invincibilityTitles_.insert(title);
+        }
+    }
+    void clearActiveInvincibilityHolds() {
+        if (startupSocket_.state() == QAbstractSocket::ConnectedState && runnerConnected_) {
+            for (const auto& cheat : activeInvincibilityHolds_) {
+                sendCheat(QString::fromStdString(cheat.formatUnholdCommand()));
+            }
+        }
+        activeInvincibilityHolds_.clear();
+    }
+    void applyInvincibilityCheatsIfEnabled(const rr::Game& game, const rr::Stage& stage) {
+        activeInvincibilityHolds_.clear();
+        if (!invincibilityEnabled_ || game.console != "NES" || !runnerConnected_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) {
+            return;
+        }
+        const QString title = qs(game.title);
+        if (!invincibilityTitles_.contains(title)) return;
+        int zelda2MpHp = -1;
+        if (game.title == "Zelda II: The Adventure of Link" && stage.gameLevel >= 0) {
+            if (const auto* spec = zelda2StageFor(stage.gameLevel)) {
+                zelda2MpHp = static_cast<int>(spec->mpHp);
+            }
+        }
+        const auto cheats = rr::invincibilityCheatsForStage(game.title, zelda2MpHp);
+        if (cheats.empty()) return;
+        QStringList commands;
+        for (const auto& cheat : cheats) {
+            const QString cmd = QString::fromStdString(cheat.formatHoldCommand());
+            sendCheat(cmd);
+            commands.push_back(cmd);
+            activeInvincibilityHolds_.push_back(cheat);
+        }
+        writeDiagnosticMessage(QStringLiteral("Invincibility override active for %1 (%2)")
+            .arg(title, commands.join(", ")));
+        if (statusLabel_ && !statusLabel_->text().contains(QStringLiteral("INVINCIBLE"))) {
+            statusLabel_->setText(statusLabel_->text() + QStringLiteral(" · INVINCIBLE"));
+        }
     }
     void pollYoshiMode() {
         if (yoshiReadPending_ || (!yoshiHoldsActive_ && !yoshiCompletionMonitoring_) ||
@@ -3710,6 +3780,10 @@ private:
                 if (response.value("ok").toBool()) {
                     resumeStatePath_.clear();
                     statusLabel_->setText("Saved level restored · clear it to continue the run");
+                    if (stage_ < stages_.size()) {
+                        const auto& stage = stages_.at(stage_);
+                        applyInvincibilityCheatsIfEnabled(games_.at(stage.gameIndex), stage);
+                    }
                 } else {
                     const QString error = response.value("err").toString();
                     stopGame();
@@ -4615,6 +4689,7 @@ private:
     }
     void launchCurrent() {
         if (stage_ >= stages_.size()) return;
+        activeInvincibilityHolds_.clear();
         stageStartElapsedMs_ = currentElapsedMs();
         completionCarry_.clear();
         const auto& stage = stages_.at(stage_);
@@ -4982,6 +5057,7 @@ private:
             process_.state() == QProcess::Running) {
             dumpNesRamBeforeStop();
         }
+        activeInvincibilityHolds_.clear();
         runnerConnected_ = false;
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -5342,6 +5418,9 @@ private:
     int zelda2Enemy0Hp_ = 0;
     int zelda2Enemy5State_ = 0;
     rr::Zelda2ClearDetector zelda2ClearDetector_;
+    bool invincibilityEnabled_ = false;
+    QSet<QString> invincibilityTitles_;
+    std::vector<rr::InvincibilityHoldCheat> activeInvincibilityHolds_;
     bool kirbyReadPending_ = false;
     bool kirbyCompletionMonitoring_ = false;
     int kirbyReadRequestId_ = 0;
@@ -6107,6 +6186,13 @@ public:
     }
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == versionBadge_ && event->type() == QEvent::MouseButtonDblClick) {
+            openSecretInvincibilityDialog();
+            return true;
+        }
+        return QMainWindow::eventFilter(watched, event);
+    }
     void showEvent(QShowEvent* event) override {
         QMainWindow::showEvent(event);
         if (!positionTrackingReady_) {
@@ -6779,6 +6865,12 @@ private:
             maxSimultaneousBuilds_ = settings.value("library/nativeBuildMode", 0).toInt() == 1 ? 2 : 1;
         }
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
+        invincibilityEnabled_ = settings.value("cheats/invincibilityEnabled", false).toBool();
+        invincibilityCustomized_ = settings.value("cheats/invincibilityCustomized", false).toBool();
+        invincibilityGames_.clear();
+        for (const QString& title : settings.value("cheats/invincibilityGames").toStringList()) {
+            invincibilityGames_.insert(title);
+        }
         const bool legacyWeightsWereEnabled = settings.value("library/weightsEnabled", false).toBool();
         const auto entries = settings.value("library").toList();
         for (const auto& entry : entries) {
@@ -6860,6 +6952,8 @@ private:
         auto* versionBadge = new QLabel(QStringLiteral("v") + QStringLiteral(RR_VERSION));
         versionBadge->setStyleSheet("background:#1a2738;color:#9eb0c4;border:1px solid #2c3e54;padding:3px 8px;font:11px monospace;");
         versionBadge->setToolTip("Retro Roulette launcher version");
+        versionBadge_ = versionBadge;
+        versionBadge_->installEventFilter(this);
         runnerVersionLabel_ = new QLabel(requiredRunnerSummaryText());
         runnerVersionLabel_->setStyleSheet("background:#1a2738;color:#c5f36b;border:1px solid #2c3e54;padding:3px 8px;font:11px monospace;");
         runnerVersionLabel_->setToolTip("Current native runner build versions required by this launcher. Games built with an older version show UPDATE.");
@@ -7278,6 +7372,10 @@ private:
         auto* rerollShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_R), this);
         connect(rerollShortcut, &QShortcut::activated, this, [this] {
             if (seedInput_) seedInput_->setText(generatedSeed());
+        });
+        auto* secretInvincibilityShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I), this);
+        connect(secretInvincibilityShortcut, &QShortcut::activated, this, [this] {
+            openSecretInvincibilityDialog();
         });
         connect(seedInput_, &QLineEdit::returnPressed, this, [this] {
             if (rr::looksLikeShareCode(ss(seedInput_->text()))) {
@@ -10362,6 +10460,254 @@ private:
         refreshAll();
         dialog.exec();
     }
+    bool promptInvincibilityPassword() {
+        if (invincibilitySessionUnlocked_) return true;
+        QDialog dialog(this);
+        dialog.setWindowTitle("Restricted Access");
+        dialog.setMinimumWidth(360);
+        dialog.setStyleSheet(QStringLiteral(
+            "QDialog{background:#101827;color:#f4f1e9;} "
+            "QLabel{color:#dfe7ef;} "
+            "QLineEdit{background:#162234;color:#f4f1e9;border:1px solid #354c66;padding:8px 10px;font:14px monospace;}"));
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(18, 18, 18, 18);
+        layout->setSpacing(10);
+
+        auto* header = new QLabel("ENTER ACCESS CODE");
+        header->setStyleSheet("color:#c5f36b;font-size:12px;font-weight:800;letter-spacing:1.4px;");
+        auto* sub = new QLabel("Enter the hidden code to manage per-game invincibility overrides.");
+        sub->setWordWrap(true);
+        sub->setStyleSheet("color:#9eb0c4;font-size:11px;");
+        auto* codeInput = new QLineEdit;
+        codeInput->setEchoMode(QLineEdit::Password);
+        codeInput->setPlaceholderText("••••");
+        codeInput->setMaxLength(32);
+        auto* errorLabel = new QLabel;
+        errorLabel->setStyleSheet("color:#ff7b7b;font-size:11px;");
+        errorLabel->setVisible(false);
+
+        auto* buttons = new QHBoxLayout;
+        buttons->addStretch(1);
+        auto* cancelBtn = new QPushButton("Cancel");
+        cancelBtn->setObjectName("secondary");
+        auto* unlockBtn = new QPushButton("Unlock");
+        unlockBtn->setObjectName("primary");
+        unlockBtn->setDefault(true);
+        buttons->addWidget(cancelBtn);
+        buttons->addWidget(unlockBtn);
+
+        layout->addWidget(header);
+        layout->addWidget(sub);
+        layout->addWidget(codeInput);
+        layout->addWidget(errorLabel);
+        layout->addLayout(buttons);
+
+        connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+        auto tryUnlock = [this, &dialog, codeInput, errorLabel] {
+            if (rr::isValidInvincibilityPassword(ss(codeInput->text().trimmed()))) {
+                invincibilitySessionUnlocked_ = true;
+                dialog.accept();
+                return;
+            }
+            errorLabel->setText("Invalid access code.");
+            errorLabel->setVisible(true);
+            codeInput->selectAll();
+            codeInput->setFocus();
+        };
+        connect(unlockBtn, &QPushButton::clicked, &dialog, tryUnlock);
+        connect(codeInput, &QLineEdit::returnPressed, &dialog, tryUnlock);
+        codeInput->setFocus();
+        return dialog.exec() == QDialog::Accepted;
+    }
+    void openSecretInvincibilityDialog() {
+        if (!promptInvincibilityPassword()) return;
+        bool initialEnabled = invincibilityEnabled_;
+        QSet<QString> initialGames = invincibilityGames_;
+        if (!invincibilityCustomized_) {
+            initialGames.clear();
+            for (const auto& title : rr::defaultHardInvincibilityTitles()) {
+                initialGames.insert(qs(title));
+            }
+            initialEnabled = true;
+        }
+
+        QDialog dialog(this);
+        dialog.setWindowTitle("Invincibility Override · 1337");
+        dialog.setMinimumSize(640, 560);
+        dialog.setStyleSheet(QStringLiteral(
+            "QDialog{background:#101827;color:#f4f1e9;} "
+            "QLabel{color:#dfe7ef;} "
+            "QScrollArea{background:#131f30;border:1px solid #2b3f57;}"));
+        auto* root = new QVBoxLayout(&dialog);
+        root->setContentsMargins(18, 16, 18, 16);
+        root->setSpacing(12);
+
+        auto* titleLabel = new QLabel("INVINCIBILITY OVERRIDE // CODE 1337");
+        titleLabel->setStyleSheet("color:#c5f36b;font-size:13px;font-weight:800;letter-spacing:1.4px;");
+        auto* hintLabel = new QLabel(
+            "Check or revise which games receive runtime RAM invincibility during runs. "
+            "Hard games are pre-selected by default; changes save across sessions and apply to active or new NES stages.");
+        hintLabel->setWordWrap(true);
+        hintLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
+        root->addWidget(titleLabel);
+        root->addWidget(hintLabel);
+
+        auto* masterToggle = new QCheckBox("Enable invincibility override during runs");
+        masterToggle->setChecked(initialEnabled);
+        masterToggle->setStyleSheet("font-weight:700;color:#f4f1e9;");
+        root->addWidget(masterToggle);
+
+        auto* toolbar = new QHBoxLayout;
+        toolbar->setSpacing(8);
+        auto* hardPresetBtn = new QPushButton("Hard Games Preset");
+        hardPresetBtn->setObjectName("secondary");
+        auto* allBtn = new QPushButton("All Supported");
+        allBtn->setObjectName("secondary");
+        auto* noneBtn = new QPushButton("Clear All");
+        noneBtn->setObjectName("secondary");
+        auto* countLabel = new QLabel;
+        countLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-family:monospace;");
+        toolbar->addWidget(hardPresetBtn);
+        toolbar->addWidget(allBtn);
+        toolbar->addWidget(noneBtn);
+        toolbar->addStretch(1);
+        toolbar->addWidget(countLabel);
+        root->addLayout(toolbar);
+
+        auto* scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        auto* listHost = new QWidget;
+        listHost->setStyleSheet("background:#131f30;");
+        auto* listLayout = new QVBoxLayout(listHost);
+        listLayout->setContentsMargins(10, 10, 10, 10);
+        listLayout->setSpacing(6);
+
+        std::vector<rr::SupportedRom> ordered = rr::supportedRoms();
+        std::stable_sort(ordered.begin(), ordered.end(), [](const rr::SupportedRom& a, const rr::SupportedRom& b) {
+            const bool aSup = rr::findInvincibilitySpec(a.gameTitle) != nullptr;
+            const bool bSup = rr::findInvincibilitySpec(b.gameTitle) != nullptr;
+            if (aSup != bSup) return aSup;
+            if (a.difficulty != b.difficulty) return a.difficulty > b.difficulty;
+            return a.gameTitle < b.gameTitle;
+        });
+
+        struct RowCheckbox {
+            QString title;
+            bool defaultHard;
+            QCheckBox* checkbox;
+        };
+        std::vector<RowCheckbox> rows;
+        int supportedCount = 0;
+
+        for (const auto& rom : ordered) {
+            const auto* spec = rr::findInvincibilitySpec(rom.gameTitle);
+            auto* rowFrame = new QFrame;
+            rowFrame->setStyleSheet(spec
+                ? QStringLiteral("QFrame{background:#18273b;border:1px solid #2b3f57;padding:4px 8px;}")
+                : QStringLiteral("QFrame{background:#121c2b;border:1px solid #202f43;padding:4px 8px;}"));
+            auto* rowLayout = new QHBoxLayout(rowFrame);
+            rowLayout->setContentsMargins(8, 6, 8, 6);
+            rowLayout->setSpacing(10);
+
+            auto* cb = new QCheckBox(qs(rom.gameTitle));
+            const QString qTitle = qs(rom.gameTitle);
+            if (spec) {
+                ++supportedCount;
+                cb->setChecked(initialGames.contains(qTitle));
+                cb->setStyleSheet("font-weight:700;color:#f4f1e9;");
+                rows.push_back({qTitle, spec->defaultHardEnabled, cb});
+            } else {
+                cb->setChecked(false);
+                cb->setEnabled(false);
+                cb->setStyleSheet("color:#6f7e91;");
+            }
+
+            auto* meta = new QLabel(QString("%1 · ★%2").arg(qs(rom.console)).arg(rom.difficulty));
+            meta->setStyleSheet(spec
+                ? QStringLiteral("color:#c5f36b;font:11px monospace;")
+                : QStringLiteral("color:#617083;font:11px monospace;"));
+
+            auto* detail = new QLabel(spec
+                ? qs(spec->summary)
+                : qs(rr::invincibilityUnsupportedReason(rom)));
+            detail->setStyleSheet(spec
+                ? QStringLiteral("color:#9eb0c4;font-size:11px;")
+                : QStringLiteral("color:#617083;font-size:11px;font-style:italic;"));
+
+            rowLayout->addWidget(cb, 2);
+            rowLayout->addWidget(meta);
+            rowLayout->addWidget(detail, 2);
+            listLayout->addWidget(rowFrame);
+        }
+        listLayout->addStretch(1);
+        scroll->setWidget(listHost);
+        root->addWidget(scroll, 1);
+
+        auto updateCount = [countLabel, &rows, supportedCount, masterToggle] {
+            int checked = 0;
+            for (const auto& r : rows) {
+                if (r.checkbox->isChecked()) ++checked;
+            }
+            countLabel->setText(QString("%1 / %2 supported · %3")
+                .arg(checked).arg(supportedCount)
+                .arg(masterToggle->isChecked() ? QStringLiteral("ACTIVE") : QStringLiteral("PAUSED")));
+        };
+        for (const auto& r : rows) {
+            connect(r.checkbox, &QCheckBox::toggled, &dialog, updateCount);
+        }
+        connect(masterToggle, &QCheckBox::toggled, &dialog, updateCount);
+        connect(hardPresetBtn, &QPushButton::clicked, &dialog, [&rows, masterToggle, updateCount] {
+            masterToggle->setChecked(true);
+            for (const auto& r : rows) r.checkbox->setChecked(r.defaultHard);
+            updateCount();
+        });
+        connect(allBtn, &QPushButton::clicked, &dialog, [&rows, masterToggle, updateCount] {
+            masterToggle->setChecked(true);
+            for (const auto& r : rows) r.checkbox->setChecked(true);
+            updateCount();
+        });
+        connect(noneBtn, &QPushButton::clicked, &dialog, [&rows, updateCount] {
+            for (const auto& r : rows) r.checkbox->setChecked(false);
+            updateCount();
+        });
+        updateCount();
+
+        auto* footer = new QHBoxLayout;
+        footer->addStretch(1);
+        auto* cancelBtn = new QPushButton("Cancel");
+        cancelBtn->setObjectName("secondary");
+        auto* saveBtn = new QPushButton("Save & Apply");
+        saveBtn->setObjectName("primary");
+        footer->addWidget(cancelBtn);
+        footer->addWidget(saveBtn);
+        root->addLayout(footer);
+
+        connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+        connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, masterToggle, &rows] {
+            invincibilityEnabled_ = masterToggle->isChecked();
+            invincibilityCustomized_ = true;
+            invincibilityGames_.clear();
+            QStringList savedList;
+            for (const auto& r : rows) {
+                if (r.checkbox->isChecked()) {
+                    invincibilityGames_.insert(r.title);
+                    savedList.push_back(r.title);
+                }
+            }
+            QSettings settings;
+            settings.setValue("cheats/invincibilityEnabled", invincibilityEnabled_);
+            settings.setValue("cheats/invincibilityCustomized", true);
+            settings.setValue("cheats/invincibilityGames", savedList);
+            settings.sync();
+            if (activeRun_) activeRun_->reloadInvincibilitySettings();
+            statusBar()->showMessage(invincibilityEnabled_
+                ? QString("Invincibility override active for %1 game(s).").arg(savedList.size())
+                : QStringLiteral("Invincibility override paused."), 5000);
+            dialog.accept();
+        });
+
+        dialog.exec();
+    }
 
     TwitchIntegration twitchIntegration_;
     QPointer<RunWindow> activeRun_;
@@ -10386,6 +10732,11 @@ private:
     QLabel* filterResultsLabel_ = nullptr;
     QLabel* librarySummaryLabel_ = nullptr;
     QLabel* runnerVersionLabel_ = nullptr;
+    QLabel* versionBadge_ = nullptr;
+    bool invincibilitySessionUnlocked_ = false;
+    bool invincibilityEnabled_ = false;
+    bool invincibilityCustomized_ = false;
+    QSet<QString> invincibilityGames_;
     QLabel* modePillLabel_ = nullptr;
     QLabel* rampSummaryLabel_ = nullptr;
     QLabel* poolStatusLabel_ = nullptr;
