@@ -1287,4 +1287,25 @@ int main() {
         check(!rr::isValidNesRewindPadBinding("invalid_btn"));
         check(!rr::isValidSnesRewindPadBinding("invalid_btn"));
     }
+
+    // QoL helpers: next-stage banner formatting and accidental quit confirmation predicate.
+    {
+        check(rr::formatNextStageBanner("Mega Man 2", "Bubble Man · Defeat Bubble Man", false, false) ==
+              "NEXT UP: Mega Man 2 · Bubble Man · Defeat Bubble Man");
+        check(rr::formatNextStageBanner("Contra", "", false, false) == "NEXT UP: Contra");
+        check(rr::formatNextStageBanner("Mega Man 2", "Bubble Man", true, false) ==
+              "NEXT UP: ??? · Blind Seed");
+        check(rr::formatNextStageBanner("Mega Man 2", "Bubble Man", false, true) ==
+              "FINAL CLEAR · Clear this stage to win the run!");
+        check(rr::formatNextStageBanner("Mega Man 2", "Bubble Man", true, true) ==
+              "FINAL CLEAR · Clear this stage to win the run!");
+        check(rr::formatNextStageBanner("", "", false, false).empty());
+
+        check(!rr::shouldConfirmQuitRun(true, 5, 120000, 5));
+        check(!rr::shouldConfirmQuitRun(false, 0, 0, 0));
+        check(!rr::shouldConfirmQuitRun(false, 0, 7999, 0));
+        check(rr::shouldConfirmQuitRun(false, 0, 8000, 0));
+        check(rr::shouldConfirmQuitRun(false, 1, 1000, 1));
+        check(rr::shouldConfirmQuitRun(false, 0, 1000, 1));
+    }
 }

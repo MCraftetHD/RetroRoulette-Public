@@ -2458,9 +2458,30 @@ public:
         logo->setStyleSheet("color:#c5f36b;font-weight:800;letter-spacing:2px;font-size:11px;");
         top->addWidget(logo);
         top->addStretch();
+        muteCuesButton_ = new QPushButton("🔊 CUES");
+        muteCuesButton_->setToolTip("Mute or unmute Retro Roulette soundboard cues during this run (F10).");
+        muteCuesButton_->setStyleSheet("QPushButton{background:#1b293b;border:1px solid #2b3f57;color:#b9c4d1;padding:2px 8px;font-size:10px;font-weight:700;min-height:20px;} QPushButton:hover{color:#c5f36b;border-color:#c5f36b;}");
+        connect(muteCuesButton_, &QPushButton::clicked, this, [this] { toggleCueMute(); });
         seedLabel_ = new QLabel;
         seedLabel_->setStyleSheet("color:#878b94;font-family:monospace;font-size:10px;");
+        copySeedButton_ = new QPushButton("COPY");
+        copySeedButton_->setToolTip("Copy this run's seed to your clipboard.");
+        copySeedButton_->setStyleSheet("QPushButton{background:#1b293b;border:1px solid #2b3f57;color:#c5f36b;padding:2px 7px;font-size:9px;font-weight:800;min-height:18px;} QPushButton:hover{background:#2a3c52;}");
+        copySeedButton_->setVisible(!blindMode_);
+        connect(copySeedButton_, &QPushButton::clicked, this, [this] {
+            QApplication::clipboard()->setText(seed_);
+            if (copySeedButton_) {
+                copySeedButton_->setText("COPIED!");
+                QTimer::singleShot(1400, this, [this] {
+                    if (copySeedButton_) copySeedButton_->setText("COPY");
+                });
+            }
+            if (statusLabel_) statusLabel_->setText("Seed copied to clipboard: " + seed_);
+        });
+        top->addWidget(muteCuesButton_);
+        top->addSpacing(6);
         top->addWidget(seedLabel_);
+        top->addWidget(copySeedButton_);
         root->addLayout(top);
 
         /* The level and the game on the left, the run clock on the right. */
@@ -2483,10 +2504,17 @@ public:
         subtitleLabel_ = new QLabel;
         subtitleLabel_->setStyleSheet("color:#9da1a8;font-size:12px;");
         subtitleLabel_->setWordWrap(true);
+        nextStageLabel_ = new QLabel;
+        nextStageLabel_->setTextFormat(Qt::PlainText);
+        nextStageLabel_->setWordWrap(true);
+        nextStageLabel_->setStyleSheet(
+            "background:#182436;border-left:2px solid #486484;color:#9eb8d4;"
+            "padding:4px 8px;font-size:11px;font-weight:700;");
         heading->addWidget(levelLabel_);
         heading->addWidget(titleLabel_);
         heading->addWidget(targetStageLabel_);
         heading->addWidget(subtitleLabel_);
+        heading->addWidget(nextStageLabel_);
         header->addLayout(heading, 1);
         auto* clockColumn = new QVBoxLayout;
         clockColumn->setSpacing(1);
@@ -2571,8 +2599,20 @@ public:
             QApplication::clipboard()->setText(qs(rr::formatRunSummaryText(lastRecordedEntry_)));
             statusLabel_->setText("Run summary and stage splits copied to clipboard.");
         });
+        playAgainBtn_ = new QPushButton("PLAY AGAIN (NEW SEED)");
+        playAgainBtn_->setObjectName("primary");
+        playAgainBtn_->setMinimumHeight(28);
+        playAgainBtn_->setStyleSheet("QPushButton{background:#c5f36b;border:0;color:#141a12;padding:4px 10px;font-size:10px;font-weight:800;min-height:26px;} QPushButton:hover{background:#d7ff7c;}");
+        playAgainBtn_->hide();
+        connect(playAgainBtn_, &QPushButton::clicked, this, [this] {
+            auto callback = onPlayAgain;
+            skipQuitConfirmation_ = true;
+            close();
+            if (callback) callback();
+        });
         postRunHeader->addWidget(postRunSummaryLabel_, 1);
         postRunHeader->addWidget(copyRunSummaryBtn_);
+        postRunHeader->addWidget(playAgainBtn_);
         postRunLayout->addLayout(postRunHeader);
         postRunSplitsTable_ = new QTableWidget(0, 5);
         postRunSplitsTable_->setHorizontalHeaderLabels({"#", "GAME", "TARGET", "SPLIT", "RESULT"});
@@ -2597,8 +2637,8 @@ public:
         root->addWidget(postRunCard_);
 
         auto* help = new QLabel(mode_ == RunMode::SoftcoreMedals
-            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Rewind captures the last 20s (hold L2 or F8 in-game). Shortcuts: F9 Pause · F5 Reopen."
-            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward · Hold L2 or F8 in-game to rewind up to 20s. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F9 Pause · F5 Reopen.");
+            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Rewind captures the last 20s (hold L2 or F8 in-game). Shortcuts: F9 Pause · F10 Mute Cues · F5 Reopen."
+            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward · Hold L2 or F8 in-game to rewind up to 20s. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F9 Pause · F10 Mute Cues · F5 Reopen.");
         help->setWordWrap(true);
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
@@ -2630,6 +2670,10 @@ public:
         auto* pauseShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
         connect(pauseShortcut, &QShortcut::activated, this, [this] {
             if (pauseButton_ && pauseButton_->isEnabled()) requestPause(!paused_);
+        });
+        auto* muteShortcut = new QShortcut(QKeySequence(Qt::Key_F10), this);
+        connect(muteShortcut, &QShortcut::activated, this, [this] {
+            toggleCueMute();
         });
         auto* clearShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), this);
         connect(clearShortcut, &QShortcut::activated, this, [this] {
@@ -3384,9 +3428,38 @@ public:
     void triggerCheatForceClear() {
         if (clearButton_ && clearButton_->isEnabled()) clearStage();
     }
+    void forceQuitRun() {
+        skipQuitConfirmation_ = true;
+        close();
+    }
+    void toggleCueMute() {
+        cuesMuted_ = !cuesMuted_;
+        const qreal vol = cuesMuted_ ? 0.0 : (configuredCueVolumePercent() / 100.0);
+        clearSoundOutput_.setVolume(vol);
+        lostLifeSoundOutput_.setVolume(vol);
+        runWonSoundOutput_.setVolume(vol);
+        if (muteCuesButton_) {
+            muteCuesButton_->setText(cuesMuted_ ? QStringLiteral("🔇 MUTED") : QStringLiteral("🔊 CUES"));
+            muteCuesButton_->setStyleSheet(cuesMuted_
+                ? QStringLiteral("QPushButton{background:#33222b;border:1px solid #6b3c4b;color:#f3a8b8;padding:2px 8px;font-size:10px;font-weight:700;min-height:20px;} QPushButton:hover{color:#ffd0da;}")
+                : QStringLiteral("QPushButton{background:#1b293b;border:1px solid #2b3f57;color:#b9c4d1;padding:2px 8px;font-size:10px;font-weight:700;min-height:20px;} QPushButton:hover{color:#c5f36b;border-color:#c5f36b;}"));
+        }
+        if (statusLabel_) {
+            statusLabel_->setText(cuesMuted_ ? QStringLiteral("Soundboard cues muted (F10 to unmute).")
+                                             : QStringLiteral("Soundboard cues unmuted."));
+        }
+    }
     std::function<void()> onOpenCheatMenu;
+    std::function<void()> onPlayAgain;
 
 protected:
+    void reject() override {
+        if (historyRecorded_ || !rr::shouldConfirmQuitRun(historyRecorded_, levelsCleared_, currentElapsedMs(), stage_)) {
+            QDialog::reject();
+            return;
+        }
+        close();
+    }
     void showEvent(QShowEvent* event) override {
         QDialog::showEvent(event);
         if (!positionTrackingReady_) {
@@ -3400,6 +3473,21 @@ protected:
         }
     }
     void closeEvent(QCloseEvent* event) override {
+        if (!skipQuitConfirmation_ &&
+            rr::shouldConfirmQuitRun(historyRecorded_, levelsCleared_, currentElapsedMs(), stage_)) {
+            QMessageBox prompt(this);
+            prompt.setWindowTitle("End Current Run?");
+            prompt.setText("Your run is still active.");
+            prompt.setInformativeText("Exit now and record this run as ended, or keep playing?");
+            auto* keepBtn = prompt.addButton("Keep Playing", QMessageBox::RejectRole);
+            auto* endBtn = prompt.addButton("End Run", QMessageBox::DestructiveRole);
+            prompt.setDefaultButton(keepBtn);
+            prompt.exec();
+            if (prompt.clickedButton() != endBtn) {
+                event->ignore();
+                return;
+            }
+        }
         if (isVisible() && !isMinimized() && !isMaximized()) {
             saveRememberedWindowPos("runPos", windowPlacementStore().runPos, pos());
         }
@@ -4582,6 +4670,7 @@ private:
         quitButton_->setText("DONE");
         titleLabel_->setText("GOLD MEDAL!");
         if (targetStageLabel_) targetStageLabel_->hide();
+        if (nextStageLabel_) nextStageLabel_->hide();
         const auto& game = games_.at(stages_.at(stage_).gameIndex);
         subtitleLabel_->setText(QString("Survived %1 minutes in %2 · best medal saved to your library")
             .arg(survivalTargetSeconds_ / 60).arg(qs(game.title)));
@@ -4845,7 +4934,26 @@ private:
                 .arg(qs(game.console), targetDetail,
                      QString::number(game.difficulty), QString::number(stage.pressure)));
         }
+        if (nextStageLabel_) {
+            if (mode_ == RunMode::SoftcoreMedals) {
+                nextStageLabel_->hide();
+            } else {
+                const bool isFinalClear = (levelsCleared_ + 1 >= goal_);
+                std::string nextTitle;
+                std::string nextTarget;
+                if (!isFinalClear && stage_ + 1 < stages_.size()) {
+                    const auto& nextGame = games_.at(stages_.at(stage_ + 1).gameIndex);
+                    nextTitle = nextGame.title;
+                    const auto [_nextHeadline, nextDetail] = targetStageDisplayFor(stage_ + 1);
+                    nextTarget = ss(nextDetail);
+                }
+                const std::string banner = rr::formatNextStageBanner(nextTitle, nextTarget, blindMode_, isFinalClear);
+                nextStageLabel_->setText(qs(banner));
+                nextStageLabel_->setVisible(!banner.empty());
+            }
+        }
         seedLabel_->setText(blindMode_ ? QStringLiteral("BLIND SEED") : "SEED  " + seed_);
+        if (copySeedButton_) copySeedButton_->setVisible(!blindMode_ || historyRecorded_);
         if (mode_ == RunMode::SoftcoreMedals) {
             progress_->setRange(0, survivalTargetSeconds_);
             progress_->setValue(std::min(survivalTargetSeconds_, static_cast<int>(currentElapsedMs() / 1000)));
@@ -5369,6 +5477,8 @@ private:
     void showPostRunSummary() {
         if (!postRunCard_ || !postRunSplitsTable_) return;
         if (seedLabel_ && blindMode_) seedLabel_->setText("SEED  " + seed_ + " (REVEALED)");
+        if (copySeedButton_) copySeedButton_->show();
+        if (playAgainBtn_) playAgainBtn_->setVisible(static_cast<bool>(onPlayAgain));
         postRunSummaryLabel_->setText(QString("RUN SPLITS · %1 STAGE%2")
             .arg(lastRecordedEntry_.splits.size())
             .arg(lastRecordedEntry_.splits.size() == 1 ? QStringLiteral("") : QStringLiteral("S")));
@@ -5410,6 +5520,7 @@ private:
             levelLabel_->setText(QStringLiteral("LEVEL %1 / %2").arg(goal_, 2, 10, QChar('0')).arg(goal_, 2, 10, QChar('0')));
             titleLabel_->setText("RUN COMPLETE ✳");
             if (targetStageLabel_) targetStageLabel_->hide();
+            if (nextStageLabel_) nextStageLabel_->hide();
             subtitleLabel_->setText(QString("All %1 levels cleared · Seed %2").arg(goal_).arg(seed_));
             statusLabel_->setText("A perfect run.");
             progress_->setValue(goal_);
@@ -5444,6 +5555,7 @@ private:
         levelLabel_->setText(QStringLiteral("RUN OVER"));
         titleLabel_->setText(heading);
         if (targetStageLabel_) targetStageLabel_->hide();
+        if (nextStageLabel_) nextStageLabel_->hide();
         subtitleLabel_->setText(detail);
         statusLabel_->setText("Run over · restart from the launcher.");
         clearButton_->setEnabled(false);
@@ -5668,11 +5780,16 @@ private:
     QLabel* titleLabel_ = nullptr;
     QLabel* targetStageLabel_ = nullptr;
     QLabel* subtitleLabel_ = nullptr;
+    QLabel* nextStageLabel_ = nullptr;
     std::unordered_map<std::size_t, int> resolvedSnesTargets_;
     QSet<int> usedSmwLevels_;
     QSet<int> usedDkcLevels_;
     QSet<int> usedYiLevels_;
     QLabel* seedLabel_ = nullptr;
+    QPushButton* copySeedButton_ = nullptr;
+    QPushButton* muteCuesButton_ = nullptr;
+    bool cuesMuted_ = false;
+    bool skipQuitConfirmation_ = false;
     HeartsWidget* heartsWidget_ = nullptr;
     QLabel* medalLabel_ = nullptr;
     QLabel* twitchAlertLabel_ = nullptr;
@@ -5691,6 +5808,7 @@ private:
     QFrame* postRunCard_ = nullptr;
     QLabel* postRunSummaryLabel_ = nullptr;
     QPushButton* copyRunSummaryBtn_ = nullptr;
+    QPushButton* playAgainBtn_ = nullptr;
     QTableWidget* postRunSplitsTable_ = nullptr;
     qint64 stageStartElapsedMs_ = 0;
     std::vector<rr::StageSplitRecord> splits_;
@@ -6364,6 +6482,10 @@ protected:
             openSecretInvincibilityDialog();
             return true;
         }
+        if (watched == modePillLabel_ && event->type() == QEvent::MouseButtonRelease) {
+            openGeneralSettings();
+            return true;
+        }
         return QMainWindow::eventFilter(watched, event);
     }
     void showEvent(QShowEvent* event) override {
@@ -6386,7 +6508,7 @@ protected:
             compileManager_->stopAllBuilds();
         }
         if (activeRun_) {
-            activeRun_->close();
+            activeRun_->forceQuitRun();
         }
         QMainWindow::closeEvent(event);
     }
@@ -7146,7 +7268,10 @@ private:
 
         modePillLabel_ = new QLabel;
         modePillLabel_->setAlignment(Qt::AlignCenter);
-        modePillLabel_->setStyleSheet("background:#192638;color:#c5f36b;border:1px solid #30475e;padding:6px 14px;font-size:11px;font-weight:800;letter-spacing:1px;");
+        modePillLabel_->setCursor(Qt::PointingHandCursor);
+        modePillLabel_->setToolTip("Click to configure Run Mode, Ramp Style, Rewind, or Settings.");
+        modePillLabel_->setStyleSheet("QLabel{background:#192638;color:#c5f36b;border:1px solid #30475e;padding:6px 14px;font-size:11px;font-weight:800;letter-spacing:1px;} QLabel:hover{border-color:#c5f36b;background:#203044;}");
+        modePillLabel_->installEventFilter(this);
         top->addWidget(modePillLabel_);
         top->addStretch(1);
 
@@ -7353,6 +7478,20 @@ private:
         toolbarLayout->addWidget(searchInput_, 1);
         toolbarLayout->addWidget(consoleFilter_);
         toolbarLayout->addWidget(filterButton_);
+        clearFiltersInlineButton_ = new QPushButton("CLEAR");
+        clearFiltersInlineButton_->setObjectName("secondary");
+        clearFiltersInlineButton_->setMinimumHeight(34);
+        clearFiltersInlineButton_->setToolTip("Clear search text and reset all active filters.");
+        clearFiltersInlineButton_->setStyleSheet("QPushButton{background:#2d2431;border:1px solid #6b3c4b;color:#f3a8b8;padding:6px 10px;font-size:10px;font-weight:800;min-height:34px;} QPushButton:hover{background:#402d3b;color:#ffd0da;}");
+        clearFiltersInlineButton_->hide();
+        connect(clearFiltersInlineButton_, &QPushButton::clicked, this, [this] {
+            if (searchInput_) searchInput_->clear();
+            if (consoleFilter_) consoleFilter_->setCurrentIndex(0);
+            const QList<QComboBox*> controls{genreFilter_, publisherFilter_, seriesFilter_,
+                yearFromFilter_, yearToFilter_, starFilter_, buildFilter_, runPoolFilter_};
+            for (auto* control : controls) if (control) control->setCurrentIndex(0);
+        });
+        toolbarLayout->addWidget(clearFiltersInlineButton_);
         presetsButton_ = new QToolButton;
         presetsButton_->setObjectName("secondary");
         presetsButton_->setText("PRESETS  ▾");
@@ -7501,11 +7640,23 @@ private:
         styleInput(seedInput_);
         seedInput_->setStyleSheet(seedInput_->styleSheet() + QStringLiteral(" QLineEdit{border:1px solid #c5f36b;font-family:monospace;font-weight:700;}"));
         auto* reroll = new QPushButton(QString::fromUtf8("🎲"));
-        reroll->setToolTip("Roll a new random seed");
-        reroll->setFixedWidth(42);
+        reroll->setToolTip("Roll a new random seed (Ctrl+R)");
+        reroll->setFixedWidth(40);
         reroll->setStyleSheet("QPushButton{background:#2d4057;border:1px solid #c5f36b;border-radius:0;color:#c5f36b;padding:4px;font-size:16px;min-height:32px;} QPushButton:hover{background:#3a526e;}");
+        auto* copySeedBtn = new QPushButton(QString::fromUtf8("📋"));
+        copySeedBtn->setToolTip("Copy current seed to clipboard");
+        copySeedBtn->setFixedWidth(38);
+        copySeedBtn->setStyleSheet("QPushButton{background:#223346;border:1px solid #354b63;border-radius:0;color:#dfe7ef;padding:4px;font-size:14px;min-height:32px;} QPushButton:hover{background:#2d4259;color:#c5f36b;border-color:#c5f36b;}");
+        connect(copySeedBtn, &QPushButton::clicked, this, [this] {
+            if (!seedInput_) return;
+            const QString s = seedInput_->text().trimmed();
+            if (s.isEmpty()) return;
+            QApplication::clipboard()->setText(s);
+            statusBar()->showMessage("Copied seed: " + s, 3000);
+        });
         seedRow->addWidget(seedInput_, 1);
         seedRow->addWidget(reroll);
+        seedRow->addWidget(copySeedBtn);
         seedLayout->addWidget(seedLabel);
         seedLayout->addLayout(seedRow);
 
@@ -7916,6 +8067,13 @@ private:
             more->setPopupMode(QToolButton::InstantPopup);
             more->setStyleSheet("QToolButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;} QToolButton:hover{background:#374d67;}");
             auto* buildMenu = new QMenu(more);
+            auto* practiceAction = buildMenu->addAction("PRACTICE THIS GAME (1 STAGE)");
+            practiceAction->setEnabled(built);
+            practiceAction->setToolTip(built
+                ? "Launch a 1-stage solo practice session for this game without altering your run pool."
+                : "Build or update this game first to practice it.");
+            connect(practiceAction, &QAction::triggered, this, [this, id = game.id] { practiceGame(id); });
+            buildMenu->addSeparator();
             auto* reportIssue = buildMenu->addAction("REPORT GAME ISSUE…");
             reportIssue->setToolTip("Manually check problem areas, describe what you observed, and generate a shareable text report. Does not run or test the game.");
             connect(reportIssue, &QAction::triggered, this, [this, id = game.id] { reportGameIssue(id); });
@@ -7999,6 +8157,10 @@ private:
         int active = 0;
         for (const auto* control : controls) if (control && control->currentIndex() > 0) ++active;
         filterButton_->setText(active > 0 ? QString("FILTERS · %1  ▾").arg(active) : QStringLiteral("FILTERS  ▾"));
+        const bool anyFilter = active > 0 ||
+            (searchInput_ && !searchInput_->text().trimmed().isEmpty()) ||
+            (consoleFilter_ && consoleFilter_->currentIndex() > 0);
+        if (clearFiltersInlineButton_) clearFiltersInlineButton_->setVisible(anyFilter);
     }
     void updatePoolReadinessLabels() {
         int readyInstalled = 0;
@@ -10026,6 +10188,40 @@ private:
         run->show();
         seedInput_->setText(generatedSeed());
     }
+    void practiceGame(const std::string& id) {
+        if (activeRun_) {
+            QMessageBox::information(this, "Run in progress", "Close the active run window before launching solo practice.");
+            return;
+        }
+        std::size_t foundIndex = games_.size();
+        for (std::size_t i = 0; i < games_.size(); ++i) {
+            if (games_[i].id == id) {
+                foundIndex = i;
+                break;
+            }
+        }
+        if (foundIndex >= games_.size()) return;
+        const auto& game = games_[foundIndex];
+        if (!nativeBuildIsCurrent(game) || game.executablePath.empty() || !QFileInfo::exists(qs(game.executablePath))) {
+            QMessageBox::warning(this, "Build or update game",
+                QString("Build or update %1 first before practicing it.").arg(qs(game.title)));
+            return;
+        }
+        std::vector<rr::Game> runGames = games_;
+        runGames[foundIndex].selectionWeight = std::max(100, runGames[foundIndex].selectionWeight);
+        rr::RunSettings runSettings;
+        runSettings.rampStyle = static_cast<rr::RampStyle>(rampStyle_);
+        const QString seed = generatedSeed();
+        auto* run = new RunWindow(runGames, {foundIndex}, 1, 1, seed, runSettings,
+                                  nullptr, false, 0, -1, {}, 0, RunMode::ClassicHearts, 300);
+        attachActiveRun(run, false);
+        run->onPlayAgain = [this, id] {
+            QTimer::singleShot(0, this, [this, id] { practiceGame(id); });
+        };
+        connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
+        run->begin();
+        run->show();
+    }
     void applyPresetSelection(const std::function<bool(const rr::Game&)>& predicate, const QString& label) {
         if (games_.empty()) {
             QMessageBox::information(this, "No imported games", "Import supported ROMs first before applying a preset.");
@@ -10655,10 +10851,18 @@ private:
         refreshAll();
         dialog.exec();
     }
-    void attachActiveRun(RunWindow* run) {
+    void attachActiveRun(RunWindow* run, bool allowPlayAgain = true) {
         run->setAttribute(Qt::WA_DeleteOnClose);
         activeRun_ = run;
         run->onOpenCheatMenu = [this] { openSecretInvincibilityDialog(); };
+        if (allowPlayAgain) {
+            run->onPlayAgain = [this] {
+                QTimer::singleShot(0, this, [this] {
+                    if (seedInput_) seedInput_->setText(generatedSeed());
+                    startRun();
+                });
+            };
+        }
     }
     bool promptInvincibilityPassword() {
         if (invincibilitySessionUnlocked_) return true;
@@ -11171,6 +11375,7 @@ private:
     QLabel* softcoreStatusLabel_ = nullptr;
     QLabel* courseGoalLabel_ = nullptr;
     QToolButton* filterButton_ = nullptr;
+    QPushButton* clearFiltersInlineButton_ = nullptr;
     QToolButton* presetsButton_ = nullptr;
     QPushButton* compileWindowButton_ = nullptr;
     QPushButton* updateOutdatedButton_ = nullptr;

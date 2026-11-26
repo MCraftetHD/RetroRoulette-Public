@@ -229,4 +229,34 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
     return result;
 }
 
+std::string formatNextStageBanner(std::string_view nextTitle,
+                                  std::string_view nextTarget,
+                                  bool blindMode,
+                                  bool isFinalClearStage) {
+    if (isFinalClearStage) {
+        return "FINAL CLEAR · Clear this stage to win the run!";
+    }
+    if (blindMode) {
+        return "NEXT UP: ??? · Blind Seed";
+    }
+    if (nextTitle.empty()) {
+        return {};
+    }
+    std::string out = "NEXT UP: ";
+    out.append(nextTitle);
+    if (!nextTarget.empty()) {
+        out.append(" · ");
+        out.append(nextTarget);
+    }
+    return out;
+}
+
+bool shouldConfirmQuitRun(bool historyRecorded,
+                          int levelsCleared,
+                          std::int64_t elapsedMs,
+                          std::size_t stageIndex) {
+    if (historyRecorded) return false;
+    return levelsCleared > 0 || stageIndex > 0 || elapsedMs >= 8000;
+}
+
 } // namespace rr
