@@ -1,6 +1,7 @@
 #include "roulette_core.hpp"
 #include "game_completion.hpp"
 #include "invincibility.hpp"
+#include "rewind_config.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "run_history.hpp"
@@ -1245,5 +1246,21 @@ int main() {
                 check(!rr::invincibilityUnsupportedReason(rom).empty());
             }
         }
+    }
+
+    // Rewind 20-second default, depth math, and L2 controller bindings.
+    {
+        check(rr::kDefaultRewindSeconds == 20);
+        check(rr::kRewindCaptureIntervalFrames == 15);
+        check(rr::rewindDepthForSeconds(rr::kDefaultRewindSeconds) == 80);
+        check(rr::rewindDepthForSeconds(0) == 4);
+        check(rr::rewindDepthForSeconds(60) == 240);
+        check(rr::rewindDepthForSeconds(999) == 240);
+        check(std::string(rr::kDefaultNesRewindPadBinding) == "lefttrigger+");
+        check(std::string(rr::kDefaultSnesRewindPadBinding) == "L2");
+        check(rr::isValidNesRewindPadBinding(rr::kDefaultNesRewindPadBinding));
+        check(rr::isValidSnesRewindPadBinding(rr::kDefaultSnesRewindPadBinding));
+        check(!rr::isValidNesRewindPadBinding("invalid_btn"));
+        check(!rr::isValidSnesRewindPadBinding("invalid_btn"));
     }
 }

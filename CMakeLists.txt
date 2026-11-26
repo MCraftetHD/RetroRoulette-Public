@@ -48,6 +48,7 @@ add_executable(retro-roulette
   src/roulette_core.hpp
   src/game_completion.hpp
   src/invincibility.hpp
+  src/rewind_config.hpp
   src/rom_catalog.cpp
   src/rom_catalog.hpp
   src/rom_patch.cpp

@@ -1,6 +1,7 @@
 #include "roulette_core.hpp"
 #include "game_completion.hpp"
 #include "invincibility.hpp"
+#include "rewind_config.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "run_history.hpp"
@@ -1968,18 +1969,36 @@ int availableLocalPort() {
 QString defaultControllerMappingValue(const QString& console, const QString& action) {
     if (console == QStringLiteral("NES")) {
         const QHash<QString, QString> defaults{{"a", "a,b"}, {"b", "x,y"}, {"select", "back"},
-            {"start", "start"}, {"up", "dpup"}, {"down", "dpdown"}, {"left", "dpleft"}, {"right", "dpright"}};
+            {"start", "start"}, {"up", "dpup"}, {"down", "dpdown"}, {"left", "dpleft"}, {"right", "dpright"},
+            {"rewind", QString::fromLatin1(rr::kDefaultNesRewindPadBinding)}};
         return defaults.value(action);
     }
     const QHash<QString, QString> defaults{{"up", "DpadUp"}, {"down", "DpadDown"}, {"left", "DpadLeft"},
         {"right", "DpadRight"}, {"select", "Back"}, {"start", "Start"}, {"a", "B"}, {"b", "A"},
         {"x", "Y"}, {"y", "X"}, {"l", "Lb"}, {"r", "Rb"},
-        {"fastforward", "R2"}};
+        {"fastforward", "R2"},
+        {"rewind", QString::fromLatin1(rr::kDefaultSnesRewindPadBinding)}};
     return defaults.value(action);
 }
 QString controllerMappingValue(const QString& console, const QString& action) {
     const QString key = QStringLiteral("controller/") + console.toLower() + QStringLiteral("/") + action;
     return QSettings().value(key, defaultControllerMappingValue(console, action)).toString();
+}
+bool configuredRewindEnabled() {
+    return QSettings().value(QStringLiteral("rewind/enabled"), true).toBool();
+}
+int configuredRewindSeconds() {
+    QSettings settings;
+    if (!settings.contains(QStringLiteral("rewind/default20Migrated"))) {
+        const int stored = settings.value(QStringLiteral("rewind/seconds"), rr::kDefaultRewindSeconds).toInt();
+        if (!settings.contains(QStringLiteral("rewind/seconds")) || stored < rr::kDefaultRewindSeconds) {
+            settings.setValue(QStringLiteral("rewind/seconds"), rr::kDefaultRewindSeconds);
+        }
+        settings.setValue(QStringLiteral("rewind/default20Migrated"), true);
+        settings.sync();
+    }
+    return rr::clampRewindSeconds(
+        settings.value(QStringLiteral("rewind/seconds"), rr::kDefaultRewindSeconds).toInt());
 }
 // The SNES host is a different program with its own .ini reader: [GamepadMap]
 // values are a bare comma-separated button list, and that reader has no notion
@@ -1993,6 +2012,11 @@ QString gamepadFastForwardValue() {
     const QString value = QSettings().value(QStringLiteral("controller/snes/fastforward"),
                                             QStringLiteral("R2")).toString().trimmed();
     return value.isEmpty() ? QStringLiteral("R2") : value;
+}
+QString gamepadRewindValue(const QString& console) {
+    const QString fallback = defaultControllerMappingValue(console, QStringLiteral("rewind"));
+    const QString value = controllerMappingValue(console, QStringLiteral("rewind")).trimmed();
+    return value.isEmpty() ? fallback : value;
 }
 bool writeIniMappingSection(const QString& path, const QString& section,
                             const QList<QPair<QString, QString>>& values, QString& error) {
@@ -2078,16 +2102,22 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
         const QString fastForward = gamepadFastForwardValue();
         if (fastForward.compare(QStringLiteral("none"), Qt::CaseInsensitive) != 0)
             values.append({QStringLiteral("Turbo"), fastForward});
+        const QString rewindPad = gamepadRewindValue(QStringLiteral("SNES"));
+        values.append({QStringLiteral("Rewind"),
+                       rewindPad.compare(QStringLiteral("none"), Qt::CaseInsensitive) == 0
+                           ? QString()
+                           : rewindPad});
         if (!writeIniMappingSection(executableDirectory + "/config.ini",
                                     QStringLiteral("GamepadMap"), values, error))
             return false;
         // The native host logs nothing about the mapping it accepted, so state
         // what was written: a pad that ignores the trigger is then either a
         // file this line shows is correct or one it shows is not being read.
-        writeDiagnosticMessage(QStringLiteral("SNES gamepad map: Controls=%1 Turbo=%2")
+        writeDiagnosticMessage(QStringLiteral("SNES gamepad map: Controls=%1 Turbo=%2 Rewind=%3")
                                    .arg(controls.join(QLatin1Char(','))
                                             .replace(QLatin1Char(' '), QString()))
-                                   .arg(fastForward), "input");
+                                   .arg(fastForward)
+                                   .arg(rewindPad), "input");
     }
     return true;
 }
@@ -2155,13 +2185,15 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
     repairBackslashContinuation(configPath);
     const QList<QPair<QString, QString>> rewindValues{
         {QStringLiteral("Enabled"), QString::number(rewindEnabled ? 1 : 0)},
-        {QStringLiteral("Depth"), QString::number(std::clamp(rewindSeconds * 4, 4, 240))},
-        {QStringLiteral("Interval"), QStringLiteral("15")}, // Four snapshots per second at 60 Hz.
+        {QStringLiteral("Depth"), QString::number(rr::rewindDepthForSeconds(rewindSeconds))},
+        {QStringLiteral("Interval"), QString::number(rr::kRewindCaptureIntervalFrames)}, // Four snapshots per second at 60 Hz.
     };
     QList<QPair<QString, QString>> nesPadValues;
+    QList<QPair<QString, QString>> nesShortcutPadValues;
     if (game.console == "NES") {
         for (const QString action : {"a", "b", "select", "start", "up", "down", "left", "right"})
             nesPadValues.append({action, controllerMappingValue(QStringLiteral("NES"), action)});
+        nesShortcutPadValues.append({QStringLiteral("rewind"), gamepadRewindValue(QStringLiteral("NES"))});
     }
     auto applyConfigUpdates = [&]() {
         QString writeErr;
@@ -2169,6 +2201,9 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
             return false;
         if (!nesPadValues.isEmpty() &&
             !writeIniMappingSection(configPath, QStringLiteral("Gamepad.Player1"), nesPadValues, writeErr))
+            return false;
+        if (!nesShortcutPadValues.isEmpty() &&
+            !writeIniMappingSection(configPath, QStringLiteral("Gamepad.Shortcuts"), nesShortcutPadValues, writeErr))
             return false;
         return true;
     };
@@ -2500,10 +2535,13 @@ public:
         loseLifeButton_->setToolTip("Spend one heart and advance to the next seeded game.");
         pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
+        rewindButton_ = new QPushButton("⟲  REWIND");
+        rewindButton_->setToolTip("Open the 20-second rewind timeline (or press L2 / F8 inside the NES game window).");
         quitButton_ = new QPushButton("QUIT");
         actions->addWidget(clearButton_, 2);
         actions->addWidget(loseLifeButton_);
         actions->addWidget(reopenButton_);
+        actions->addWidget(rewindButton_);
         actions->addWidget(pauseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -2550,8 +2588,8 @@ public:
         root->addWidget(postRunCard_);
 
         auto* help = new QLabel(mode_ == RunMode::SoftcoreMedals
-            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Shortcuts: F9 Pause · F5 Reopen."
-            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or controller RT to fast-forward. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F9 Pause · F5 Reopen.");
+            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Rewind captures the last 20s (press L2 in-game or F8/Rewind). Shortcuts: F8 Rewind · F9 Pause · F5 Reopen."
+            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward · Press L2, F8, or Rewind for the last 20s. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F8 Rewind · F9 Pause · F5 Reopen.");
         help->setWordWrap(true);
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
@@ -2573,9 +2611,14 @@ public:
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(loseLifeButton_, &QPushButton::clicked, this, [this] { loseLifeAndAdvance(); });
+        connect(rewindButton_, &QPushButton::clicked, this, [this] { requestRewindMenu(); });
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
+        auto* rewindShortcut = new QShortcut(QKeySequence(Qt::Key_F8), this);
+        connect(rewindShortcut, &QShortcut::activated, this, [this] {
+            if (rewindButton_ && rewindButton_->isEnabled()) requestRewindMenu();
+        });
         auto* pauseShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
         connect(pauseShortcut, &QShortcut::activated, this, [this] {
             if (pauseButton_ && pauseButton_->isEnabled()) requestPause(!paused_);
@@ -3118,6 +3161,7 @@ public:
                     paused_ = false;
                     pauseButton_->setText("Ⅱ  PAUSE");
                     pauseButton_->setEnabled(true);
+                    if (rewindButton_) rewindButton_->setEnabled(false);
                     if (saveCheckpointRequestId_ > 0) {
                         saveCheckpointRequestId_ = 0;
                         clearButton_->setEnabled(true);
@@ -3186,7 +3230,7 @@ public:
     bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
         if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
             games_.at(stages_.at(stage_).gameIndex).console != "NES" ||
-            !QSettings().value("rewind/enabled", true).toBool() || !runnerConnected_ ||
+            !configuredRewindEnabled() || !runnerConnected_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running ||
             rewindRequestId_ > 0) return false;
         rewindCompletion_ = std::move(completion);
@@ -4410,6 +4454,7 @@ private:
         lostLifeSoundPlayer_.stop();
         playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
         clearButton_->setEnabled(false);
+        if (rewindButton_) rewindButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         quitButton_->setText("DONE");
         titleLabel_->setText("GOLD MEDAL!");
@@ -4437,6 +4482,40 @@ private:
                 statusLabel_->setText("Pause response timed out · rebuild this native game");
             }
         });
+    }
+    void requestRewindMenu() {
+        if (!configuredRewindEnabled()) {
+            statusLabel_->setText("Rewind history is disabled · enable it in Settings.");
+            return;
+        }
+        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
+            statusLabel_->setText("Start or reopen a game to use rewind.");
+            return;
+        }
+        const auto& game = games_.at(stages_.at(stage_).gameIndex);
+        const int rewindSeconds = configuredRewindSeconds();
+        if (game.console == "SNES") {
+            statusLabel_->setText(
+                QString("SNES rewind captures the last %1s · press L2 on your controller inside the SNES window to rewind.")
+                    .arg(rewindSeconds));
+            return;
+        }
+        if (!runnerConnected_ || startupSocket_.state() != QAbstractSocket::ConnectedState) {
+            statusLabel_->setText("Rewind needs an active NES runner connection; wait a moment or rebuild the game.");
+            return;
+        }
+        if (paused_) {
+            paused_ = false;
+            pendingPauseDesired_ = false;
+            pauseButton_->setText("Ⅱ  PAUSE");
+            pauseButton_->setEnabled(true);
+            setRunClockActive(true);
+            sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", false}});
+        }
+        sendDebugRequest(QJsonObject{{"cmd", "action"}, {"name", "rewind"}, {"frames", 2}});
+        statusLabel_->setText(
+            QString("Rewind timeline opened (last %1s captured · D-Pad/Arrows to scrub, A/Enter to resume · L2 in-game)")
+                .arg(rewindSeconds));
     }
     int ensureResolvedStageTarget(std::size_t stageIndex) {
         if (stageIndex >= stages_.size()) return -1;
@@ -4735,10 +4814,22 @@ private:
         pauseButton_->setText("Ⅱ  PAUSE");
         timeLabel_->setText("00:00");
         timerCaption_->clear();
+        const bool rewindEnabled = configuredRewindEnabled();
+        const int rewindSeconds = configuredRewindSeconds();
         pauseButton_->setEnabled(game.console != "SNES");
         pauseButton_->setToolTip(game.console == "SNES"
             ? "Use the SNES game's own pause control; this standalone host has no Roulette pause bridge."
             : "Freeze emulation and audio until resumed.");
+        if (rewindButton_) {
+            rewindButton_->setEnabled(rewindEnabled);
+            rewindButton_->setToolTip(!rewindEnabled
+                ? "Rewind history is disabled · enable it in Settings."
+                : game.console == "SNES"
+                    ? QString("Rewind captures the last %1s · press L2 inside the SNES game window to open the rewind filmstrip.")
+                          .arg(rewindSeconds)
+                    : QString("Open the %1-second rewind timeline (or press L2 / F8 inside the NES game window).")
+                          .arg(rewindSeconds));
+        }
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -4808,9 +4899,6 @@ private:
         }
         QStringList arguments{runtimeRom};
         if (game.console == "NES") {
-            const QSettings settings;
-            const bool rewindEnabled = settings.value("rewind/enabled", true).toBool();
-            const int rewindSeconds = std::clamp(settings.value("rewind/seconds", 10).toInt(), 1, 60);
             QString runnerConfig;
             QString configError;
             if (!prepareRunnerConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds, runnerConfig, configError)) {
@@ -4883,6 +4971,12 @@ private:
         // framework's own default, and an explicit setting in the environment
         // still wins for any of them.
         if (game.console == "SNES") {
+            gameEnvironment.insert(QStringLiteral("SNESRECOMP_REWIND"),
+                                   rewindEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+            gameEnvironment.insert(QStringLiteral("SNESRECOMP_REWIND_DEPTH"),
+                                   QString::number(rr::rewindDepthForSeconds(rewindSeconds)));
+            gameEnvironment.insert(QStringLiteral("SNESRECOMP_REWIND_INTERVAL"),
+                                   QString::number(rr::kRewindCaptureIntervalFrames));
             const bool hostedSnes = game.title == "Super Mario World" ||
                 game.title == "Donkey Kong Country" ||
                 game.title == "Super Mario World 2: Yoshi’s Island";
@@ -5243,6 +5337,7 @@ private:
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
             loseLifeButton_->setEnabled(false);
+            if (rewindButton_) rewindButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
             quitButton_->setEnabled(true);
             quitButton_->setText("DONE");
@@ -5257,6 +5352,7 @@ private:
         }
         clearButton_->setEnabled(true);
         loseLifeButton_->setEnabled(true);
+        if (rewindButton_) rewindButton_->setEnabled(configuredRewindEnabled());
         pauseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
@@ -5276,6 +5372,7 @@ private:
         statusLabel_->setText("Run over · restart from the launcher.");
         clearButton_->setEnabled(false);
         loseLifeButton_->setEnabled(false);
+        if (rewindButton_) rewindButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         quitButton_->setEnabled(true);
         quitButton_->setText("DONE");
@@ -5305,6 +5402,7 @@ private:
         }
         clearButton_->setEnabled(true);
         loseLifeButton_->setEnabled(true);
+        if (rewindButton_) rewindButton_->setEnabled(configuredRewindEnabled());
         pauseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
@@ -5513,6 +5611,7 @@ private:
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
     QPushButton* loseLifeButton_ = nullptr;
+    QPushButton* rewindButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
     QFrame* postRunCard_ = nullptr;
@@ -6151,7 +6250,7 @@ public:
                 statusBar()->showMessage(QString("Twitch · %1 redeemed %2").arg(viewer, reward), 7000);
                 if (activeRun_) activeRun_->showTwitchAlert(viewer, reward, action);
                 if (action == "rewind" && activeRun_) {
-                    const int seconds = std::clamp(QSettings().value("rewind/seconds", 10).toInt(), 1, 60);
+                    const int seconds = configuredRewindSeconds();
                     if (activeRun_->rewindCurrentGameFromTwitch(seconds, [this, redemptionId](bool applied) {
                             twitchIntegration_.completeAction(redemptionId, "rewind", applied);
                             if (!applied) statusBar()->showMessage("Twitch rewind could not be applied; points were refunded.", 9000);
@@ -6298,19 +6397,19 @@ private:
         dialog.setWindowTitle(title);
         dialog.setMinimumWidth(430);
         auto* layout = new QVBoxLayout(&dialog);
-        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts. On SNES, holding the fast-forward button runs the game unpaced until you let go.");
+        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts. Rewind defaults to L2 on both NES and SNES; on SNES, holding the fast-forward button runs the game unpaced until you let go.");
         description->setWordWrap(true);
         layout->addWidget(description);
         auto* form = new QFormLayout;
         layout->addLayout(form);
         const QStringList actions = nes
-            ? QStringList{"a", "b", "select", "start", "up", "down", "left", "right"}
+            ? QStringList{"a", "b", "select", "start", "up", "down", "left", "right", "rewind"}
             : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r",
-                          "fastforward"};
+                          "fastforward", "rewind"};
         const QHash<QString, QString> labels{{"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"},
             {"select", "Select"}, {"start", "Start"}, {"up", "Up"}, {"down", "Down"},
             {"left", "Left"}, {"right", "Right"}, {"l", "L shoulder"}, {"r", "R shoulder"},
-            {"fastforward", "Fast forward (hold)"}};
+            {"fastforward", "Fast forward (hold)"}, {"rewind", "Rewind timeline"}};
         QStringList displayOptions{"A (bottom)", "B (right)", "X (left)", "Y (top)", "Back / Select", "Start",
                                   "Left shoulder", "Right shoulder", "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
         QStringList values{"a", "b", "x", "y", "back", "start", "leftshoulder", "rightshoulder",
@@ -6320,15 +6419,32 @@ private:
         QHash<QString, QComboBox*> selectors;
         for (const QString& action : actions) {
             auto* selector = new QComboBox;
-            for (int i = 0; i < values.size(); ++i) selector->addItem(displayOptions.at(i), values.at(i));
-            if (nes && action == QStringLiteral("a")) selector->addItem("A + B (default)", "a,b");
-            if (nes && action == QStringLiteral("b")) selector->addItem("X + Y (default)", "x,y");
-            if (action == QStringLiteral("fastforward")) {
-                // The analog triggers are the natural hold-to-speed-up input;
-                // they are only offered here so a seat input keeps its own list.
-                selector->addItem("R2 (trigger)", "R2");
-                selector->addItem("L2 (trigger)", "L2");
-                selector->addItem("None", "none");
+            if (action == QStringLiteral("rewind")) {
+                if (nes) {
+                    selector->addItem("L2 (trigger) [default]", "lefttrigger+");
+                    selector->addItem("R2 (trigger)", "righttrigger+");
+                    selector->addItem("L1 (LB)", "leftshoulder");
+                    selector->addItem("R1 (RB)", "rightshoulder");
+                    selector->addItem("Back + R3", "back+rightstick");
+                    selector->addItem("None", "none");
+                } else {
+                    selector->addItem("L2 (trigger) [default]", "L2");
+                    selector->addItem("R2 (trigger)", "R2");
+                    selector->addItem("L1 (LB)", "L1");
+                    selector->addItem("R1 (RB)", "R1");
+                    selector->addItem("None", "none");
+                }
+            } else {
+                for (int i = 0; i < values.size(); ++i) selector->addItem(displayOptions.at(i), values.at(i));
+                if (nes && action == QStringLiteral("a")) selector->addItem("A + B (default)", "a,b");
+                if (nes && action == QStringLiteral("b")) selector->addItem("X + Y (default)", "x,y");
+                if (action == QStringLiteral("fastforward")) {
+                    // The analog triggers are the natural hold-to-speed-up input;
+                    // they are only offered here so a seat input keeps its own list.
+                    selector->addItem("R2 (trigger)", "R2");
+                    selector->addItem("L2 (trigger)", "L2");
+                    selector->addItem("None", "none");
+                }
             }
             const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
             const QString current = QSettings().value(key, controllerMappingValue(console, action)).toString();
@@ -6527,19 +6643,18 @@ private:
         tetrisGrid->setColumnStretch(1, 1);
         tetrisCard->addLayout(tetrisGrid);
 
-        auto* rewindCard = makeCard(runPage, "NES REWIND HISTORY",
-            "Rolling snapshot buffer used by the NES host and Twitch Rewind rewards (4 snapshots/s).");
-        QSettings rewindSettings;
-        auto* rewindEnabledCheck = new QCheckBox("Enable rewind history for NES games");
-        rewindEnabledCheck->setChecked(rewindSettings.value("rewind/enabled", true).toBool());
+        auto* rewindCard = makeCard(runPage, "REWIND HISTORY (NES & SNES)",
+            "Rolling snapshot buffer (4 snapshots/s, default 20s) · Press L2 in-game or click Rewind in the run panel.");
+        auto* rewindEnabledCheck = new QCheckBox("Enable rewind history (last 20s by default)");
+        rewindEnabledCheck->setChecked(configuredRewindEnabled());
         rewindEnabledCheck->setStyleSheet("font-weight:600;");
         auto* rewindRow = new QHBoxLayout;
         rewindRow->setSpacing(12);
         auto* rewindSlider = new QSlider(Qt::Horizontal);
-        rewindSlider->setRange(1, 60);
-        rewindSlider->setValue(std::clamp(rewindSettings.value("rewind/seconds", 10).toInt(), 1, 60));
+        rewindSlider->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
+        rewindSlider->setValue(configuredRewindSeconds());
         auto* rewindValue = new QSpinBox;
-        rewindValue->setRange(1, 60);
+        rewindValue->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
         rewindValue->setSuffix(" s");
         rewindValue->setValue(rewindSlider->value());
         styleInput(rewindValue);
@@ -6554,7 +6669,7 @@ private:
         rewindValue->setEnabled(rewindEnabledCheck->isChecked());
         rewindCard->addWidget(rewindEnabledCheck);
         rewindCard->addLayout(rewindRow);
-        rewindCard->addWidget(makeHint("SNES hosts do not currently expose rewind controls."));
+        rewindCard->addWidget(makeHint("Both NES and SNES capture the configured window (default 20s). Press L2 in-game to open rewind, or click Rewind in the run panel on NES."));
         runPage->addStretch();
 
         // ── 2. Audio & Display ────────────────────────────────────────────────
@@ -6807,6 +6922,7 @@ private:
         settings.setValue("rampStyle", rampStyle_);
         settings.setValue("rewind/enabled", rewindEnabledCheck->isChecked());
         settings.setValue("rewind/seconds", rewindValue->value());
+        settings.setValue("rewind/default20Migrated", true);
         settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
         settings.setValue("tetris/goalLines", tetrisGoalLines->value());
         settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
