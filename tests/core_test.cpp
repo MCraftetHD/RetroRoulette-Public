@@ -1020,7 +1020,14 @@ int main() {
         std::copy(std::begin(p3), std::end(p3), mm3.begin() + hk3);
         std::copy(std::begin(s3), std::end(s3), mm3.begin() + hk3 + 27);
         check(rr::applyMegaMan3StageStartupPatch(mm3));
+        // Verify BCC +15 jumps cleanly to Rush Marine ($AB) & Rush Jet ($AD) unlock.
+        check(mm3[hk3 + 15] == 0xC9 && mm3[hk3 + 16] == 0x08 &&
+              mm3[hk3 + 17] == 0x90 && mm3[hk3 + 18] == 0x0F);
         check(mm3[hk3 + 33] == 0x60);
+        check(mm3[hk3 + 34] == 0xA9 && mm3[hk3 + 35] == 0x9C &&
+              mm3[hk3 + 36] == 0x85 && mm3[hk3 + 37] == 0xAB &&
+              mm3[hk3 + 38] == 0x85 && mm3[hk3 + 39] == 0xAD &&
+              mm3[hk3 + 40] == 0x60);
         check(!rr::applyMegaMan3StageStartupPatch(mm3));
     }
     {
