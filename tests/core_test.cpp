@@ -1,5 +1,6 @@
 #include "roulette_core.hpp"
 #include "game_completion.hpp"
+#include "invincibility.hpp"
 #include "rom_catalog.hpp"
 #include "rom_patch.hpp"
 #include "run_history.hpp"
@@ -1195,5 +1196,54 @@ int main() {
         std::vector<rr::RunHistoryEntry> many(250, win2);
         const auto capped = rr::parseRunHistory(rr::serializeRunHistory(many));
         check(capped.size() == 200);
+    }
+
+    // Invincibility password, default hard-game preset, and HOLD/UNHOLD command generation.
+    {
+        check(rr::isValidInvincibilityPassword("1337"));
+        check(!rr::isValidInvincibilityPassword(""));
+        check(!rr::isValidInvincibilityPassword("1338"));
+        check(!rr::isValidInvincibilityPassword("1337 "));
+
+        const auto hardDefaults = rr::defaultHardInvincibilityTitles();
+        const std::set<std::string> hardSet(hardDefaults.begin(), hardDefaults.end());
+        check(hardSet.count("Zelda II: The Adventure of Link") == 1);
+        check(hardSet.count("Ninja Gaiden") == 1);
+        check(hardSet.count("Mega Man") == 1);
+        check(hardSet.count("Mega Man 2") == 1);
+        check(hardSet.count("Mega Man 3") == 1);
+        check(hardSet.count("Mega Man 4") == 1);
+        check(hardSet.count("Mega Man 5") == 1);
+        check(hardSet.count("Mega Man 6") == 1);
+        check(hardSet.count("The Adventures of Bayou Billy") == 1);
+        check(hardSet.count("Kirby’s Adventure") == 0);
+        check(hardSet.count("Super Mario Bros.") == 0);
+
+        const auto mm2Cmds = rr::invincibilityHoldCommandsForStage("Mega Man 2");
+        check(mm2Cmds.size() == 2);
+        check(mm2Cmds[0] == "HOLD 06C0 1C");
+        check(mm2Cmds[1] == "HOLD 004B 10");
+
+        const auto zeldaDefaultCmds = rr::invincibilityHoldCommandsForStage("Zelda II: The Adventure of Link");
+        check(zeldaDefaultCmds.size() == 2);
+        check(zeldaDefaultCmds[0] == "HOLD 0774 FF");
+        check(zeldaDefaultCmds[1] == "HOLD 0773 FF");
+
+        const auto zeldaStageCmds = rr::invincibilityHoldCommandsForStage("Zelda II: The Adventure of Link", 0x9F);
+        check(zeldaStageCmds.size() == 2);
+        check(zeldaStageCmds[0] == "HOLD 0774 9F");
+        check(zeldaStageCmds[1] == "HOLD 0773 9F");
+
+        const auto ngCheats = rr::invincibilityCheatsForStage("Ninja Gaiden");
+        check(ngCheats.size() == 1);
+        check(ngCheats[0].formatHoldCommand() == "HOLD 0065 10");
+        check(ngCheats[0].formatUnholdCommand() == "UNHOLD 0065");
+
+        check(rr::invincibilityHoldCommandsForStage("Tetris").empty());
+        for (const auto& rom : rr::supportedRoms()) {
+            if (!rr::findInvincibilitySpec(rom.gameTitle)) {
+                check(!rr::invincibilityUnsupportedReason(rom).empty());
+            }
+        }
     }
 }

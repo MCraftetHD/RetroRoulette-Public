@@ -47,6 +47,7 @@ add_executable(retro-roulette
   src/roulette_core.cpp
   src/roulette_core.hpp
   src/game_completion.hpp
+  src/invincibility.hpp
   src/rom_catalog.cpp
   src/rom_catalog.hpp
   src/rom_patch.cpp
@@ -85,7 +86,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/invincibility.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   if(MSVC)
