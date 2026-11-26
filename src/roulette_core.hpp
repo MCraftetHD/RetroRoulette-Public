@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rr {
@@ -56,5 +57,19 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
 // with the low two decimal digits first.
 std::optional<int> decodeTetrisLineCount(std::uint8_t lowBcd, std::uint8_t highBcd);
 std::uint32_t seedValue(const std::string& seed);
+
+// Formats the subtle "on-deck" preview line during a run while honoring Blind Mode
+// and final-stage victory state.
+std::string formatNextStageBanner(std::string_view nextTitle,
+                                  std::string_view nextTarget,
+                                  bool blindMode,
+                                  bool isFinalClearStage);
+
+// Returns true when closing or escaping from a run should ask for confirmation
+// to prevent accidental loss of progress.
+bool shouldConfirmQuitRun(bool historyRecorded,
+                          int levelsCleared,
+                          std::int64_t elapsedMs,
+                          std::size_t stageIndex);
 
 } // namespace rr
