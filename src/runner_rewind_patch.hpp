@@ -8,6 +8,7 @@ namespace rr {
 std::optional<std::string> patchRunnerRewindStateUiHeader(std::string_view source);
 std::optional<std::string> patchRunnerRewindStateUi(std::string_view source);
 std::optional<std::string> patchRunnerRewindTcp(std::string_view source);
+std::optional<std::string> patchRunnerNativeRewindLoop(std::string_view source);
 std::optional<std::string> patchRunnerTetrisOverlayUiHeader(std::string_view source);
 std::optional<std::string> patchRunnerTetrisOverlayUi(std::string_view source);
 std::optional<std::string> patchRunnerTetrisOverlayImgui(std::string_view source);
