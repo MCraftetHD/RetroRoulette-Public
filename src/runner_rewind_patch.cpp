@@ -177,29 +177,189 @@ std::optional<std::string> patchRunnerRewindTcp(std::string_view source) {
     constexpr std::string_view stateRegistration =
         "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);";
     constexpr std::string_view handler =
-        "#ifdef CYC_WITH_RECOMP_UI\n"
-        "static void tcp_rewind(int id, const char *line)\n"
+        "static bool s_rr_rw_active;\n"
+        "#ifndef CYC_WITH_RECOMP_UI\n"
+        "typedef struct {\n"
+        "    uint8_t *blob;\n"
+        "    size_t len;\n"
+        "    long frame;\n"
+        "} RrRewindSlot;\n"
+        "enum { RR_RW_MAX_SLOTS = 240 };\n"
+        "static RrRewindSlot s_rr_rw_slots[RR_RW_MAX_SLOTS];\n"
+        "static int s_rr_rw_count;\n"
+        "static long s_rr_rw_last_frame = -1;\n"
+        "static int s_rr_rw_cooldown;\n\n"
+        "static void rr_rw_clear(void)\n"
         "{\n"
-        "    long seconds = 0;\n"
-        "    if (!cyc_tcp_long(line, \"seconds\", &seconds) || seconds < 1 || seconds > 60) {\n"
-        "        cyc_tcp_err(id, \"rewind: seconds must be 1..60\");\n"
+        "    for (int i = 0; i < s_rr_rw_count; ++i) {\n"
+        "        free(s_rr_rw_slots[i].blob);\n"
+        "        s_rr_rw_slots[i].blob = NULL;\n"
+        "        s_rr_rw_slots[i].len = 0;\n"
+        "        s_rr_rw_slots[i].frame = 0;\n"
+        "    }\n"
+        "    s_rr_rw_count = 0;\n"
+        "    s_rr_rw_last_frame = -1;\n"
+        "}\n\n"
+        "static void rr_rw_maybe_capture(long frame)\n"
+        "{\n"
+        "    int depth = s_set.rewind_depth;\n"
+        "    int interval = s_set.rewind_interval;\n"
+        "    if (!s_set.rewind_enabled || !states_available()) {\n"
+        "        if (s_rr_rw_count > 0) rr_rw_clear();\n"
         "        return;\n"
         "    }\n"
+        "    if (depth < 4) depth = 4;\n"
+        "    if (depth > RR_RW_MAX_SLOTS) depth = RR_RW_MAX_SLOTS;\n"
+        "    if (interval < 1) interval = 1;\n"
+        "    if (interval > 60) interval = 60;\n"
+        "    if (frame < s_rr_rw_last_frame) rr_rw_clear();\n"
+        "    if (s_rr_rw_last_frame >= 0 && frame - s_rr_rw_last_frame < interval) return;\n"
+        "    uint8_t *blob = NULL;\n"
+        "    size_t len = 0;\n"
+        "    char err[256] = {0};\n"
+        "    if (!cyc_state_save(&blob, &len, err, sizeof(err)) || !blob || !len) {\n"
+        "        free(blob);\n"
+        "        return;\n"
+        "    }\n"
+        "    if (s_rr_rw_count >= depth) {\n"
+        "        int drop = s_rr_rw_count - depth + 1;\n"
+        "        for (int i = 0; i < drop; ++i) free(s_rr_rw_slots[i].blob);\n"
+        "        memmove(s_rr_rw_slots, s_rr_rw_slots + drop,\n"
+        "                (size_t)(s_rr_rw_count - drop) * sizeof(s_rr_rw_slots[0]));\n"
+        "        s_rr_rw_count -= drop;\n"
+        "    }\n"
+        "    s_rr_rw_slots[s_rr_rw_count].blob = blob;\n"
+        "    s_rr_rw_slots[s_rr_rw_count].len = len;\n"
+        "    s_rr_rw_slots[s_rr_rw_count].frame = frame;\n"
+        "    ++s_rr_rw_count;\n"
+        "    s_rr_rw_last_frame = frame;\n"
+        "}\n\n"
+        "static bool rr_rw_restore_index(int index)\n"
+        "{\n"
+        "    if (index < 0 || index >= s_rr_rw_count || !states_available()) return false;\n"
+        "    char err[256] = {0};\n"
+        "    if (!restore_state_blob(s_rr_rw_slots[index].blob, s_rr_rw_slots[index].len, err, sizeof(err)))\n"
+        "        return false;\n"
+        "    for (int i = index + 1; i < s_rr_rw_count; ++i) {\n"
+        "        free(s_rr_rw_slots[i].blob);\n"
+        "        s_rr_rw_slots[i].blob = NULL;\n"
+        "        s_rr_rw_slots[i].len = 0;\n"
+        "        s_rr_rw_slots[i].frame = 0;\n"
+        "    }\n"
+        "    s_rr_rw_count = index + 1;\n"
+        "    s_rr_rw_last_frame = s_rr_rw_slots[index].frame;\n"
+        "    return true;\n"
+        "}\n\n"
+        "static bool rr_rw_step_back(void)\n"
+        "{\n"
+        "    if (s_rr_rw_count <= 0) return false;\n"
+        "    int idx = s_rr_rw_count - 1;\n"
+        "    if (idx > 0 && s_frames_done - s_rr_rw_slots[idx].frame < 8) --idx;\n"
+        "    if (!rr_rw_restore_index(idx)) return false;\n"
+        "    if (idx > 0) {\n"
+        "        free(s_rr_rw_slots[idx].blob);\n"
+        "        s_rr_rw_slots[idx].blob = NULL;\n"
+        "        s_rr_rw_slots[idx].len = 0;\n"
+        "        s_rr_rw_slots[idx].frame = 0;\n"
+        "        s_rr_rw_count = idx;\n"
+        "        s_rr_rw_last_frame = s_rr_rw_slots[idx - 1].frame;\n"
+        "    }\n"
+        "    return true;\n"
+        "}\n\n"
+        "static bool rr_rw_rewind_seconds(int seconds)\n"
+        "{\n"
+        "    if (seconds < 1 || seconds > 60 || !s_set.rewind_enabled || s_rr_rw_count <= 0) return false;\n"
+        "    long frames_back = (long)seconds * 60L;\n"
+        "    if (frames_back < 1) frames_back = 1;\n"
+        "    const long target = s_frames_done - frames_back;\n"
+        "    int chosen = 0;\n"
+        "    for (int i = 0; i < s_rr_rw_count; ++i) {\n"
+        "        if (s_rr_rw_slots[i].frame > target) break;\n"
+        "        chosen = i;\n"
+        "    }\n"
+        "    return rr_rw_restore_index(chosen);\n"
+        "}\n"
+        "#endif\n\n"
+        "static void tcp_rewind(int id, const char *line)\n"
+        "{\n"
+        "    long seconds = 5;\n"
+        "    if (cyc_tcp_long(line, \"seconds\", &seconds)) {\n"
+        "        if (seconds < 1 || seconds > 60) {\n"
+        "            cyc_tcp_err(id, \"rewind: seconds must be 1..60\");\n"
+        "            return;\n"
+        "        }\n"
+        "    }\n"
+        "#ifdef CYC_WITH_RECOMP_UI\n"
         "    if (!cyc_state_ui_rewind_seconds((int)seconds)) {\n"
+        "#else\n"
+        "    if (!rr_rw_rewind_seconds((int)seconds)) {\n"
+        "#endif\n"
         "        cyc_tcp_err(id, \"rewind history is unavailable or too short\");\n"
         "        return;\n"
         "    }\n"
         "    cyc_tcp_ok(id, NULL);\n"
-        "}\n"
-        "#endif\n\n";
+        "}\n\n";
     constexpr std::string_view registration =
-        "\n#ifdef CYC_WITH_RECOMP_UI\n"
-        "    cyc_tcp_register(\"rewind\", \"restore a point this many seconds ago: seconds 1..60\", tcp_rewind);\n"
-        "#endif";
+        "\n    cyc_tcp_register(\"rewind\", \"restore a point this many seconds ago: seconds 1..60\", tcp_rewind);";
 
     auto withHandler = insertAtUnique(source, setupAnchor, handler, true);
     if (!withHandler) return std::nullopt;
     return insertAtUnique(*withHandler, stateRegistration, registration, false);
+}
+
+std::optional<std::string> patchRunnerNativeRewindLoop(std::string_view source) {
+    constexpr std::string_view pausedLoopAnchor =
+        "        if (!s_rr_full_paused && (online || (!open && !inactive))) {";
+    constexpr std::string_view rawLoopAnchor =
+        "        if (online || (!open && !inactive)) {";
+    constexpr std::string_view pausedLoopReplacement =
+        "#ifndef CYC_WITH_RECOMP_UI\n"
+        "        s_rr_rw_active = !online && !open && !inactive && !s_rr_full_paused &&\n"
+        "                         s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
+        "        if (s_rr_rw_active) {\n"
+        "            if (edge[CYC_SC_REWIND] || s_rr_rw_cooldown <= 0) {\n"
+        "                rr_rw_step_back();\n"
+        "                s_rr_rw_cooldown = 5;\n"
+        "            } else {\n"
+        "                --s_rr_rw_cooldown;\n"
+        "            }\n"
+        "        } else {\n"
+        "            s_rr_rw_cooldown = 0;\n"
+        "        }\n"
+        "#endif\n"
+        "        if (!s_rr_full_paused && !s_rr_rw_active && (online || (!open && !inactive))) {";
+    constexpr std::string_view rawLoopReplacement =
+        "#ifndef CYC_WITH_RECOMP_UI\n"
+        "        s_rr_rw_active = !online && !open && !inactive &&\n"
+        "                         s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
+        "        if (s_rr_rw_active) {\n"
+        "            if (edge[CYC_SC_REWIND] || s_rr_rw_cooldown <= 0) {\n"
+        "                rr_rw_step_back();\n"
+        "                s_rr_rw_cooldown = 5;\n"
+        "            } else {\n"
+        "                --s_rr_rw_cooldown;\n"
+        "            }\n"
+        "        } else {\n"
+        "            s_rr_rw_cooldown = 0;\n"
+        "        }\n"
+        "#endif\n"
+        "        if (!s_rr_rw_active && (online || (!open && !inactive))) {";
+
+    std::string normalized = normalizeLineEndings(source);
+    std::optional<std::string> withLoop;
+    if (normalized.find(pausedLoopAnchor) != std::string::npos) {
+        withLoop = replaceUnique(normalized, pausedLoopAnchor, pausedLoopReplacement);
+    } else {
+        withLoop = replaceUnique(normalized, rawLoopAnchor, rawLoopReplacement);
+    }
+    if (!withLoop) return std::nullopt;
+
+    constexpr std::string_view frameDoneAnchor = "            cyc_host_frame_done(++s_frames_done);";
+    constexpr std::string_view frameDoneInsertion =
+        "\n#ifndef CYC_WITH_RECOMP_UI\n"
+        "            rr_rw_maybe_capture(s_frames_done);\n"
+        "#endif";
+    return insertAtUnique(*withLoop, frameDoneAnchor, frameDoneInsertion, false);
 }
 
 std::optional<std::string> patchRunnerStageOverlayUiHeader(std::string_view source) {

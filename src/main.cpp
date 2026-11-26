@@ -1038,7 +1038,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 23;
+inline constexpr int kNesRunnerBuildVersion = 24;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -1836,11 +1836,14 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         return false;
     }
     const auto rewindTcpPatched = rr::patchRunnerRewindTcp(*controllerPatched);
-    if (!rewindTcpPatched) {
-        error = "The pinned NESRecomp TCP rewind hook did not match the expected source; no upstream file was modified.";
+    const auto nativeRewindPatched = rewindTcpPatched
+        ? rr::patchRunnerNativeRewindLoop(*rewindTcpPatched)
+        : std::nullopt;
+    if (!nativeRewindPatched) {
+        error = "The pinned NESRecomp TCP or native rewind hook did not match the expected source; no upstream file was modified.";
         return false;
     }
-    const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*rewindTcpPatched);
+    const auto tetrisTcpPatched = rr::patchRunnerTetrisOverlayTcp(*nativeRewindPatched);
     const auto stageTcpPatched = tetrisTcpPatched ? rr::patchRunnerStageOverlayTcp(*tetrisTcpPatched) : std::nullopt;
     const auto sigpipePatched = stageTcpPatched ? rr::patchRunnerIgnoreSigpipe(*stageTcpPatched) : std::nullopt;
     const auto exitDumpPatched = sigpipePatched ? rr::patchRunnerExitRamDump(*sigpipePatched) : std::nullopt;
@@ -1986,6 +1989,15 @@ QString controllerMappingValue(const QString& console, const QString& action) {
 }
 bool configuredRewindEnabled() {
     return QSettings().value(QStringLiteral("rewind/enabled"), true).toBool();
+}
+bool configuredAutoAdvanceEnabled() {
+    QSettings settings;
+    if (!settings.contains(QStringLiteral("experimental/autoAdvanceDefaultOnMigrated"))) {
+        settings.setValue(QStringLiteral("experimental/autoAdvance"), true);
+        settings.setValue(QStringLiteral("experimental/autoAdvanceDefaultOnMigrated"), true);
+        settings.sync();
+    }
+    return settings.value(QStringLiteral("experimental/autoAdvance"), true).toBool();
 }
 int configuredRewindSeconds() {
     QSettings settings;
@@ -2415,7 +2427,7 @@ public:
           tetrisTimeLimitSeconds_(std::clamp(QSettings().value("tetris/timeLimitSeconds", 180).toInt(), 30, 600)),
           tetrisGoalLines_(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100)),
           resumeStatePath_(std::move(resumeStatePath)), elapsedMs_(elapsedMs),
-          experimentalAutoAdvance_(QSettings().value("experimental/autoAdvance", false).toBool()) {
+          experimentalAutoAdvance_(configuredAutoAdvanceEnabled()) {
         Q_UNUSED(parent);
         for (auto index : selected) games_.push_back(games.at(index));
         const int retryStages = mode_ == RunMode::ClassicHearts ? std::max(0, startingLives_ - 1) : 0;
@@ -2535,13 +2547,10 @@ public:
         loseLifeButton_->setToolTip("Spend one heart and advance to the next seeded game.");
         pauseButton_ = new QPushButton("Ⅱ  PAUSE");
         pauseButton_->setToolTip("Freeze emulation and audio until resumed.");
-        rewindButton_ = new QPushButton("⟲  REWIND");
-        rewindButton_->setToolTip("Open the 20-second rewind timeline (or press L2 / F8 inside the NES game window).");
         quitButton_ = new QPushButton("QUIT");
         actions->addWidget(clearButton_, 2);
         actions->addWidget(loseLifeButton_);
         actions->addWidget(reopenButton_);
-        actions->addWidget(rewindButton_);
         actions->addWidget(pauseButton_);
         actions->addWidget(quitButton_);
         root->addLayout(actions);
@@ -2588,8 +2597,8 @@ public:
         root->addWidget(postRunCard_);
 
         auto* help = new QLabel(mode_ == RunMode::SoftcoreMedals
-            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Rewind captures the last 20s (press L2 in-game or F8/Rewind). Shortcuts: F8 Rewind · F9 Pause · F5 Reopen."
-            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward · Press L2, F8, or Rewind for the last 20s. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F8 Rewind · F9 Pause · F5 Reopen.");
+            ? "Stay alive in this game to earn Bronze, Silver, and Gold medals over time. Your clock pauses with the game; hearts remain your retries. Rewind captures the last 20s (hold L2 or F8 in-game). Shortcuts: F9 Pause · F5 Reopen."
+            : "Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward · Hold L2 or F8 in-game to rewind up to 20s. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F9 Pause · F5 Reopen.");
         help->setWordWrap(true);
         help->setStyleSheet("color:#757a83;font-size:10px;");
         root->addWidget(help);
@@ -2611,13 +2620,12 @@ public:
 
         connect(clearButton_, &QPushButton::clicked, this, [this] { clearStage(); });
         connect(loseLifeButton_, &QPushButton::clicked, this, [this] { loseLifeAndAdvance(); });
-        connect(rewindButton_, &QPushButton::clicked, this, [this] { requestRewindMenu(); });
         connect(pauseButton_, &QPushButton::clicked, this, [this] { requestPause(!paused_); });
         connect(quitButton_, &QPushButton::clicked, this, [this] { close(); });
         connect(reopenButton_, &QPushButton::clicked, this, [this] { launchCurrent(); });
-        auto* rewindShortcut = new QShortcut(QKeySequence(Qt::Key_F8), this);
-        connect(rewindShortcut, &QShortcut::activated, this, [this] {
-            if (rewindButton_ && rewindButton_->isEnabled()) requestRewindMenu();
+        auto* runCheatShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I), this);
+        connect(runCheatShortcut, &QShortcut::activated, this, [this] {
+            if (onOpenCheatMenu) onOpenCheatMenu();
         });
         auto* pauseShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
         connect(pauseShortcut, &QShortcut::activated, this, [this] {
@@ -3161,7 +3169,7 @@ public:
                     paused_ = false;
                     pauseButton_->setText("Ⅱ  PAUSE");
                     pauseButton_->setEnabled(true);
-                    if (rewindButton_) rewindButton_->setEnabled(false);
+                    cheatRequestCallbacks_.clear();
                     if (saveCheckpointRequestId_ > 0) {
                         saveCheckpointRequestId_ = 0;
                         clearButton_->setEnabled(true);
@@ -3266,6 +3274,117 @@ public:
             writeDiagnosticMessage(QStringLiteral("Invincibility override disabled for %1").arg(qs(game.title)));
         }
     }
+    void setAutoAdvanceEnabled(bool enabled) {
+        experimentalAutoAdvance_ = enabled;
+    }
+    bool isNesRunnerConnected() const {
+        return stage_ < stages_.size() &&
+               games_.at(stages_.at(stage_).gameIndex).console == "NES" &&
+               runnerConnected_ &&
+               startupSocket_.state() == QAbstractSocket::ConnectedState &&
+               process_.state() == QProcess::Running;
+    }
+    QString activeConsoleName() const {
+        if (stage_ >= stages_.size()) return {};
+        return qs(games_.at(stages_.at(stage_).gameIndex).console);
+    }
+    QString activeGameTitle() const {
+        if (stage_ >= stages_.size()) return {};
+        return qs(games_.at(stages_.at(stage_).gameIndex).title);
+    }
+    void triggerCheatRewindSeconds(int seconds, std::function<void(bool, const QString&)> callback) {
+        const int clamped = rr::clampRewindSeconds(seconds);
+        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
+            if (callback) callback(false, QStringLiteral("No active game is running."));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("SNES")) {
+            if (callback) callback(false, QStringLiteral("SNES uses in-window L2 rewind (no TCP cheat bridge)."));
+            return;
+        }
+        if (!isNesRunnerConnected()) {
+            if (callback) callback(false, QStringLiteral("NES runner debug connection is not ready."));
+            return;
+        }
+        if (paused_) {
+            paused_ = false;
+            pendingPauseDesired_ = false;
+            pauseButton_->setText("Ⅱ  PAUSE");
+            pauseButton_->setEnabled(true);
+            setRunClockActive(true);
+            sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", false}});
+        }
+        const int id = sendDebugRequest(QJsonObject{{"cmd", "rewind"}, {"seconds", clamped}});
+        cheatRequestCallbacks_.insert(id, [this, clamped, callback](const QJsonObject& response) {
+            const bool ok = response.value("ok").toBool();
+            const QString msg = ok
+                ? QString("Rewound up to %1s cleanly.").arg(clamped)
+                : QString("Rewind failed: %1").arg(response.value("err").toString("unavailable"));
+            if (ok && statusLabel_) statusLabel_->setText(QString("Cheat menu · rewound up to %1s").arg(clamped));
+            if (callback) callback(ok, msg);
+        });
+        QTimer::singleShot(4000, this, [this, id, callback] {
+            if (!cheatRequestCallbacks_.contains(id)) return;
+            cheatRequestCallbacks_.remove(id);
+            if (callback) callback(false, QStringLiteral("Rewind request timed out."));
+        });
+    }
+    void triggerCheatRawCommand(const QString& cheatText, std::function<void(bool, const QString&)> callback) {
+        if (!isNesRunnerConnected()) {
+            if (callback) callback(false, QStringLiteral("Active NES runner connection required."));
+            return;
+        }
+        const QString trimmed = cheatText.trimmed();
+        const int id = sendDebugRequest(trimmed.isEmpty()
+            ? QJsonObject{{"cmd", "cheat"}}
+            : QJsonObject{{"cmd", "cheat"}, {"text", trimmed}});
+        cheatRequestCallbacks_.insert(id, [callback](const QJsonObject& response) {
+            const bool ok = response.value("ok").toBool();
+            if (!ok) {
+                if (callback) callback(false, response.value("err").toString("cheat command rejected"));
+                return;
+            }
+            const QString output = QString::fromUtf8(QJsonDocument(response).toJson(QJsonDocument::Compact));
+            if (callback) callback(true, output);
+        });
+        QTimer::singleShot(4000, this, [this, id, callback] {
+            if (!cheatRequestCallbacks_.contains(id)) return;
+            cheatRequestCallbacks_.remove(id);
+            if (callback) callback(false, QStringLiteral("Cheat command timed out."));
+        });
+    }
+    void triggerCheatReadRam(int addr, int len, std::function<void(bool, const QString&)> callback) {
+        if (!isNesRunnerConnected()) {
+            if (callback) callback(false, QStringLiteral("Active NES runner connection required."));
+            return;
+        }
+        const int clampedAddr = std::clamp(addr, 0, 0xFFFF);
+        const int clampedLen = std::clamp(len, 1, 64);
+        const int id = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", clampedAddr}, {"len", clampedLen}});
+        cheatRequestCallbacks_.insert(id, [clampedAddr, callback](const QJsonObject& response) {
+            const bool ok = response.value("ok").toBool();
+            if (!ok) {
+                if (callback) callback(false, response.value("err").toString("read_ram failed"));
+                return;
+            }
+            const QString hex = response.value("hex").toString().toUpper();
+            QString spaced;
+            for (int i = 0; i + 1 < hex.size(); i += 2) {
+                if (!spaced.isEmpty()) spaced += QLatin1Char(' ');
+                spaced += hex.mid(i, 2);
+            }
+            if (callback) callback(true, QString("$%1: %2").arg(clampedAddr, 4, 16, QChar('0')).toUpper().arg(spaced));
+        });
+        QTimer::singleShot(4000, this, [this, id, callback] {
+            if (!cheatRequestCallbacks_.contains(id)) return;
+            cheatRequestCallbacks_.remove(id);
+            if (callback) callback(false, QStringLiteral("read_ram timed out."));
+        });
+    }
+    void triggerCheatForceClear() {
+        if (clearButton_ && clearButton_->isEnabled()) clearStage();
+    }
+    std::function<void()> onOpenCheatMenu;
 
 protected:
     void showEvent(QShowEvent* event) override {
@@ -3744,6 +3863,11 @@ private:
             debugResponseBuffer_.remove(0, newline + 1);
             const auto response = QJsonDocument::fromJson(line).object();
             const int responseId = response.value("id").toInt(-1);
+            if (responseId > 0 && cheatRequestCallbacks_.contains(responseId)) {
+                auto cb = cheatRequestCallbacks_.take(responseId);
+                if (cb) cb(response);
+                continue;
+            }
             if (sceneScreenshotPending_ && responseId == sceneScreenshotRequestId_) {
                 sceneScreenshotPending_ = false;
                 if (response.value("ok").toBool()) {
@@ -4454,7 +4578,6 @@ private:
         lostLifeSoundPlayer_.stop();
         playCustomSound(runWonSoundPlayer_, runWonSoundPath_);
         clearButton_->setEnabled(false);
-        if (rewindButton_) rewindButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         quitButton_->setText("DONE");
         titleLabel_->setText("GOLD MEDAL!");
@@ -4482,40 +4605,6 @@ private:
                 statusLabel_->setText("Pause response timed out · rebuild this native game");
             }
         });
-    }
-    void requestRewindMenu() {
-        if (!configuredRewindEnabled()) {
-            statusLabel_->setText("Rewind history is disabled · enable it in Settings.");
-            return;
-        }
-        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
-            statusLabel_->setText("Start or reopen a game to use rewind.");
-            return;
-        }
-        const auto& game = games_.at(stages_.at(stage_).gameIndex);
-        const int rewindSeconds = configuredRewindSeconds();
-        if (game.console == "SNES") {
-            statusLabel_->setText(
-                QString("SNES rewind captures the last %1s · press L2 on your controller inside the SNES window to rewind.")
-                    .arg(rewindSeconds));
-            return;
-        }
-        if (!runnerConnected_ || startupSocket_.state() != QAbstractSocket::ConnectedState) {
-            statusLabel_->setText("Rewind needs an active NES runner connection; wait a moment or rebuild the game.");
-            return;
-        }
-        if (paused_) {
-            paused_ = false;
-            pendingPauseDesired_ = false;
-            pauseButton_->setText("Ⅱ  PAUSE");
-            pauseButton_->setEnabled(true);
-            setRunClockActive(true);
-            sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", false}});
-        }
-        sendDebugRequest(QJsonObject{{"cmd", "action"}, {"name", "rewind"}, {"frames", 2}});
-        statusLabel_->setText(
-            QString("Rewind timeline opened (last %1s captured · D-Pad/Arrows to scrub, A/Enter to resume · L2 in-game)")
-                .arg(rewindSeconds));
     }
     int ensureResolvedStageTarget(std::size_t stageIndex) {
         if (stageIndex >= stages_.size()) return -1;
@@ -4810,26 +4899,15 @@ private:
         tetrisSecondsRemaining_ = tetrisTimeLimitSeconds_;
         expectedExit_ = false;
         runnerConnected_ = false;
+        cheatRequestCallbacks_.clear();
         paused_ = false;
         pauseButton_->setText("Ⅱ  PAUSE");
         timeLabel_->setText("00:00");
         timerCaption_->clear();
-        const bool rewindEnabled = configuredRewindEnabled();
-        const int rewindSeconds = configuredRewindSeconds();
         pauseButton_->setEnabled(game.console != "SNES");
         pauseButton_->setToolTip(game.console == "SNES"
             ? "Use the SNES game's own pause control; this standalone host has no Roulette pause bridge."
             : "Freeze emulation and audio until resumed.");
-        if (rewindButton_) {
-            rewindButton_->setEnabled(rewindEnabled);
-            rewindButton_->setToolTip(!rewindEnabled
-                ? "Rewind history is disabled · enable it in Settings."
-                : game.console == "SNES"
-                    ? QString("Rewind captures the last %1s · press L2 inside the SNES game window to open the rewind filmstrip.")
-                          .arg(rewindSeconds)
-                    : QString("Open the %1-second rewind timeline (or press L2 / F8 inside the NES game window).")
-                          .arg(rewindSeconds));
-        }
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -5337,7 +5415,6 @@ private:
             progress_->setValue(goal_);
             clearButton_->setEnabled(false);
             loseLifeButton_->setEnabled(false);
-            if (rewindButton_) rewindButton_->setEnabled(false);
             pauseButton_->setEnabled(false);
             quitButton_->setEnabled(true);
             quitButton_->setText("DONE");
@@ -5352,7 +5429,6 @@ private:
         }
         clearButton_->setEnabled(true);
         loseLifeButton_->setEnabled(true);
-        if (rewindButton_) rewindButton_->setEnabled(configuredRewindEnabled());
         pauseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
@@ -5372,7 +5448,6 @@ private:
         statusLabel_->setText("Run over · restart from the launcher.");
         clearButton_->setEnabled(false);
         loseLifeButton_->setEnabled(false);
-        if (rewindButton_) rewindButton_->setEnabled(false);
         pauseButton_->setEnabled(false);
         quitButton_->setEnabled(true);
         quitButton_->setText("DONE");
@@ -5402,7 +5477,6 @@ private:
         }
         clearButton_->setEnabled(true);
         loseLifeButton_->setEnabled(true);
-        if (rewindButton_) rewindButton_->setEnabled(configuredRewindEnabled());
         pauseButton_->setEnabled(true);
         quitButton_->setEnabled(true);
         updateDisplay();
@@ -5611,9 +5685,9 @@ private:
     QProgressBar* progress_ = nullptr;
     QPushButton* clearButton_ = nullptr;
     QPushButton* loseLifeButton_ = nullptr;
-    QPushButton* rewindButton_ = nullptr;
     QPushButton* pauseButton_ = nullptr;
     QPushButton* quitButton_ = nullptr;
+    QHash<int, std::function<void(const QJsonObject&)>> cheatRequestCallbacks_;
     QFrame* postRunCard_ = nullptr;
     QLabel* postRunSummaryLabel_ = nullptr;
     QPushButton* copyRunSummaryBtn_ = nullptr;
@@ -6644,7 +6718,7 @@ private:
         tetrisCard->addLayout(tetrisGrid);
 
         auto* rewindCard = makeCard(runPage, "REWIND HISTORY (NES & SNES)",
-            "Rolling snapshot buffer (4 snapshots/s, default 20s) · Press L2 in-game or click Rewind in the run panel.");
+            "Rolling snapshot buffer (4 snapshots/s, default 20s) · Press L2 (or F8 in NES) in-game, or use the \"1337\" cheat menu.");
         auto* rewindEnabledCheck = new QCheckBox("Enable rewind history (last 20s by default)");
         rewindEnabledCheck->setChecked(configuredRewindEnabled());
         rewindEnabledCheck->setStyleSheet("font-weight:600;");
@@ -6859,8 +6933,8 @@ private:
         });
         diagCard->addLayout(diagRow);
 
-        auto* expCard = makeCard(libraryPage, "BUILD QUEUE & EXPERIMENTAL",
-            "Control native build concurrency and opt-in completion automation.", true);
+        auto* expCard = makeCard(libraryPage, "NATIVE BUILD QUEUE",
+            "Control native build concurrency; auto-advance now lives on the front page.", true);
         auto* buildModeRow = new QHBoxLayout;
         buildModeRow->setSpacing(12);
         auto* maxBuildsSpin = new QSpinBox;
@@ -6872,12 +6946,6 @@ private:
         buildModeRow->addWidget(maxBuildsSpin);
         expCard->addLayout(buildModeRow);
         expCard->addWidget(makeHint("Applies to single builds, UPDATE OUTDATED, and BUILD ALL. Simultaneous builds use more CPU and memory."));
-
-        auto* autoAdvanceCheck = new QCheckBox("Auto-advance on detected completion");
-        autoAdvanceCheck->setChecked(QSettings().value("experimental/autoAdvance", false).toBool());
-        autoAdvanceCheck->setToolTip("When enabled, Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, Castlevania, Zelda II, Kirby's Adventure, and Mega Man 1–6 use game-specific RAM signals. Other titles use a stable large-scene-change detector that can mistake menus, rooms, or death transitions for clears. Leave this off for fully manual control.");
-        expCard->addWidget(autoAdvanceCheck);
-        expCard->addWidget(makeHint("Uses RAM signals for supported NES titles and scene-change heuristics elsewhere; hover for details."));
         libraryPage->addStretch();
 
         connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
@@ -6914,7 +6982,6 @@ private:
         const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
         runPanelOnTop_ = alwaysOnTop->isChecked();
         maxSimultaneousBuilds_ = std::clamp(maxBuildsSpin->value(), 1, kMaxSimultaneousBuilds);
-        const bool experimentalAutoAdvance = autoAdvanceCheck->isChecked();
         hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
         settings.setValue("softcore/enabled", softcoreEnabled_);
@@ -6934,7 +7001,6 @@ private:
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("library/nativeBuildEnabled", true);
         settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
-        settings.setValue("experimental/autoAdvance", experimentalAutoAdvance);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         if (compileManager_) {
             compileManager_->setMaxSimultaneous(maxSimultaneousBuilds_);
@@ -7401,6 +7467,22 @@ private:
         rampRow->addWidget(rampSummaryLabel_, 1);
         rampRow->addWidget(quickSettings);
         rulesLayout->addLayout(rampRow);
+
+        autoAdvanceCheck_ = new QCheckBox("Auto-advance on detected stage clear");
+        autoAdvanceCheck_->setChecked(configuredAutoAdvanceEnabled());
+        autoAdvanceCheck_->setStyleSheet("color:#dfe7ef;font-size:11px;font-weight:700;border:0;");
+        autoAdvanceCheck_->setToolTip(
+            "Enabled by default. Uses game-specific RAM signals for supported NES/SNES titles "
+            "(Pac-Man, Super Mario Bros., Wario's Woods, Yoshi's Cookie, Dr. Mario, Contra, Castlevania, "
+            "Zelda II, Kirby's Adventure, Mega Man 1–6, Mario World, DKC, Yoshi's Island, TMNT IV) "
+            "and a large-scene-change detector elsewhere. Uncheck for fully manual advancing.");
+        connect(autoAdvanceCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+            QSettings s;
+            s.setValue("experimental/autoAdvance", enabled);
+            s.setValue("experimental/autoAdvanceDefaultOnMigrated", true);
+            if (activeRun_) activeRun_->setAutoAdvanceEnabled(enabled);
+        });
+        rulesLayout->addWidget(autoAdvanceCheck_);
         right->addWidget(rulesCard);
 
         // Card 2: Seed & Sharing
@@ -9821,8 +9903,7 @@ private:
             const QString seed = QString::fromUtf8(p.seed.data(), static_cast<qsizetype>(p.seed.size()));
             auto* run = new RunWindow(state->matchedGames, indexes, p.goal, p.startingLives,
                                       seed, settings, nullptr, p.blind);
-            run->setAttribute(Qt::WA_DeleteOnClose);
-            activeRun_ = run;
+            attachActiveRun(run);
             connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
             dialog.accept();
             run->begin();
@@ -9903,8 +9984,7 @@ private:
             nullptr, root.value("blind").toBool(), static_cast<std::size_t>(stage), lives, statePath,
             std::max<qint64>(0, root.value("elapsedMs").toVariant().toLongLong()),
             RunMode::ClassicHearts, 300, levelsCleared);
-        run->setAttribute(Qt::WA_DeleteOnClose);
-        activeRun_ = run;
+        attachActiveRun(run);
         run->begin();
         run->show();
     }
@@ -9940,8 +10020,7 @@ private:
         auto* run = new RunWindow(runGames, selected, courseGoal, livesSpin_->value(),
             seedInput_->text().trimmed(), runSettings, nullptr, false, 0, -1, {}, 0,
             runMode_, survivalMinutes_ * 60);
-        run->setAttribute(Qt::WA_DeleteOnClose);
-        activeRun_ = run;
+        attachActiveRun(run);
         connect(run, &QObject::destroyed, this, [this] { refreshTable(); });
         run->begin();
         run->show();
@@ -10576,9 +10655,17 @@ private:
         refreshAll();
         dialog.exec();
     }
+    void attachActiveRun(RunWindow* run) {
+        run->setAttribute(Qt::WA_DeleteOnClose);
+        activeRun_ = run;
+        run->onOpenCheatMenu = [this] { openSecretInvincibilityDialog(); };
+    }
     bool promptInvincibilityPassword() {
         if (invincibilitySessionUnlocked_) return true;
-        QDialog dialog(this);
+        QWidget* dialogParent = (activeRun_ && activeRun_->isVisible())
+            ? static_cast<QWidget*>(activeRun_.data())
+            : static_cast<QWidget*>(this);
+        QDialog dialog(dialogParent);
         dialog.setWindowTitle("Restricted Access");
         dialog.setMinimumWidth(360);
         dialog.setStyleSheet(QStringLiteral(
@@ -10591,7 +10678,7 @@ private:
 
         auto* header = new QLabel("ENTER ACCESS CODE");
         header->setStyleSheet("color:#c5f36b;font-size:12px;font-weight:800;letter-spacing:1.4px;");
-        auto* sub = new QLabel("Enter the hidden code to manage per-game invincibility overrides.");
+        auto* sub = new QLabel("Enter the hidden code to open the Universal Cheat & Testing Menu (rewind, live cheats, RAM inspector, invincibility).");
         sub->setWordWrap(true);
         sub->setStyleSheet("color:#9eb0c4;font-size:11px;");
         auto* codeInput = new QLineEdit;
@@ -10647,31 +10734,248 @@ private:
             initialEnabled = true;
         }
 
-        QDialog dialog(this);
-        dialog.setWindowTitle("Invincibility Override · 1337");
-        dialog.setMinimumSize(640, 560);
+        QWidget* dialogParent = (activeRun_ && activeRun_->isVisible())
+            ? static_cast<QWidget*>(activeRun_.data())
+            : static_cast<QWidget*>(this);
+        QDialog dialog(dialogParent);
+        dialog.setWindowTitle("Universal Cheat & Testing Menu · 1337");
+        dialog.setMinimumSize(700, 620);
         dialog.setStyleSheet(QStringLiteral(
             "QDialog{background:#101827;color:#f4f1e9;} "
             "QLabel{color:#dfe7ef;} "
-            "QScrollArea{background:#131f30;border:1px solid #2b3f57;}"));
+            "QScrollArea{background:#131f30;border:1px solid #2b3f57;} "
+            "QTabWidget::pane{border:1px solid #2b3f57;background:#131f30;top:-1px;} "
+            "QTabBar::tab{background:#162234;color:#9eb0c4;padding:8px 16px;border:1px solid #2b3f57;border-bottom:0;font-weight:700;} "
+            "QTabBar::tab:selected{background:#1e3048;color:#c5f36b;} "
+            "QLineEdit,QPlainTextEdit{background:#0d1522;color:#f4f1e9;border:1px solid #354c66;padding:6px 8px;font:12px monospace;}"));
         auto* root = new QVBoxLayout(&dialog);
         root->setContentsMargins(18, 16, 18, 16);
-        root->setSpacing(12);
+        root->setSpacing(10);
 
-        auto* titleLabel = new QLabel("INVINCIBILITY OVERRIDE // CODE 1337");
+        auto* titleLabel = new QLabel("UNIVERSAL CHEAT & TESTING MENU // CODE 1337");
         titleLabel->setStyleSheet("color:#c5f36b;font-size:13px;font-weight:800;letter-spacing:1.4px;");
+        auto* activeStatusLabel = new QLabel;
+        activeStatusLabel->setWordWrap(true);
+        const bool hasActiveRun = (activeRun_ != nullptr);
+        const bool nesConnected = hasActiveRun && activeRun_->isNesRunnerConnected();
+        if (!hasActiveRun) {
+            activeStatusLabel->setText("No active run — rewind & invincibility preferences save for your next launch. (Press Ctrl+Shift+I during a run for live cheat/RAM controls.)");
+            activeStatusLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
+        } else if (nesConnected) {
+            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (NES debug TCP connected — live rewind, cyc_cheat & RAM inspection ready)")
+                .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
+            activeStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
+        } else {
+            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (live NES TCP bridge inactive — SNES uses in-window L2 rewind)")
+                .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
+            activeStatusLabel->setStyleSheet("color:#ffd27d;font-size:11px;font-weight:700;");
+        }
+        root->addWidget(titleLabel);
+        root->addWidget(activeStatusLabel);
+
+        auto* tabs = new QTabWidget;
+        root->addWidget(tabs, 1);
+
+        // ── Tab 1: Rewind & Live Cheats ──────────────────────────────────────
+        auto* cheatTab = new QWidget;
+        auto* cheatLayout = new QVBoxLayout(cheatTab);
+        cheatLayout->setContentsMargins(12, 12, 12, 12);
+        cheatLayout->setSpacing(12);
+
+        auto* rewindBox = new QFrame;
+        rewindBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
+        auto* rewindBoxLayout = new QVBoxLayout(rewindBox);
+        rewindBoxLayout->setSpacing(8);
+        auto* rewindHeader = new QLabel("REWIND CONTROLS & SETTINGS");
+        rewindHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
+        rewindBoxLayout->addWidget(rewindHeader);
+
+        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (NES 240-slot ring buffer & SNES L2 rewind)");
+        rewindEnableCheck->setChecked(configuredRewindEnabled());
+        rewindEnableCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+        rewindBoxLayout->addWidget(rewindEnableCheck);
+
+        auto* rewindDepthRow = new QHBoxLayout;
+        rewindDepthRow->setSpacing(10);
+        auto* rewindSlider = new QSlider(Qt::Horizontal);
+        rewindSlider->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
+        rewindSlider->setValue(configuredRewindSeconds());
+        auto* rewindSpin = new QSpinBox;
+        rewindSpin->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
+        rewindSpin->setSuffix(" s");
+        rewindSpin->setValue(configuredRewindSeconds());
+        styleCompactNumber(rewindSpin, 78, 11);
+        connect(rewindSlider, &QSlider::valueChanged, rewindSpin, &QSpinBox::setValue);
+        connect(rewindSpin, qOverload<int>(&QSpinBox::valueChanged), rewindSlider, &QSlider::setValue);
+        auto* rewindDepthLabel = new QLabel("Default rewind window");
+        rewindDepthLabel->setStyleSheet("border:0;color:#dfe7ef;");
+        rewindDepthRow->addWidget(rewindDepthLabel);
+        rewindDepthRow->addWidget(rewindSlider, 1);
+        rewindDepthRow->addWidget(rewindSpin);
+        rewindBoxLayout->addLayout(rewindDepthRow);
+
+        auto* rewindHint = new QLabel("In-game hotkeys: L2 (NES/SNES) or F8 (NES). Live trigger buttons below jump back cleanly during NES testing:");
+        rewindHint->setWordWrap(true);
+        rewindHint->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
+        rewindBoxLayout->addWidget(rewindHint);
+
+        auto* liveRewindRow = new QHBoxLayout;
+        liveRewindRow->setSpacing(8);
+        auto* consoleLog = new QPlainTextEdit;
+        consoleLog->setReadOnly(true);
+        consoleLog->setMaximumHeight(160);
+        consoleLog->setPlaceholderText("Live cheat, rewind, and RAM readback output appears here…");
+        auto appendCheatLog = [consoleLog](const QString& tag, const QString& msg) {
+            const QString stamp = QDateTime::currentDateTime().toString("HH:mm:ss");
+            consoleLog->appendPlainText(QString("[%1] %2: %3").arg(stamp, tag, msg));
+        };
+
+        auto addRewindBtn = [&, this](const QString& label, int secs) {
+            auto* btn = new QPushButton(label);
+            btn->setObjectName("secondary");
+            btn->setEnabled(nesConnected);
+            connect(btn, &QPushButton::clicked, &dialog, [this, secs, appendCheatLog] {
+                if (!activeRun_) {
+                    appendCheatLog("REWIND", "No active run.");
+                    return;
+                }
+                activeRun_->triggerCheatRewindSeconds(secs, [secs, appendCheatLog](bool ok, const QString& msg) {
+                    appendCheatLog(ok ? QString("REWIND -%1s").arg(secs) : QStringLiteral("REWIND ERR"), msg);
+                });
+            });
+            liveRewindRow->addWidget(btn);
+        };
+        addRewindBtn("Rewind -3s", 3);
+        addRewindBtn("Rewind -5s", 5);
+        addRewindBtn("Rewind -10s", 10);
+        addRewindBtn("Rewind -20s", 20);
+        liveRewindRow->addStretch(1);
+        rewindBoxLayout->addLayout(liveRewindRow);
+        cheatLayout->addWidget(rewindBox);
+
+        auto* testingBox = new QFrame;
+        testingBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
+        auto* testingLayout = new QVBoxLayout(testingBox);
+        testingLayout->setSpacing(8);
+        auto* testingHeader = new QLabel("LIVE NES CHEATS & TESTING CONSOLE");
+        testingHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
+        testingLayout->addWidget(testingHeader);
+
+        auto* quickCheatRow = new QHBoxLayout;
+        quickCheatRow->setSpacing(8);
+        auto* listHoldsBtn = new QPushButton("LIST HOLDS");
+        listHoldsBtn->setObjectName("secondary");
+        listHoldsBtn->setEnabled(nesConnected);
+        auto* unholdAllBtn = new QPushButton("UNHOLD ALL");
+        unholdAllBtn->setObjectName("secondary");
+        unholdAllBtn->setEnabled(nesConnected);
+        auto* forceClearBtn = new QPushButton("FORCE CLEAR STAGE");
+        forceClearBtn->setObjectName("secondary");
+        forceClearBtn->setEnabled(hasActiveRun);
+        auto* reapplyInvincBtn = new QPushButton("RE-APPLY INVINCIBILITY");
+        reapplyInvincBtn->setObjectName("secondary");
+        reapplyInvincBtn->setEnabled(nesConnected);
+        quickCheatRow->addWidget(listHoldsBtn);
+        quickCheatRow->addWidget(unholdAllBtn);
+        quickCheatRow->addWidget(forceClearBtn);
+        quickCheatRow->addWidget(reapplyInvincBtn);
+        quickCheatRow->addStretch(1);
+        testingLayout->addLayout(quickCheatRow);
+
+        auto* rawCmdRow = new QHBoxLayout;
+        rawCmdRow->setSpacing(8);
+        auto* rawCmdInput = new QLineEdit;
+        rawCmdInput->setPlaceholderText("cyc_cheat command: HOLD 00A6 01 | POKE 075A 09 | UNHOLD 00A6 | LIST");
+        rawCmdInput->setEnabled(nesConnected);
+        auto* sendRawBtn = new QPushButton("Send Cheat");
+        sendRawBtn->setObjectName("primary");
+        sendRawBtn->setEnabled(nesConnected);
+        rawCmdRow->addWidget(rawCmdInput, 1);
+        rawCmdRow->addWidget(sendRawBtn);
+        testingLayout->addLayout(rawCmdRow);
+
+        auto* ramRow = new QHBoxLayout;
+        ramRow->setSpacing(8);
+        auto* ramLabel = new QLabel("RAM Address (hex)");
+        ramLabel->setStyleSheet("border:0;color:#dfe7ef;");
+        auto* ramAddrInput = new QLineEdit;
+        ramAddrInput->setPlaceholderText("00A6");
+        ramAddrInput->setMaximumWidth(100);
+        ramAddrInput->setEnabled(nesConnected);
+        auto* ramLenSpin = new QSpinBox;
+        ramLenSpin->setRange(1, 32);
+        ramLenSpin->setValue(8);
+        ramLenSpin->setSuffix(" B");
+        ramLenSpin->setEnabled(nesConnected);
+        styleCompactNumber(ramLenSpin, 68, 11);
+        auto* readRamBtn = new QPushButton("Read RAM");
+        readRamBtn->setObjectName("secondary");
+        readRamBtn->setEnabled(nesConnected);
+        ramRow->addWidget(ramLabel);
+        ramRow->addWidget(ramAddrInput);
+        ramRow->addWidget(ramLenSpin);
+        ramRow->addWidget(readRamBtn);
+        ramRow->addStretch(1);
+        testingLayout->addLayout(ramRow);
+        testingLayout->addWidget(consoleLog);
+        cheatLayout->addWidget(testingBox, 1);
+
+        auto sendRawCmd = [this, rawCmdInput, appendCheatLog](const QString& explicitText = {}) {
+            if (!activeRun_) return;
+            const QString text = explicitText.isEmpty() ? rawCmdInput->text().trimmed() : explicitText;
+            activeRun_->triggerCheatRawCommand(text, [text, appendCheatLog](bool ok, const QString& resp) {
+                appendCheatLog(ok ? (text.isEmpty() ? QStringLiteral("LIST") : text) : QStringLiteral("CHEAT ERR"), resp);
+            });
+        };
+        connect(listHoldsBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd("LIST"); });
+        connect(unholdAllBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd("UNHOLD ALL"); });
+        connect(forceClearBtn, &QPushButton::clicked, &dialog, [this, appendCheatLog] {
+            if (!activeRun_) return;
+            activeRun_->triggerCheatForceClear();
+            appendCheatLog("STAGE", "Triggered stage clear.");
+        });
+        connect(reapplyInvincBtn, &QPushButton::clicked, &dialog, [this, appendCheatLog] {
+            if (!activeRun_) return;
+            activeRun_->reloadInvincibilitySettings();
+            appendCheatLog("INVINCIBILITY", "Re-applied invincibility override rules to active stage.");
+        });
+        connect(sendRawBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd(); });
+        connect(rawCmdInput, &QLineEdit::returnPressed, &dialog, [sendRawCmd] { sendRawCmd(); });
+        connect(readRamBtn, &QPushButton::clicked, &dialog, [this, ramAddrInput, ramLenSpin, appendCheatLog] {
+            if (!activeRun_) return;
+            QString hex = ramAddrInput->text().trimmed();
+            if (hex.startsWith('$')) hex.remove(0, 1);
+            if (hex.startsWith("0x", Qt::CaseInsensitive)) hex.remove(0, 2);
+            bool ok = false;
+            const int addr = hex.toInt(&ok, 16);
+            if (!ok || addr < 0 || addr > 0xFFFF) {
+                appendCheatLog("RAM ERR", "Enter a valid hex address (0000..FFFF).");
+                return;
+            }
+            activeRun_->triggerCheatReadRam(addr, ramLenSpin->value(), [appendCheatLog](bool readOk, const QString& msg) {
+                appendCheatLog(readOk ? QStringLiteral("RAM") : QStringLiteral("RAM ERR"), msg);
+            });
+        });
+
+        tabs->addTab(cheatTab, "Rewind & Live Cheats");
+
+        // ── Tab 2: Invincibility Override ─────────────────────────────────────
+        auto* invincTab = new QWidget;
+        auto* invincLayout = new QVBoxLayout(invincTab);
+        invincLayout->setContentsMargins(12, 12, 12, 12);
+        invincLayout->setSpacing(10);
+
         auto* hintLabel = new QLabel(
             "Check or revise which games receive runtime RAM invincibility during runs. "
             "Hard games are pre-selected by default; changes save across sessions and apply to active or new NES stages.");
         hintLabel->setWordWrap(true);
         hintLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
-        root->addWidget(titleLabel);
-        root->addWidget(hintLabel);
+        invincLayout->addWidget(hintLabel);
 
         auto* masterToggle = new QCheckBox("Enable invincibility override during runs");
         masterToggle->setChecked(initialEnabled);
         masterToggle->setStyleSheet("font-weight:700;color:#f4f1e9;");
-        root->addWidget(masterToggle);
+        invincLayout->addWidget(masterToggle);
 
         auto* toolbar = new QHBoxLayout;
         toolbar->setSpacing(8);
@@ -10688,7 +10992,7 @@ private:
         toolbar->addWidget(noneBtn);
         toolbar->addStretch(1);
         toolbar->addWidget(countLabel);
-        root->addLayout(toolbar);
+        invincLayout->addLayout(toolbar);
 
         auto* scroll = new QScrollArea;
         scroll->setWidgetResizable(true);
@@ -10757,7 +11061,7 @@ private:
         }
         listLayout->addStretch(1);
         scroll->setWidget(listHost);
-        root->addWidget(scroll, 1);
+        invincLayout->addWidget(scroll, 1);
 
         auto updateCount = [countLabel, &rows, supportedCount, masterToggle] {
             int checked = 0;
@@ -10787,19 +11091,20 @@ private:
             updateCount();
         });
         updateCount();
+        tabs->addTab(invincTab, "Invincibility Override");
 
         auto* footer = new QHBoxLayout;
         footer->addStretch(1);
-        auto* cancelBtn = new QPushButton("Cancel");
+        auto* cancelBtn = new QPushButton("Close");
         cancelBtn->setObjectName("secondary");
-        auto* saveBtn = new QPushButton("Save & Apply");
+        auto* saveBtn = new QPushButton("Save & Apply Settings");
         saveBtn->setObjectName("primary");
         footer->addWidget(cancelBtn);
         footer->addWidget(saveBtn);
         root->addLayout(footer);
 
         connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-        connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, masterToggle, &rows] {
+        connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, rewindEnableCheck, rewindSpin, masterToggle, &rows] {
             invincibilityEnabled_ = masterToggle->isChecked();
             invincibilityCustomized_ = true;
             invincibilityGames_.clear();
@@ -10811,14 +11116,19 @@ private:
                 }
             }
             QSettings settings;
+            settings.setValue("rewind/enabled", rewindEnableCheck->isChecked());
+            settings.setValue("rewind/seconds", rr::clampRewindSeconds(rewindSpin->value()));
+            settings.setValue("rewind/default20Migrated", true);
             settings.setValue("cheats/invincibilityEnabled", invincibilityEnabled_);
             settings.setValue("cheats/invincibilityCustomized", true);
             settings.setValue("cheats/invincibilityGames", savedList);
             settings.sync();
             if (activeRun_) activeRun_->reloadInvincibilitySettings();
-            statusBar()->showMessage(invincibilityEnabled_
-                ? QString("Invincibility override active for %1 game(s).").arg(savedList.size())
-                : QStringLiteral("Invincibility override paused."), 5000);
+            statusBar()->showMessage(QString("Cheat menu saved · Rewind %1 (%2s) · Invincibility %3 (%4 game(s)).")
+                .arg(rewindEnableCheck->isChecked() ? QStringLiteral("ON") : QStringLiteral("OFF"))
+                .arg(rr::clampRewindSeconds(rewindSpin->value()))
+                .arg(invincibilityEnabled_ ? QStringLiteral("ON") : QStringLiteral("OFF"))
+                .arg(savedList.size()), 5000);
             dialog.accept();
         });
 
@@ -10855,6 +11165,7 @@ private:
     QSet<QString> invincibilityGames_;
     QLabel* modePillLabel_ = nullptr;
     QLabel* rampSummaryLabel_ = nullptr;
+    QCheckBox* autoAdvanceCheck_ = nullptr;
     QLabel* poolStatusLabel_ = nullptr;
     UseSelectionHeader* selectionHeader_ = nullptr;
     QLabel* softcoreStatusLabel_ = nullptr;

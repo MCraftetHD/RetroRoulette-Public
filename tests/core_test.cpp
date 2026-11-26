@@ -435,6 +435,27 @@ int main() {
         "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);\n");
     check(rewindTcp && rewindTcp->find("cyc_tcp_register(\"rewind\"") != std::string::npos);
     check(rewindTcp && rewindTcp->find("seconds < 1 || seconds > 60") != std::string::npos);
+    check(rewindTcp && rewindTcp->find("RrRewindSlot s_rr_rw_slots") != std::string::npos);
+    check(rewindTcp && rewindTcp->find("rr_rw_rewind_seconds") != std::string::npos);
+
+    const auto nativeRewindPrePause = rr::patchRunnerNativeRewindLoop(
+        "        if (online || (!open && !inactive)) {\n"
+        "            cyc_run_frame();\n"
+        "            cyc_host_frame_done(++s_frames_done);\n"
+        "        }\n");
+    check(nativeRewindPrePause && nativeRewindPrePause->find("rr_rw_step_back();") != std::string::npos);
+    check(nativeRewindPrePause && nativeRewindPrePause->find("rr_rw_maybe_capture(s_frames_done);") != std::string::npos);
+    check(nativeRewindPrePause && nativeRewindPrePause->find("if (!s_rr_rw_active && (online || (!open && !inactive)))") != std::string::npos);
+
+    const auto nativeRewindPostPause = rr::patchRunnerNativeRewindLoop(
+        "        if (!s_rr_full_paused && (online || (!open && !inactive))) {\n"
+        "            cyc_run_frame();\n"
+        "            cyc_host_frame_done(++s_frames_done);\n"
+        "        }\n");
+    check(nativeRewindPostPause && nativeRewindPostPause->find("rr_rw_step_back();") != std::string::npos);
+    check(nativeRewindPostPause && nativeRewindPostPause->find("if (!s_rr_full_paused && !s_rr_rw_active && (online || (!open && !inactive)))") != std::string::npos);
+    check(nativeRewindPostPause && nativeRewindPostPause->find("rr_rw_maybe_capture(s_frames_done);") != std::string::npos);
+    check(!rr::patchRunnerNativeRewindLoop("different upstream source").has_value());
     const auto overlayHeader = rr::patchRunnerTetrisOverlayUiHeader("bool cyc_state_ui_is_open(void);\n");
     check(overlayHeader && overlayHeader->find("cyc_state_ui_tetris_overlay_active") != std::string::npos);
     // CRLF checkouts (default Git on Windows) must patch cleanly too.
@@ -464,11 +485,14 @@ int main() {
     const auto actualRewindUi = rr::patchRunnerRewindStateUi(upstreamStateUi);
     const auto actualRewindHeader = rr::patchRunnerRewindStateUiHeader(upstreamStateUiHeader);
     const auto actualRewindTcp = rr::patchRunnerRewindTcp(upstreamRunner);
+    const auto actualNativeRewindLoop = actualRewindTcp
+        ? rr::patchRunnerNativeRewindLoop(*actualRewindTcp) : std::nullopt;
     const auto actualTetrisUi = actualRewindUi ? rr::patchRunnerTetrisOverlayUi(*actualRewindUi) : std::nullopt;
     const auto actualTetrisHeader = actualRewindHeader
         ? rr::patchRunnerTetrisOverlayUiHeader(*actualRewindHeader) : std::nullopt;
     const auto actualTetrisImgui = rr::patchRunnerTetrisOverlayImgui(upstreamUiImgui);
-    const auto actualTetrisTcp = actualRewindTcp ? rr::patchRunnerTetrisOverlayTcp(*actualRewindTcp) : std::nullopt;
+    const auto actualTetrisTcp = actualNativeRewindLoop
+        ? rr::patchRunnerTetrisOverlayTcp(*actualNativeRewindLoop) : std::nullopt;
     const auto actualStageUi = actualTetrisUi ? rr::patchRunnerStageOverlayUi(*actualTetrisUi) : std::nullopt;
     const auto actualStageHeader = actualTetrisHeader
         ? rr::patchRunnerStageOverlayUiHeader(*actualTetrisHeader) : std::nullopt;
