@@ -5084,6 +5084,8 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
+        const bool rewindEnabled = configuredRewindEnabled();
+        const int rewindSeconds = configuredRewindSeconds();
         if (game.console == "NES") {
             QString runnerConfig;
             QString configError;
