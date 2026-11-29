@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.18.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.20.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,10 +10,18 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia Web
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
-# Keep in sync with the checked-in NESRecomp/SNESRecomp submodule gitlinks.
+set(SEGAGENESISRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/segagenesisrecomp")
+set(SONIC1RECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonicthehedgehogrecomp")
+set(SONIC2RECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonicthehedgehog2recomp")
+set(SONIC3KRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonic3andknucklesrecomp")
+# Keep in sync with the checked-in submodule gitlinks.
 # Used for app-data cache keys and bootstrapping submodules in source ZIPs.
 set(RR_NESRECOMP_REF "4f11ad150189d78709a3da2893e19a0045edcd6c")
 set(RR_SNESRECOMP_REF "80a41241e39bfffd384506fbe7ca65b386e03050")
+set(RR_SEGAGENESISRECOMP_REF "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b")
+set(RR_SONIC1RECOMP_REF "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
+set(RR_SONIC2RECOMP_REF "7278237add61a313dac6e9c7472252471e93b7b2")
+set(RR_SONIC3KRECOMP_REF "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
 # The SNES build helper patches the pinned framework at build time. Its patch
 # revision is part of every SNES build flavour, so a new patch retires existing
 # native builds (the library shows BUILD NATIVE again) instead of launching a
@@ -26,6 +34,16 @@ if(NOT RR_SNES_PATCH_COUNT EQUAL 1)
 endif()
 string(REGEX REPLACE [[.*"([^"]+)".*]] [[\1]] RR_SNES_PATCH_REVISION "${RR_SNES_PATCH_LINES}")
 message(STATUS "SNES runtime compatibility patch: ${RR_SNES_PATCH_REVISION}")
+
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_genesis.py" RR_GENESIS_PATCH_LINES
+     REGEX [[^_GENESIS_PATCH_REVISION *= *"[^"]+"]])
+list(LENGTH RR_GENESIS_PATCH_LINES RR_GENESIS_PATCH_COUNT)
+if(NOT RR_GENESIS_PATCH_COUNT EQUAL 1)
+  message(FATAL_ERROR "Could not read _GENESIS_PATCH_REVISION from scripts/build_genesis.py")
+endif()
+string(REGEX REPLACE [[.*"([^"]+)".*]] [[\1]] RR_GENESIS_PATCH_REVISION "${RR_GENESIS_PATCH_LINES}")
+message(STATUS "Genesis runtime stage hook patch: ${RR_GENESIS_PATCH_REVISION}")
+
 if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
   message(FATAL_ERROR "SNESRecomp source is required. Clone with --recurse-submodules or run: git submodule update --init --recursive")
 endif()
@@ -38,6 +56,19 @@ endif()
 if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/lib/recomp-net/CMakeLists.txt" OR
    NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/lib/retcomm-rbengine/CMakeLists.txt")
   message(FATAL_ERROR "SNESRecomp recursive dependencies are missing. Clone with --recurse-submodules or run: git submodule update --init --recursive")
+endif()
+if(NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/cmake/GenesisRecompRunner.cmake" OR
+   NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/external/m68k-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/external/z80-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/external/rbengine/CMakeLists.txt" OR
+   NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/external/recomp-net/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt")
+  message(FATAL_ERROR "Genesis/Sonic recompilation sources or dependencies are missing. Run: python3 scripts/build.py --init-submodules (or git submodule update --init --recursive)")
 endif()
 
 add_executable(retro-roulette
@@ -77,6 +108,12 @@ target_compile_definitions(retro-roulette PRIVATE
   RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
   RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
   RR_SNES_PATCH_REVISION="${RR_SNES_PATCH_REVISION}"
+  RR_SEGAGENESISRECOMP_SOURCE_DIR="${SEGAGENESISRECOMP_SOURCE_DIR}"
+  RR_SONIC1RECOMP_SOURCE_DIR="${SONIC1RECOMP_SOURCE_DIR}"
+  RR_SONIC2RECOMP_SOURCE_DIR="${SONIC2RECOMP_SOURCE_DIR}"
+  RR_SONIC3KRECOMP_SOURCE_DIR="${SONIC3KRECOMP_SOURCE_DIR}"
+  RR_SEGAGENESISRECOMP_REF="${RR_SEGAGENESISRECOMP_REF}"
+  RR_GENESIS_PATCH_REVISION="${RR_GENESIS_PATCH_REVISION}"
 )
 
 if(MSVC)
@@ -138,4 +175,39 @@ if(RR_HAVE_SNESRECOMP)
     PATTERN "x86" EXCLUDE
   )
 endif()
-install(FILES scripts/build_snes.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
+install(DIRECTORY "${SEGAGENESISRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/segagenesisrecomp COMPONENT RuntimeSupport
+  PATTERN ".git" EXCLUDE
+  PATTERN ".github" EXCLUDE
+  PATTERN "docs" EXCLUDE
+  PATTERN "tests" EXCLUDE
+  PATTERN "s1disasm" EXCLUDE
+  PATTERN "__pycache__" EXCLUDE
+  PATTERN "*.pyc" EXCLUDE
+  PATTERN "*.bin" EXCLUDE
+  PATTERN "*.gen" EXCLUDE
+  PATTERN "*.smd" EXCLUDE
+)
+foreach(_genesis_game_spec
+  "sonicthehedgehogrecomp:${SONIC1RECOMP_SOURCE_DIR}"
+  "sonicthehedgehog2recomp:${SONIC2RECOMP_SOURCE_DIR}"
+  "sonic3andknucklesrecomp:${SONIC3KRECOMP_SOURCE_DIR}")
+  string(REPLACE ":" ";" _genesis_pair "${_genesis_game_spec}")
+  list(GET _genesis_pair 0 _genesis_dir_name)
+  list(GET _genesis_pair 1 _genesis_src_dir)
+  install(DIRECTORY "${_genesis_src_dir}/" DESTINATION "share/retro-roulette/${_genesis_dir_name}" COMPONENT RuntimeSupport
+    PATTERN ".git" EXCLUDE
+    PATTERN ".github" EXCLUDE
+    PATTERN "docs" EXCLUDE
+    PATTERN "tests" EXCLUDE
+    PATTERN "segagenesisrecomp" EXCLUDE
+    PATTERN "s1disasm" EXCLUDE
+    PATTERN "s2disasm" EXCLUDE
+    PATTERN "skdisasm" EXCLUDE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN "*.pyc" EXCLUDE
+    PATTERN "*.bin" EXCLUDE
+    PATTERN "*.gen" EXCLUDE
+    PATTERN "*.smd" EXCLUDE
+  )
+endforeach()
+install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)

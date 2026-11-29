@@ -355,6 +355,58 @@ QString snesrecompRoot() {
     }
     return {};
 }
+QString segagenesisrecompRoot() {
+    QStringList candidates;
+#ifdef RR_SEGAGENESISRECOMP_SOURCE_DIR
+    candidates << QString::fromUtf8(RR_SEGAGENESISRECOMP_SOURCE_DIR);
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + "/segagenesisrecomp";
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette/segagenesisrecomp");
+    candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/segagenesisrecomp");
+    for (const auto& candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/cmake/GenesisRecompRunner.cmake") &&
+            QFileInfo::exists(candidate + "/external/m68k-recomp-core/CMakeLists.txt"))
+            return QDir::cleanPath(candidate);
+    }
+    return {};
+}
+QString sonicRecompSourceRoot(const QString& title) {
+    QString dirName;
+    const char* compileTimePath = nullptr;
+    if (title == QStringLiteral("Sonic the Hedgehog")) {
+        dirName = QStringLiteral("sonicthehedgehogrecomp");
+#ifdef RR_SONIC1RECOMP_SOURCE_DIR
+        compileTimePath = RR_SONIC1RECOMP_SOURCE_DIR;
+#endif
+    } else if (title == QStringLiteral("Sonic the Hedgehog 2")) {
+        dirName = QStringLiteral("sonicthehedgehog2recomp");
+#ifdef RR_SONIC2RECOMP_SOURCE_DIR
+        compileTimePath = RR_SONIC2RECOMP_SOURCE_DIR;
+#endif
+    } else if (title == QStringLiteral("Sonic 3 & Knuckles") ||
+               title == QStringLiteral("Sonic the Hedgehog 3") ||
+               title == QStringLiteral("Sonic & Knuckles")) {
+        dirName = QStringLiteral("sonic3andknucklesrecomp");
+#ifdef RR_SONIC3KRECOMP_SOURCE_DIR
+        compileTimePath = RR_SONIC3KRECOMP_SOURCE_DIR;
+#endif
+    } else {
+        return {};
+    }
+    QStringList candidates;
+    if (compileTimePath) candidates << QString::fromUtf8(compileTimePath);
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + "/" + dirName;
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette/" + dirName);
+    candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/" + dirName);
+    for (const auto& candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/CMakeLists.txt") &&
+            QFileInfo::exists(candidate + "/recomp-ui/CMakeLists.txt"))
+            return QDir::cleanPath(candidate);
+    }
+    return {};
+}
 QString supportRoot() {
     QStringList candidates;
 #ifdef RR_SUPPORT_DIR
@@ -964,23 +1016,34 @@ HWND findProcessMainWindow(DWORD pid) {
 }
 #endif
 
-struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; };
+struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; std::uint32_t crc32 = 0; };
 std::optional<RomHashes> hashRomFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
     const auto bytes = static_cast<std::uint64_t>(file.size());
     QCryptographicHash sha1(QCryptographicHash::Sha1);
     QCryptographicHash sha256(QCryptographicHash::Sha256);
+    std::uint32_t crc32 = 0;
     while (!file.atEnd()) {
         const QByteArray chunk = file.read(1024 * 1024);
         sha1.addData(chunk);
         sha256.addData(chunk);
+        crc32 = rr::crc32Update(crc32,
+                                reinterpret_cast<const std::uint8_t*>(chunk.constData()),
+                                static_cast<std::size_t>(chunk.size()));
     }
-    return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex())};
+    return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex()), crc32};
 }
 QString snesPatchRevision() {
 #ifdef RR_SNES_PATCH_REVISION
     return QStringLiteral(RR_SNES_PATCH_REVISION);
+#else
+    return QStringLiteral("unknown");
+#endif
+}
+QString genesisPatchRevision() {
+#ifdef RR_GENESIS_PATCH_REVISION
+    return QStringLiteral(RR_GENESIS_PATCH_REVISION);
 #else
     return QStringLiteral("unknown");
 #endif
@@ -1000,6 +1063,14 @@ QString buildFlavorFor(const rr::Game& game) {
         const QString frameworkRef = QStringLiteral("80a41241e39bfffd384506fbe7ca65b386e03050");
 #endif
         return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2").arg(frameworkRef, snesPatchRevision());
+    }
+    if (game.console == "Genesis") {
+#ifdef RR_SEGAGENESISRECOMP_REF
+        const QString engineRef = QStringLiteral(RR_SEGAGENESISRECOMP_REF);
+#else
+        const QString engineRef = QStringLiteral("eec3e7b36af5a17d52b03c9a36b86f5bf93d026b");
+#endif
+        return QStringLiteral("genesisrecomp-%1-sonic-v1-%2").arg(engineRef, genesisPatchRevision());
     }
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
@@ -1047,20 +1118,28 @@ QString snesPatchVersionNumber() {
     if (match.hasMatch()) return match.captured(1);
     return rev;
 }
+QString genesisPatchVersionNumber() {
+    const QString rev = genesisPatchRevision();
+    const auto match = QRegularExpression(QStringLiteral("(\\d+)$")).match(rev);
+    if (match.hasMatch()) return match.captured(1);
+    return rev;
+}
 QString requiredRunnerVersionFor(const rr::Game& game) {
     if (game.console == "SNES") return QStringLiteral("v") + snesPatchVersionNumber();
+    if (game.console == "Genesis") return QStringLiteral("v") + genesisPatchVersionNumber();
     return QStringLiteral("v%1").arg(kNesRunnerBuildVersion);
 }
 QString requiredRunnerSummaryText() {
-    return QStringLiteral("Required Runner: NES v%1 · SNES v%2")
+    return QStringLiteral("Required Runner: NES v%1 · SNES v%2 · Genesis v%3")
         .arg(kNesRunnerBuildVersion)
-        .arg(snesPatchVersionNumber());
+        .arg(snesPatchVersionNumber(), genesisPatchVersionNumber());
 }
 QString nativeBuildStampFor(const rr::Game& game) {
     QCryptographicHash digest(QCryptographicHash::Sha256);
     digest.addData(QStringLiteral(RR_VERSION).toUtf8());
     const QString script = game.console == "SNES" ? QStringLiteral("scripts/build_snes.py")
-                                                 : QStringLiteral("scripts/build_bnes.py");
+                         : game.console == "Genesis" ? QStringLiteral("scripts/build_genesis.py")
+                                                     : QStringLiteral("scripts/build_bnes.py");
     QFile source(supportRoot() + "/" + script);
     if (source.open(QIODevice::ReadOnly)) digest.addData(source.readAll());
     else digest.addData("<unreadable>");
@@ -1356,7 +1435,10 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     }
     const QString sha1 = QString::fromLatin1(QCryptographicHash::hash(image, QCryptographicHash::Sha1).toHex());
     const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(image, QCryptographicHash::Sha256).toHex());
-    const auto* catalog = rr::findSupportedRom(static_cast<std::uint64_t>(image.size()), ss(sha1));
+    const std::uint32_t crc32 = rr::computeCrc32(
+        reinterpret_cast<const std::uint8_t*>(image.constData()),
+        static_cast<std::size_t>(image.size()));
+    const auto* catalog = rr::findSupportedRom(static_cast<std::uint64_t>(image.size()), ss(sha1), crc32);
     if (!catalog || QString::fromStdString(game.id) != sha256.left(16)) {
         error = "The local ROM no longer matches the exact supported catalog entry.";
         return false;
@@ -2798,6 +2880,7 @@ public:
             pollZelda2Completion();
             pollKirbyCompletion();
             pollMegaManCompletion();
+            pollSonicCompletion();
             pollYoshiMode();
             pollWarioMode();
             pollTetrisChallenge();
@@ -3044,6 +3127,21 @@ public:
                         levelPollTimer_.setInterval(100);
                         levelPollTimer_.start();
                         pollMegaManCompletion();
+                    }
+                }
+            } else if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
+                    sonicActiveTitle_ = qs(game.title);
+                    sonicClearDetector_.reset(spec->zoneAct, spec->isFinalStage,
+                                              spec->isSonic3Family, spec->isSonic1,
+                                              spec->continuationZoneAct);
+                    sonicCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+                    statusLabel_->setText(QString("%1 · %2 ready")
+                        .arg(sonicActiveTitle_, QString::fromLatin1(spec->name)));
+                    if (sonicCompletionMonitoring_) {
+                        levelPollTimer_.setInterval(100);
+                        levelPollTimer_.start();
+                        pollSonicCompletion();
                     }
                 }
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
@@ -3350,6 +3448,10 @@ public:
         }
         if (activeConsoleName() == QStringLiteral("SNES")) {
             if (callback) callback(false, QStringLiteral("SNES uses in-window L2 rewind (no TCP cheat bridge)."));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("Genesis")) {
+            if (callback) callback(false, QStringLiteral("Genesis uses the in-window local rewind hotkey (no TCP rewind bridge)."));
             return;
         }
         if (!isNesRunnerConnected()) {
@@ -3728,6 +3830,18 @@ private:
         megaManReadPending_ = true;
         megaManReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", addr}, {"len", len}});
     }
+    void pollSonicCompletion() {
+        if (!sonicCompletionMonitoring_ || sonicReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        sonicReadPending_ = true;
+        // One contiguous Genesis 68K RAM read from $FFF600..$FFFE13 covers
+        // Game_mode ($F600) and Current_zone/act ($FE10/$FE11).
+        sonicReadRequestId_ = sendDebugRequest(QJsonObject{
+            {"cmd", "read_ram"},
+            {"addr", QStringLiteral("0xF600")},
+            {"size", 0x0814},
+        });
+    }
 #ifdef Q_OS_WIN
     void trackGameWindow() {
         if (process_.state() != QProcess::Running) {
@@ -3859,7 +3973,8 @@ private:
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra" ||
              game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link" ||
-             game.title == "Kirby’s Adventure" || isMegaManTitle(qs(game.title)))) return true;
+             game.title == "Kirby’s Adventure" || isMegaManTitle(qs(game.title)) ||
+             rr::isSonicTitle(game.title))) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -4357,6 +4472,46 @@ private:
                 }
                 continue;
             }
+            if (sonicReadPending_ && responseId == sonicReadRequestId_) {
+                sonicReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    sonicCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("%1 · RAM completion signal unavailable; clear manually").arg(sonicActiveTitle_));
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x0812 * 2) {
+                    sonicCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("%1 · RAM completion signal unavailable; clear manually").arg(sonicActiveTitle_));
+                    continue;
+                }
+                bool modeOk = false, zoneOk = false, actOk = false;
+                const int gameMode = memory.mid(0x0000 * 2, 2).toInt(&modeOk, 16);
+                const int zone = memory.mid(0x0810 * 2, 2).toInt(&zoneOk, 16);
+                const int act = memory.mid(0x0811 * 2, 2).toInt(&actOk, 16);
+                if (!modeOk || !zoneOk || !actOk) continue;
+                if (sonicCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
+                    sonicClearDetector_.observe(static_cast<std::uint8_t>(gameMode),
+                                                static_cast<std::uint8_t>(zone),
+                                                static_cast<std::uint8_t>(act))) {
+                    sonicCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    statusLabel_->setText(QString("%1 · stage cleared · advancing").arg(sonicActiveTitle_));
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
             if (drMarioModePending_ && responseId == drMarioModeRequestId_) {
                 drMarioModePending_ = false;
                 if (!response.value("ok").toBool()) {
@@ -4682,7 +4837,14 @@ private:
             return;
         }
         pendingPauseDesired_ = pause;
-        pendingPauseRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", pause}});
+        if (activeConsoleName() == QStringLiteral("Genesis")) {
+            pendingPauseRequestId_ = sendDebugRequest(QJsonObject{
+                {"cmd", "owner_review"},
+                {"action", pause ? QStringLiteral("pause") : QStringLiteral("play")},
+            });
+        } else {
+            pendingPauseRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", pause}});
+        }
         pauseButton_->setEnabled(false);
         statusLabel_->setText(pause ? "Pausing emulation and audio…" : "Resuming emulation and audio…");
         QTimer::singleShot(1200, this, [this] {
@@ -4865,6 +5027,12 @@ private:
             const QString name = tmnt4StageName(stage.gameLevel);
             const QString label = QStringLiteral("Scene %1/10 · %2").arg(stage.gameLevel + 1).arg(name);
             return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
+            if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
+                const QString label = QString::fromLatin1(spec->name);
+                return {QStringLiteral("TARGET: ") + label, label};
+            }
         }
         if (game.title == "Donkey Kong Classics" && stage.gameLevel >= 0) {
             const QString modeName = stage.gameLevel >= 2 ? QStringLiteral("Donkey Kong Jr.") : QStringLiteral("Donkey Kong");
@@ -5065,6 +5233,10 @@ private:
         megaMan4ClearDetector_.reset(-1);
         megaMan5ClearDetector_.reset(-1);
         megaMan6ClearDetector_.reset(-1);
+        sonicReadPending_ = false;
+        sonicCompletionMonitoring_ = false;
+        sonicActiveTitle_.clear();
+        sonicClearDetector_.reset(0, false, false, false);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -5092,6 +5264,8 @@ private:
                 return;
             }
             arguments << "--config" << runnerConfig;
+        } else if (game.console == "Genesis") {
+            arguments << "--no-launcher";
         }
         if ((game.title == "Donkey Kong Classics" || game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
              game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
@@ -5109,7 +5283,10 @@ private:
             // by default); use --window-input for scheduled startup RAM cheats.
             arguments << "--window-input" << inputPath;
         }
-        if (debugConnectionEnabled_) arguments << "--tcp" << QString::number(startupPort_);
+        if (debugConnectionEnabled_) {
+            arguments << (game.console == "Genesis" ? QStringLiteral("--port") : QStringLiteral("--tcp"))
+                      << QString::number(startupPort_);
+        }
         reopenButton_->hide();
         reopenButton_->setEnabled(false);
         process_.setProgram(binary.absoluteFilePath());
@@ -5296,6 +5473,17 @@ private:
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
             }
+        } else if (game.console == "Genesis") {
+            gameEnvironment.insert(QStringLiteral("GENESIS_OWNER_REVIEW"), QStringLiteral("1"));
+            if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
+                    const QString targetHex = QStringLiteral("0x%1")
+                        .arg(spec->zoneAct, 4, 16, QChar('0'));
+                    gameEnvironment.insert(QStringLiteral("RR_SONIC_TARGET_STAGE"), targetHex);
+                    writeDiagnosticMessage(QStringLiteral("%1 target stage: %2 (%3)")
+                        .arg(qs(game.title), QString::fromLatin1(spec->name), targetHex), "genesis");
+                }
+            }
         }
         process_.setProcessEnvironment(gameEnvironment);
         // The line that answers "did the game even start?" from a log.
@@ -5334,7 +5522,8 @@ private:
         tetrisGoalReached_ = false;
         tetrisReadPending_ = false;
         if (runnerConnected_ && startupSocket_.state() == QAbstractSocket::ConnectedState &&
-            process_.state() == QProcess::Running) {
+            process_.state() == QProcess::Running &&
+            activeConsoleName() == QStringLiteral("NES")) {
             dumpNesRamBeforeStop();
         }
         activeInvincibilityHolds_.clear();
@@ -5388,6 +5577,10 @@ private:
         megaMan4ClearDetector_.reset(-1);
         megaMan5ClearDetector_.reset(-1);
         megaMan6ClearDetector_.reset(-1);
+        sonicReadPending_ = false;
+        sonicCompletionMonitoring_ = false;
+        sonicActiveTitle_.clear();
+        sonicClearDetector_.reset(0, false, false, false);
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -5719,6 +5912,11 @@ private:
     rr::MegaMan4ClearDetector megaMan4ClearDetector_;
     rr::MegaMan5ClearDetector megaMan5ClearDetector_;
     rr::MegaMan6ClearDetector megaMan6ClearDetector_;
+    bool sonicReadPending_ = false;
+    bool sonicCompletionMonitoring_ = false;
+    int sonicReadRequestId_ = 0;
+    QString sonicActiveTitle_;
+    rr::SonicClearDetector sonicClearDetector_;
     bool drMarioCompletionMonitoring_ = false;
     bool drMarioModePending_ = false;
     bool drMarioCountPending_ = false;
@@ -7184,7 +7382,7 @@ private:
             const QString romPath = map.value("rom").toString();
             const auto hashes = hashRomFile(romPath);
             if (!hashes) continue;
-            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1));
+            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
             const QString id = hashes->sha256.left(16);
             if (!catalog || map.value("id").toString() != id) continue;
             rr::Game game;
@@ -8298,7 +8496,8 @@ private:
     static void collectRomFilesInDirectory(const QString& dirPath, QStringList& outPaths) {
         static const QStringList kExtensions{
             QStringLiteral("nes"), QStringLiteral("unf"), QStringLiteral("unif"),
-            QStringLiteral("sfc"), QStringLiteral("smc")
+            QStringLiteral("sfc"), QStringLiteral("smc"),
+            QStringLiteral("bin"), QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd")
         };
         QDirIterator it(dirPath, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
@@ -8309,7 +8508,7 @@ private:
     }
     void importRoms() {
         const auto paths = QFileDialog::getOpenFileNames(this, "Import supported ROMs", QDir::homePath(),
-            "Supported cartridge images (*.nes *.unf *.unif *.sfc *.smc);;NES ROMs (*.nes *.unf *.unif);;SNES ROMs (*.sfc *.smc);;All files (*)");
+            "Supported cartridge images (*.nes *.unf *.unif *.sfc *.smc *.bin *.md *.gen *.smd);;NES ROMs (*.nes *.unf *.unif);;SNES ROMs (*.sfc *.smc);;Genesis ROMs (*.bin *.md *.gen *.smd);;All files (*)");
         if (!paths.isEmpty()) importRomPaths(paths, false);
     }
     void scanRomFolder() {
@@ -8319,7 +8518,7 @@ private:
         collectRomFilesInDirectory(folder, found);
         if (found.isEmpty()) {
             QMessageBox::information(this, "No ROM files found",
-                "No .nes, .unf, .unif, .sfc, or .smc files were found inside:\n\n" + folder);
+                "No .nes, .unf, .unif, .sfc, .smc, .bin, .md, .gen, or .smd files were found inside:\n\n" + folder);
             return;
         }
         importRomPaths(found, true);
@@ -8334,11 +8533,12 @@ private:
             const QFileInfo source(path);
             const auto hashes = hashRomFile(path);
             if (!hashes) { failures << source.fileName() + ": cannot read file"; continue; }
-            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1));
+            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
             if (!catalog) {
                 if (!batchSummary) {
-                    failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2)")
-                        .arg(source.fileName(), hashes->sha1);
+                    failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
+                        .arg(source.fileName(), hashes->sha1,
+                             QString("%1").arg(hashes->crc32, 8, 16, QChar('0')).toUpper());
                 } else {
                     failures << source.fileName();
                 }
@@ -8772,19 +8972,21 @@ private:
 #endif
         return {};
     }
-    QStringList missingWindowsBuildToolLinks(bool includeSnes) const {
+    QStringList missingWindowsBuildToolLinks(bool includeSnes, bool includeGenesis = false) const {
         QStringList missing;
         if (!hasCMake321())
             missing << "<li><a href=\"https://cmake.org/download/\">CMake 3.21 or newer</a> (add it to PATH during setup).</li>";
         if (!hasVisualStudioCppToolchain())
             missing << "<li><a href=\"https://visualstudio.microsoft.com/visual-cpp-build-tools/\">Visual Studio 2022 Build Tools</a> (select <b>Desktop development with C++</b> and a Windows SDK).</li>";
-        if (includeSnes) {
+        if (includeSnes || includeGenesis) {
             if (!hasPython311())
                 missing << "<li><a href=\"https://www.python.org/downloads/windows/\">Python 3.11 or newer</a> (enable PATH in its installer).</li>";
             if (findGitExecutable().isEmpty())
                 missing << "<li><a href=\"https://git-scm.com/download/win\">Git for Windows</a> (includes Git Bash).</li>";
-            else if (!hasGitBash())
+            else if (includeSnes && !hasGitBash())
                 missing << "<li><a href=\"https://git-scm.com/download/win\">Git Bash</a> (included with Git for Windows).</li>";
+        }
+        if (includeSnes) {
             if (findCargoToolExecutable("cargo").isEmpty() || findCargoToolExecutable("rustc").isEmpty())
                 missing << "<li><a href=\"https://rustup.rs/\">Rustup</a> (install the stable Rust toolchain, including Cargo and rustc).</li>";
         }
@@ -8891,7 +9093,8 @@ private:
         return env;
     }
     bool launchWindowsNativeBuildSetup(const QString& gameId, bool buildAll,
-                                       bool includeSnes, bool decompileOnly) {
+                                       bool includeSnes, bool decompileOnly,
+                                       bool includeGenesis = false) {
 #ifdef Q_OS_WIN
         const QString support = supportRoot();
         const QString script = support.isEmpty() ? QString() : support + "/scripts/windows-build-native.ps1";
@@ -8920,6 +9123,7 @@ private:
         if (buildAll) arguments << "-BuildAll";
         else arguments << "-GameId" << gameId;
         if (includeSnes) arguments << "-IncludeSnes";
+        if (includeGenesis) arguments << "-IncludeGenesis";
         if (decompileOnly) arguments << "-DecompileOnly";
         auto* setupProcess = new QProcess(this);
         nativeBuildSetupProcess_ = setupProcess;
@@ -9244,6 +9448,161 @@ private:
         process->start(python, arguments);
     }
 
+    void buildNativeGenesis(const std::string& id, bool decompileOnly,
+                            std::function<void(bool, const QString&)> onJobFinished) {
+        auto* game = findGame(id);
+        if (!game) {
+            if (onJobFinished) onJobFinished(false, QStringLiteral("Game is no longer in library."));
+            return;
+        }
+        const QString gameTitle = qs(game->title);
+        const QString appSupport = supportRoot();
+        const QString engineRoot = segagenesisrecompRoot();
+        const QString gameSourceRoot = sonicRecompSourceRoot(gameTitle);
+        const QString helper = appSupport + "/scripts/build_genesis.py";
+        auto failBeforeStart = [this, &onJobFinished](const QString& title, const QString& message) {
+            if (!batchSummaryPending_ && !nativeBuildWorkerMode_) QMessageBox::critical(this, title, message);
+            if (onJobFinished) onJobFinished(false, message);
+        };
+        if (appSupport.isEmpty() || !QFileInfo::exists(helper) || engineRoot.isEmpty() || gameSourceRoot.isEmpty()) {
+            failBeforeStart("Genesis build support missing",
+                "The pinned segagenesisrecomp engine, Sonic adapter sources, or build helper could not be found. Run `python3 scripts/build.py --init-submodules`, then reconfigure and rebuild.");
+            return;
+        }
+        const QString python = findPythonExecutable();
+        if (python.isEmpty()) {
+            failBeforeStart("Python 3 is required",
+                "Genesis recompilation builds need Python 3 to stage and configure this ROM.");
+            return;
+        }
+        const QString buildFlavor = buildFlavorFor(*game);
+        const QString buildDirKey = buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildDirKey;
+        writeDiagnosticMessage(QString("Genesis native build directory: %1").arg(buildDir), "native-build");
+        pruneStaleNativeBuilds(qs(game->id), buildDirKey);
+        if (!QDir().mkpath(buildDir)) {
+            failBeforeStart("Could not prepare Genesis build", "The private native-build directory could not be created.");
+            return;
+        }
+        const QString resultPath = buildDir + "/retro-roulette-build-result.json";
+        QFile::remove(resultPath);
+        QString envError;
+        const QProcessEnvironment buildEnv = windowsNativeBuildEnvironment(envError);
+        if (!envError.isEmpty()) {
+            writeDiagnosticMessage(envError, "native-build", true);
+            failBeforeStart("Windows build environment error", envError);
+            return;
+        }
+
+        auto* manager = ensureCompileManager();
+        const QString explanation =
+            "segagenesisrecomp stages a ROM-specific Sonic project under application data from your exact catalogued image. "
+            "Builds require Python 3, CMake, a C/C++ toolchain, Git, and SDL2 development libraries on Linux.";
+        const int tabId = manager->createTab(id, gameTitle, decompileOnly, explanation, !nativeBuildWorkerMode_);
+        auto* process = new QProcess;
+        manager->attachProcess(tabId, process);
+        auto completionSent = std::make_shared<bool>(false);
+        auto completeOnce = [completionSent, onJobFinished](bool ok, const QString& err) {
+            if (*completionSent) return;
+            *completionSent = true;
+            if (onJobFinished) onJobFinished(ok, err);
+        };
+        connect(process, &QObject::destroyed, this, [completeOnce] {
+            completeOnce(false, QStringLiteral("Build canceled."));
+        });
+        connect(process, &QProcess::readyReadStandardOutput, process, [process, manager, tabId] {
+            const QByteArray output = process->readAllStandardOutput();
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "Genesis build stdout");
+        });
+        connect(process, &QProcess::readyReadStandardError, process, [process, manager, tabId] {
+            const QByteArray output = process->readAllStandardError();
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "Genesis build stderr", true);
+        });
+        connect(process, &QProcess::errorOccurred, process, [manager, tabId, completeOnce](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            const QString message = "Could not start Python 3 for the Genesis build.";
+            writeDiagnosticMessage(message, "build", true);
+            manager->finishTab(tabId, false, message);
+            completeOnce(false, message);
+        });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process,
+            [this, process, manager, tabId, completeOnce, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
+                const QByteArray stdoutTail = process->readAllStandardOutput();
+                const QByteArray stderrTail = process->readAllStandardError();
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stdoutTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stderrTail));
+                writeDiagnosticOutput(stdoutTail, "Genesis build stdout");
+                writeDiagnosticOutput(stderrTail, "Genesis build stderr", true);
+                const bool ok = status == QProcess::NormalExit && code == 0;
+                writeDiagnosticMessage(QString("Genesis build process finished: %1, exit code %2")
+                    .arg(status == QProcess::NormalExit ? QStringLiteral("normal exit") : QStringLiteral("crashed"))
+                    .arg(code), "build", !ok);
+                QFile resultFile(resultPath);
+                QJsonObject result;
+                if (ok && resultFile.open(QIODevice::ReadOnly))
+                    result = QJsonDocument::fromJson(resultFile.readAll()).object();
+                if (!ok || result.isEmpty()) {
+                    const QString message = QString("Genesis recompilation build failed (exit %1). Check the output above for a missing tool or build error.").arg(code);
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                if (decompileOnly) {
+                    const QString generated = result.value("generated").toString();
+                    manager->finishTab(tabId, true, "Configuration complete: " + generated);
+                    if (!generated.isEmpty() && !nativeBuildWorkerMode_) QDesktopServices::openUrl(QUrl::fromLocalFile(generated));
+                    completeOnce(true, QString());
+                    return;
+                }
+                const QString executable = result.value("executable").toString();
+                auto* builtGame = findGame(gameId);
+                if (executable.isEmpty() || !QFileInfo::exists(executable) || !builtGame) {
+                    const QString message = "Build finished but the Genesis game executable could not be found.";
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                const QString appliedPatch = result.value("genesis_patch").toString();
+                if (appliedPatch != genesisPatchRevision()) {
+                    const QString message = QString(
+                        "The Genesis build helper applied runtime patch %1, but this launcher expects %2. "
+                        "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
+                        .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch, genesisPatchRevision());
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
+                builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
+                saveLibrary();
+                refreshTable();
+                manager->finishTab(tabId, true,
+                    QString("Native Genesis build complete (%1).").arg(qs(builtGame->buildVersion)));
+                completeOnce(true, QString());
+            });
+        QStringList arguments{
+            helper,
+            "--rom", qs(game->romPath),
+            "--title", gameTitle,
+            "--projects-root", buildDir,
+            "--engine-root", engineRoot,
+            "--game-source-root", gameSourceRoot,
+#ifdef RR_SEGAGENESISRECOMP_REF
+            "--engine-ref", QStringLiteral(RR_SEGAGENESISRECOMP_REF),
+#else
+            "--engine-ref", "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b",
+#endif
+            "--result", resultPath,
+        };
+        if (decompileOnly) arguments << "--generate-only";
+        process->setProcessEnvironment(buildEnv);
+        process->start(python, arguments);
+    }
+
     /* Run a built game for thirty seconds with the runner's diagnostics on and
      * report what it did, without asking the player to play it. Everything this
      * prints comes from the framework's own traces, and the verdict is the same
@@ -9385,16 +9744,18 @@ private:
             if (onJobFinished) onJobFinished(false, message);
         };
         const auto romHashes = hashRomFile(qs(game->romPath));
-        const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1)) : nullptr;
+        const auto* verifiedRom = romHashes ? rr::findSupportedRom(romHashes->bytes, ss(romHashes->sha1), romHashes->crc32) : nullptr;
         if (!verifiedRom || romHashes->sha256.left(16).toStdString() != game->id) {
             reportBuildError("ROM hash check failed", "This file no longer matches the catalogued ROM revision. Remove it and import an exact supported ROM dump.");
             return;
         }
 #ifdef Q_OS_WIN
-        const QStringList missingTools = missingWindowsBuildToolLinks(game->console == "SNES");
+        const bool isSnes = game->console == "SNES";
+        const bool isGenesis = game->console == "Genesis";
+        const QStringList missingTools = missingWindowsBuildToolLinks(isSnes, isGenesis);
         if (!missingTools.isEmpty()) {
             if (!nativeBuildWorkerMode_) {
-                launchWindowsNativeBuildSetup(qs(game->id), false, game->console == "SNES", decompileOnly);
+                launchWindowsNativeBuildSetup(qs(game->id), false, isSnes, decompileOnly, isGenesis);
                 if (onJobFinished) onJobFinished(true, QString());
                 return;
             }
@@ -9409,6 +9770,10 @@ private:
 #endif
         if (game->console == "SNES") {
             buildNativeSnes(id, decompileOnly, std::move(onJobFinished));
+            return;
+        }
+        if (game->console == "Genesis") {
+            buildNativeGenesis(id, decompileOnly, std::move(onJobFinished));
             return;
         }
         const QString project = nesrecompRoot() + "/runner/cyc/project";
@@ -9598,19 +9963,21 @@ private:
     void startUpdateOutdated() {
         std::vector<std::string> outdatedIds;
         bool includesSnes = false;
+        bool includesGenesis = false;
         for (const auto& game : games_) {
             const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
             if (hasExecutable && !nativeBuildIsCurrent(game)) {
                 outdatedIds.push_back(game.id);
                 if (game.console == "SNES") includesSnes = true;
+                else if (game.console == "Genesis") includesGenesis = true;
             }
         }
         if (outdatedIds.empty()) return;
 #ifdef Q_OS_WIN
-        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes);
+        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes, includesGenesis);
         if (!missingTools.isEmpty()) {
             if (!nativeBuildWorkerMode_) {
-                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false);
+                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false, includesGenesis);
                 return;
             }
             showWindowsBuildToolsDialog(missingTools);
@@ -9618,6 +9985,7 @@ private:
         }
 #else
         Q_UNUSED(includesSnes);
+        Q_UNUSED(includesGenesis);
         if (findCMakeExecutable().isEmpty()) {
             QMessageBox::warning(this, "CMake is required",
                 "Update Outdated cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
@@ -9647,10 +10015,13 @@ private:
         const bool includesSnes = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
             return game.console == "SNES";
         });
-        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes);
+        const bool includesGenesis = std::any_of(games_.begin(), games_.end(), [](const rr::Game& game) {
+            return game.console == "Genesis";
+        });
+        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes, includesGenesis);
         if (!missingTools.isEmpty()) {
             if (!nativeBuildWorkerMode_) {
-                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false);
+                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false, includesGenesis);
                 return;
             }
             showWindowsBuildToolsDialog(missingTools);
@@ -9750,12 +10121,12 @@ private:
             if (weight <= 0) continue;
             hasPositiveWeight = true;
             const auto hashes = hashRomFile(qs(game.romPath));
-            const auto* catalog = hashes ? rr::findSupportedRom(hashes->bytes, ss(hashes->sha1)) : nullptr;
+            const auto* catalog = hashes ? rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32) : nullptr;
             if (!catalog) {
                 errorOut = "The selected " + qs(game.title) + " ROM is missing or no longer matches the supported catalog.";
                 return std::nullopt;
             }
-            package.games.push_back({catalog->fileSize, catalog->sha1, weight});
+            package.games.push_back({catalog->fileSize, catalog->sha1.empty() ? ss(hashes->sha1) : catalog->sha1, weight});
         }
         if (!hasPositiveWeight) {
             errorOut = QStringLiteral("At least one selected game needs a weight above 0% to share this setup.");
@@ -9947,19 +10318,22 @@ private:
             QStringList missingBuilds;
             QStringList gameLines;
             for (const auto& req : p.games) {
-                const auto* catalog = rr::findSupportedRom(req.fileSize, req.sha1);
-                if (!catalog) {
-                    previewBox->setStyleSheet("background:#2b2128;border-left:3px solid #ff7886;padding:10px 12px;font-size:11px;color:#f3c4ca;");
-                    previewBox->setText("This seed references a game not supported by this version of Retro Roulette.");
-                    return;
-                }
+                const rr::SupportedRom* catalog = rr::findSupportedRom(req.fileSize, req.sha1);
                 const rr::Game* match = nullptr;
                 for (const auto& candidate : games_) {
                     const auto hashes = hashRomFile(qs(candidate.romPath));
-                    if (hashes && hashes->bytes == req.fileSize && hashes->sha1 == QString::fromStdString(catalog->sha1)) {
+                    if (hashes && hashes->bytes == req.fileSize && hashes->sha1 == QString::fromStdString(req.sha1)) {
                         match = &candidate;
+                        if (!catalog) {
+                            catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
+                        }
                         break;
                     }
+                }
+                if (!catalog) {
+                    previewBox->setStyleSheet("background:#2b2128;border-left:3px solid #ff7886;padding:10px 12px;font-size:11px;color:#f3c4ca;");
+                    previewBox->setText("This seed references a game not supported or not imported in this version of Retro Roulette.");
+                    return;
                 }
                 const QString title = p.blind ? QStringLiteral("Mystery Game") : qs(catalog->gameTitle);
                 if (!match) {
@@ -10292,6 +10666,7 @@ private:
         });
         addBuiltin("NES Classics Only", [](const rr::Game& g) { return g.console == "NES"; });
         addBuiltin("SNES Classics Only", [](const rr::Game& g) { return g.console == "SNES"; });
+        addBuiltin("Genesis Classics Only", [](const rr::Game& g) { return g.console == "Genesis"; });
         addBuiltin("Mega Man Series (1-6)", [](const rr::Game& g) { return g.series == "Mega Man"; });
         addBuiltin("Accessible / Chill (1-3 Stars)", [](const rr::Game& g) { return g.difficulty <= 3; });
         addBuiltin("Gauntlet / Hardcore (4-5 Stars)", [](const rr::Game& g) { return g.difficulty >= 4; });

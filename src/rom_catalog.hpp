@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -16,8 +17,13 @@ struct SupportedRom {
     int releaseYear;
     std::vector<std::string> genres;
     std::string console = "NES";
+    std::uint32_t crc32 = 0;
 };
 
 const std::vector<SupportedRom>& supportedRoms();
-const SupportedRom* findSupportedRom(std::uint64_t fileSize, const std::string& sha1);
+const SupportedRom* findSupportedRom(std::uint64_t fileSize,
+                                     const std::string& sha1,
+                                     std::uint32_t crc32 = 0);
+std::uint32_t crc32Update(std::uint32_t crc, const std::uint8_t* data, std::size_t size);
+std::uint32_t computeCrc32(const std::uint8_t* data, std::size_t size);
 } // namespace rr

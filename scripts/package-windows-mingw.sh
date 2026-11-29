@@ -29,8 +29,8 @@ rm -rf "$package/bin"
 cp -f "$repo_root/README.md" "$package/README.md"
 cp -f "$repo_root/docs/WINDOWS_GUIDE.md" "$package/WINDOWS_GUIDE.md"
 
-if find "$package" -type f -iname '*.nes' -print -quit | grep -q .; then
-    echo "Refusing to package: a .nes ROM file was found in the release folder." >&2
+if find "$package" -type f \( -iname '*.nes' -o -iname '*.sfc' -o -iname '*.smc' -o -iname '*.bin' -o -iname '*.gen' -o -iname '*.smd' \) -print -quit | grep -q .; then
+    echo "Refusing to package: a ROM file was found in the release folder." >&2
     exit 1
 fi
 

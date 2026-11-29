@@ -72,4 +72,17 @@ bool shouldConfirmQuitRun(bool historyRecorded,
                           std::int64_t elapsedMs,
                           std::size_t stageIndex);
 
+struct SonicStageSpec {
+    std::uint16_t zoneAct = 0;
+    const char* name = "";
+    bool isFinalStage = false;
+    bool isSonic3Family = false;
+    bool isSonic1 = false;
+    std::uint16_t continuationZoneAct = 0xFFFFu;
+};
+
+bool isSonicTitle(std::string_view title);
+int sonicStageCount(std::string_view title);
+const SonicStageSpec* sonicStageFor(std::string_view title, int gameLevel);
+
 } // namespace rr

@@ -4,3 +4,15 @@
 [submodule "third_party/snesrecomp"]
 	path = third_party/snesrecomp
 	url = https://github.com/RetroPortingToolKit/snesrecomp.git
+[submodule "third_party/segagenesisrecomp"]
+	path = third_party/segagenesisrecomp
+	url = https://github.com/mstan/segagenesisrecomp.git
+[submodule "third_party/sonicthehedgehogrecomp"]
+	path = third_party/sonicthehedgehogrecomp
+	url = https://github.com/mstan/SonicTheHedgehogRecomp.git
+[submodule "third_party/sonicthehedgehog2recomp"]
+	path = third_party/sonicthehedgehog2recomp
+	url = https://github.com/mstan/SonicTheHedgehog2Recomp.git
+[submodule "third_party/sonic3andknucklesrecomp"]
+	path = third_party/sonic3andknucklesrecomp
+	url = https://github.com/mstan/sonic3andknucklesrecomp.git

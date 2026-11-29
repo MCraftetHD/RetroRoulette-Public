@@ -702,4 +702,110 @@ private:
     int clearSamples_ = 0;
 };
 
+class SonicClearDetector {
+public:
+    void reset(std::uint16_t startZoneAct,
+               bool isFinalStage,
+               bool isSonic3Family,
+               bool isSonic1,
+               std::uint16_t continuationZoneAct = 0xFFFFu) {
+        startZoneAct_ = startZoneAct;
+        isFinalStage_ = isFinalStage;
+        isSonic3Family_ = isSonic3Family;
+        isSonic1_ = isSonic1;
+        continuationZoneAct_ = continuationZoneAct;
+        armed_ = false;
+        endingArmed_ = false;
+        completed_ = false;
+        clearSamples_ = 0;
+        prevMode_ = 0;
+    }
+
+    bool observe(std::uint8_t rawGameMode, std::uint8_t zone, std::uint8_t act) {
+        if (completed_) return false;
+        const std::uint8_t mode = static_cast<std::uint8_t>(rawGameMode & 0x7Fu);
+        const std::uint16_t zoneAct =
+            static_cast<std::uint16_t>((static_cast<std::uint16_t>(zone) << 8) | act);
+
+        if (!armed_) {
+            if (mode == 0x0Cu && zoneAct == startZoneAct_) {
+                armed_ = true;
+                prevMode_ = mode;
+                clearSamples_ = 0;
+            }
+            return false;
+        }
+
+        // Ignore Sonic 3 / S&K / S3K Bonus Stages (Gumball, Glowing Spheres, Slots).
+        if (isSonic3Family_ && zone >= 0x13u && zone <= 0x15u) {
+            clearSamples_ = 0;
+            prevMode_ = mode;
+            return false;
+        }
+
+        // Ignore Title, Sega, Demo, and Continue screens.
+        if (mode == 0x00u || mode == 0x04u || mode == 0x08u || mode == 0x14u) {
+            clearSamples_ = 0;
+            endingArmed_ = false;
+            prevMode_ = mode;
+            return false;
+        }
+
+        // Ignore Special Stages in Sonic 2 (0x10) and Sonic 3/S&K/S3K (0x34).
+        if (mode == 0x34u || (!isSonic1_ && mode == 0x10u)) {
+            clearSamples_ = 0;
+            prevMode_ = mode;
+            return false;
+        }
+
+        bool clearSignal = false;
+        const bool isContinuationBoss =
+            continuationZoneAct_ != 0xFFFFu && zoneAct == continuationZoneAct_;
+
+        if (isSonic1_) {
+            if ((mode == 0x0Cu || mode == 0x10u) &&
+                (prevMode_ == 0x0Cu || prevMode_ == 0x10u) &&
+                zoneAct != startZoneAct_ && !isContinuationBoss) {
+                clearSignal = true;
+            }
+        } else {
+            if (mode == 0x0Cu && prevMode_ == 0x0Cu &&
+                zoneAct != startZoneAct_ && !isContinuationBoss) {
+                clearSignal = true;
+            }
+        }
+
+        if (isFinalStage_ && (prevMode_ == 0x0Cu || endingArmed_) &&
+            (mode == 0x18u || mode == 0x1Cu || mode == 0x20u)) {
+            endingArmed_ = true;
+            clearSignal = true;
+        } else if (mode != 0x18u && mode != 0x1Cu && mode != 0x20u) {
+            endingArmed_ = false;
+        }
+
+        prevMode_ = mode;
+        if (clearSignal) {
+            if (++clearSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            clearSamples_ = 0;
+        }
+        return false;
+    }
+
+private:
+    std::uint16_t startZoneAct_ = 0;
+    bool isFinalStage_ = false;
+    bool isSonic3Family_ = false;
+    bool isSonic1_ = false;
+    std::uint16_t continuationZoneAct_ = 0xFFFFu;
+    bool armed_ = false;
+    bool endingArmed_ = false;
+    bool completed_ = false;
+    int clearSamples_ = 0;
+    std::uint8_t prevMode_ = 0;
+};
+
 } // namespace rr
