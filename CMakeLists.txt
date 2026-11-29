@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.21.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.22.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,9 @@ set(RR_SEGAGENESISRECOMP_REF "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b")
 set(RR_SONIC1RECOMP_REF "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
 set(RR_SONIC2RECOMP_REF "7278237add61a313dac6e9c7472252471e93b7b2")
 set(RR_SONIC3KRECOMP_REF "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
+set(RR_SONIC1_ENGINE_REF "efd2c20fb5e2a3a10fce00906df39a25037de9d0")
+set(RR_SONIC2_ENGINE_REF "7f364512879d9a13e63c1bcc7611cf907d57e9a0")
+set(RR_SONIC3K_ENGINE_REF "b82c38c2bc7c009f00587ffba82af934745ce616")
 # The SNES build helper patches the pinned framework at build time. Its patch
 # revision is part of every SNES build flavour, so a new patch retires existing
 # native builds (the library shows BUILD NATIVE again) instead of launching a
@@ -64,10 +67,25 @@ if(NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/cmake/GenesisRecompRunner.cmake" 
    NOT EXISTS "${SEGAGENESISRECOMP_SOURCE_DIR}/external/recomp-net/CMakeLists.txt" OR
    NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/CMakeLists.txt" OR
    NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/segagenesisrecomp/cmake/GenesisRecompRunner.cmake" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/segagenesisrecomp/external/m68k-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/segagenesisrecomp/external/z80-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/segagenesisrecomp/external/rbengine/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC1RECOMP_SOURCE_DIR}/segagenesisrecomp/external/recomp-net/CMakeLists.txt" OR
    NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/CMakeLists.txt" OR
    NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/segagenesisrecomp/cmake/GenesisRecompRunner.cmake" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/segagenesisrecomp/external/m68k-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/segagenesisrecomp/external/z80-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/segagenesisrecomp/external/rbengine/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC2RECOMP_SOURCE_DIR}/segagenesisrecomp/external/recomp-net/CMakeLists.txt" OR
    NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/CMakeLists.txt" OR
-   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt")
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/recomp-ui/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/segagenesisrecomp/cmake/GenesisRecompRunner.cmake" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/segagenesisrecomp/external/m68k-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/segagenesisrecomp/external/z80-recomp-core/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/segagenesisrecomp/external/rbengine/CMakeLists.txt" OR
+   NOT EXISTS "${SONIC3KRECOMP_SOURCE_DIR}/segagenesisrecomp/external/recomp-net/CMakeLists.txt")
   message(FATAL_ERROR "Genesis/Sonic recompilation sources or dependencies are missing. Run: python3 scripts/build.py --init-submodules (or git submodule update --init --recursive)")
 endif()
 
@@ -113,6 +131,9 @@ target_compile_definitions(retro-roulette PRIVATE
   RR_SONIC2RECOMP_SOURCE_DIR="${SONIC2RECOMP_SOURCE_DIR}"
   RR_SONIC3KRECOMP_SOURCE_DIR="${SONIC3KRECOMP_SOURCE_DIR}"
   RR_SEGAGENESISRECOMP_REF="${RR_SEGAGENESISRECOMP_REF}"
+  RR_SONIC1_ENGINE_REF="${RR_SONIC1_ENGINE_REF}"
+  RR_SONIC2_ENGINE_REF="${RR_SONIC2_ENGINE_REF}"
+  RR_SONIC3K_ENGINE_REF="${RR_SONIC3K_ENGINE_REF}"
   RR_GENESIS_PATCH_REVISION="${RR_GENESIS_PATCH_REVISION}"
 )
 
@@ -199,7 +220,6 @@ foreach(_genesis_game_spec
     PATTERN ".github" EXCLUDE
     PATTERN "docs" EXCLUDE
     PATTERN "tests" EXCLUDE
-    PATTERN "segagenesisrecomp" EXCLUDE
     PATTERN "s1disasm" EXCLUDE
     PATTERN "s2disasm" EXCLUDE
     PATTERN "skdisasm" EXCLUDE

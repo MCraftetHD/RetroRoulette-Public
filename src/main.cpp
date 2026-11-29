@@ -408,6 +408,48 @@ QString sonicRecompSourceRoot(const QString& title) {
     }
     return {};
 }
+QString segagenesisrecompRootFor(const QString& title) {
+    const QString gameSource = sonicRecompSourceRoot(title);
+    if (!gameSource.isEmpty()) {
+        const QString pinnedEngine = QDir::cleanPath(gameSource + "/segagenesisrecomp");
+        if (QFileInfo::exists(pinnedEngine + "/cmake/GenesisRecompRunner.cmake") &&
+            QFileInfo::exists(pinnedEngine + "/external/m68k-recomp-core/CMakeLists.txt")) {
+            return pinnedEngine;
+        }
+    }
+    return segagenesisrecompRoot();
+}
+QString genesisEngineRefFor(const QString& title) {
+    if (title == QStringLiteral("Sonic the Hedgehog")) {
+#ifdef RR_SONIC1_ENGINE_REF
+        return QStringLiteral(RR_SONIC1_ENGINE_REF);
+#else
+        return QStringLiteral("efd2c20fb5e2a3a10fce00906df39a25037de9d0");
+#endif
+    }
+    if (title == QStringLiteral("Sonic the Hedgehog 2") ||
+        title == QStringLiteral("Knuckles in Sonic 2")) {
+#ifdef RR_SONIC2_ENGINE_REF
+        return QStringLiteral(RR_SONIC2_ENGINE_REF);
+#else
+        return QStringLiteral("7f364512879d9a13e63c1bcc7611cf907d57e9a0");
+#endif
+    }
+    if (title == QStringLiteral("Sonic 3 & Knuckles") ||
+        title == QStringLiteral("Sonic the Hedgehog 3") ||
+        title == QStringLiteral("Sonic & Knuckles")) {
+#ifdef RR_SONIC3K_ENGINE_REF
+        return QStringLiteral(RR_SONIC3K_ENGINE_REF);
+#else
+        return QStringLiteral("b82c38c2bc7c009f00587ffba82af934745ce616");
+#endif
+    }
+#ifdef RR_SEGAGENESISRECOMP_REF
+    return QStringLiteral(RR_SEGAGENESISRECOMP_REF);
+#else
+    return QStringLiteral("eec3e7b36af5a17d52b03c9a36b86f5bf93d026b");
+#endif
+}
 QString supportRoot() {
     QStringList candidates;
 #ifdef RR_SUPPORT_DIR
@@ -1035,6 +1077,13 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex()), crc32};
 }
+RomHashes hashRomBytes(const std::uint8_t* data, std::size_t size, std::uint32_t crc32 = 0) {
+    const QByteArrayView view(reinterpret_cast<const char*>(data), static_cast<qsizetype>(size));
+    const QByteArray sha1 = QCryptographicHash::hash(view, QCryptographicHash::Sha1).toHex();
+    const QByteArray sha256 = QCryptographicHash::hash(view, QCryptographicHash::Sha256).toHex();
+    if (crc32 == 0) crc32 = rr::computeCrc32(data, size);
+    return RomHashes{static_cast<std::uint64_t>(size), QString::fromLatin1(sha1), QString::fromLatin1(sha256), crc32};
+}
 QString snesPatchRevision() {
 #ifdef RR_SNES_PATCH_REVISION
     return QStringLiteral(RR_SNES_PATCH_REVISION);
@@ -1066,11 +1115,7 @@ QString buildFlavorFor(const rr::Game& game) {
         return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2").arg(frameworkRef, snesPatchRevision());
     }
     if (game.console == "Genesis") {
-#ifdef RR_SEGAGENESISRECOMP_REF
-        const QString engineRef = QStringLiteral(RR_SEGAGENESISRECOMP_REF);
-#else
-        const QString engineRef = QStringLiteral("eec3e7b36af5a17d52b03c9a36b86f5bf93d026b");
-#endif
+        const QString engineRef = genesisEngineRefFor(QString::fromStdString(game.title));
         return QStringLiteral("genesisrecomp-%1-sonic-v1-%2").arg(engineRef, genesisPatchRevision());
     }
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
@@ -2942,6 +2987,11 @@ public:
             }
             const auto& stage = stages_.at(stage_);
             const auto& game = games_.at(stage.gameIndex);
+            if (game.console == "Genesis") {
+                // GENESIS_OWNER_REVIEW=1 starts the runner paused before frame 0 so
+                // pause/resume stays active; release it immediately once connected.
+                sendDebugRequest(QJsonObject{{"cmd", "owner_review"}, {"action", "play"}});
+            }
             if (mode_ == RunMode::ClassicHearts && game.title == "Tetris") {
                 tetrisChallengeMonitoring_ = true;
                 tetrisTimerStarted_ = false;
@@ -3229,12 +3279,14 @@ public:
             const QByteArray output = process_.readAllStandardError();
             writeDiagnosticOutput(output, "native game stderr", true);
             // One chunk can end in the middle of a line, so whole lines only.
-            triageCarry_ += output;
-            int newline = triageCarry_.indexOf('\n');
-            while (newline >= 0) {
-                triage_.feed(QString::fromUtf8(triageCarry_.left(newline)));
-                triageCarry_.remove(0, newline + 1);
-                newline = triageCarry_.indexOf('\n');
+            if (activeConsoleName() == QStringLiteral("SNES")) {
+                triageCarry_ += output;
+                int newline = triageCarry_.indexOf('\n');
+                while (newline >= 0) {
+                    triage_.feed(QString::fromUtf8(triageCarry_.left(newline)));
+                    triageCarry_.remove(0, newline + 1);
+                    newline = triageCarry_.indexOf('\n');
+                }
             }
         });
         connect(&process_, &QProcess::started, this, [this] {
@@ -3291,13 +3343,17 @@ public:
                         ? QStringLiteral("normal exit, code %1").arg(exitCode)
                         : QStringLiteral("crashed, exit code %1").arg(exitCode);
                     writeDiagnosticMessage(QStringLiteral("Native game finished: %1").arg(result));
-                    if (!triageCarry_.isEmpty()) {
-                        triage_.feed(QString::fromUtf8(triageCarry_));
+                    if (activeConsoleName() == QStringLiteral("SNES")) {
+                        if (!triageCarry_.isEmpty()) {
+                            triage_.feed(QString::fromUtf8(triageCarry_));
+                            triageCarry_.clear();
+                        }
+                        for (const QString& line : triage_.summary().split(QLatin1Char('\n')))
+                            writeDiagnosticMessage(line, "triage");
+                    } else {
                         triageCarry_.clear();
                     }
                     completionCarry_.clear();
-                    for (const QString& line : triage_.summary().split(QLatin1Char('\n')))
-                        writeDiagnosticMessage(line, "triage");
                     startupConnectTimer_.stop();
                     runnerConnected_ = false;
                     tetrisCountdownTimer_.stop();
@@ -4149,6 +4205,9 @@ private:
                 resumeLoadRequestId_ = 0;
                 if (response.value("ok").toBool()) {
                     resumeStatePath_.clear();
+                    if (activeConsoleName() == QStringLiteral("Genesis")) {
+                        sendDebugRequest(QJsonObject{{"cmd", "owner_review"}, {"action", "play"}});
+                    }
                     statusLabel_->setText("Saved level restored · clear it to continue the run");
                     if (stage_ < stages_.size()) {
                         const auto& stage = stages_.at(stage_);
@@ -5475,7 +5534,9 @@ private:
                                                 0, 'f', 1));
             }
         } else if (game.console == "Genesis") {
-            gameEnvironment.insert(QStringLiteral("GENESIS_OWNER_REVIEW"), QStringLiteral("1"));
+            if (debugConnectionEnabled_) {
+                gameEnvironment.insert(QStringLiteral("GENESIS_OWNER_REVIEW"), QStringLiteral("1"));
+            }
             if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
                 if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
                     const QString targetHex = QStringLiteral("0x%1")
@@ -8530,32 +8591,12 @@ private:
         int importedCount = 0;
         int alreadyPresentCount = 0;
         QStringList failures;
-        for (const auto& path : paths) {
-            const QFileInfo source(path);
-            const auto hashes = hashRomFile(path);
-            if (!hashes) { failures << source.fileName() + ": cannot read file"; continue; }
-            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
-            if (!catalog) {
-                if (!batchSummary) {
-                    failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
-                        .arg(source.fileName(), hashes->sha1,
-                             QString("%1").arg(hashes->crc32, 8, 16, QChar('0')).toUpper());
-                } else {
-                    failures << source.fileName();
-                }
-                continue;
-            }
-            const QString id = hashes->sha256.left(16);
-            if (findGame(ss(id))) {
-                ++alreadyPresentCount;
-                continue;
-            }
-            const QString destination = romDirectory + "/" + id + "." + source.suffix();
-            if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
-                if (!QFile::copy(path, destination)) { failures << source.fileName() + ": could not copy into app data"; continue; }
-            }
+        auto addGameEntry = [&](const rr::SupportedRom* catalog,
+                                const RomHashes& entryHashes,
+                                const QString& destPath) {
+            const std::string gameId = ss(entryHashes.sha256.left(16));
             rr::Game game;
-            game.id = ss(id);
+            game.id = gameId;
             game.title = catalog->gameTitle;
             game.console = catalog->console;
             game.difficulty = catalog->difficulty;
@@ -8563,11 +8604,93 @@ private:
             game.series = catalog->series;
             game.releaseYear = catalog->releaseYear;
             game.genres = catalog->genres;
-            game.romPath = ss(QFileInfo(destination).absoluteFilePath());
-            game.romSha1 = ss(hashes->sha1);
-            games_.push_back(game);
-            useSelection_[game.id] = true;
-            ++importedCount;
+            game.romPath = ss(QFileInfo(destPath).absoluteFilePath());
+            game.romSha1 = ss(entryHashes.sha1);
+            games_.push_back(std::move(game));
+            useSelection_[gameId] = true;
+        };
+        for (const auto& path : paths) {
+            const QFileInfo source(path);
+            const auto hashes = hashRomFile(path);
+            if (!hashes) { failures << source.fileName() + ": cannot read file"; continue; }
+            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
+            std::vector<rr::DerivedRomImage> derived;
+            if (hashes->bytes == 0x280000u || hashes->bytes == 0x340000u || hashes->bytes == 0x400000u) {
+                QFile rawFile(path);
+                if (rawFile.open(QIODevice::ReadOnly)) {
+                    const QByteArray rawBytes = rawFile.readAll();
+                    derived = rr::extractLockOnDerivedRoms(
+                        reinterpret_cast<const std::uint8_t*>(rawBytes.constData()),
+                        static_cast<std::size_t>(rawBytes.size()),
+                        hashes->crc32);
+                }
+            }
+            if (!catalog && derived.empty()) {
+                if (!batchSummary) {
+                    if (hashes->bytes == 0x80000u && hashes->crc32 == 0x6382B2C5u) {
+                        failures << QString("%1: Sonic 1 REV01 (CRC32 6382B2C5) is not supported by SonicTheHedgehogRecomp; import Sonic & Knuckles + Sonic 1 (CRC32 E01F6ED5) or Sonic 1 REV00 (CRC32 F9394E97) instead")
+                            .arg(source.fileName());
+                    } else if (hashes->bytes == 0x100000u && hashes->crc32 == 0x24AB4C3Au) {
+                        failures << QString("%1: Sonic 2 REV00 (CRC32 24AB4C3A) is not supported by SonicTheHedgehog2Recomp; import Knuckles in Sonic 2 (CRC32 2AC1E7C6) or Sonic 2 Rev A (CRC32 7B905383) instead")
+                            .arg(source.fileName());
+                    } else {
+                        failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
+                            .arg(source.fileName(), hashes->sha1,
+                                 QString("%1").arg(hashes->crc32, 8, 16, QChar('0')).toUpper());
+                    }
+                } else {
+                    failures << source.fileName();
+                }
+                continue;
+            }
+            int fileImported = 0;
+            int fileAlreadyPresent = 0;
+            bool fileError = false;
+            if (catalog) {
+                const QString id = hashes->sha256.left(16);
+                if (findGame(ss(id))) {
+                    ++fileAlreadyPresent;
+                } else {
+                    const QString destination = romDirectory + "/" + id + "." + source.suffix();
+                    if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
+                        if (!QFile::copy(path, destination)) {
+                            failures << source.fileName() + ": could not copy into app data";
+                            fileError = true;
+                        }
+                    }
+                    if (!fileError) {
+                        addGameEntry(catalog, *hashes, destination);
+                        ++fileImported;
+                    }
+                }
+            }
+            for (const auto& slice : derived) {
+                if (!slice.catalog) continue;
+                const RomHashes sliceHashes = hashRomBytes(slice.bytes.data(), slice.bytes.size(), slice.crc32);
+                const QString sliceId = sliceHashes.sha256.left(16);
+                if (findGame(ss(sliceId))) {
+                    ++fileAlreadyPresent;
+                    continue;
+                }
+                const QString sliceDest = romDirectory + "/" + sliceId + ".md";
+                if (!QFile::exists(sliceDest)) {
+                    QFile out(sliceDest);
+                    if (!out.open(QIODevice::WriteOnly) ||
+                        out.write(reinterpret_cast<const char*>(slice.bytes.data()),
+                                  static_cast<qint64>(slice.bytes.size())) != static_cast<qint64>(slice.bytes.size())) {
+                        failures << QString("%1 (%2): could not write extracted lock-on ROM into app data")
+                            .arg(source.fileName(), qs(slice.catalog->gameTitle));
+                        fileError = true;
+                        continue;
+                    }
+                }
+                addGameEntry(slice.catalog, sliceHashes, sliceDest);
+                ++fileImported;
+            }
+            importedCount += fileImported;
+            if (fileImported == 0 && fileAlreadyPresent > 0 && !fileError) {
+                ++alreadyPresentCount;
+            }
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
         refreshFilterOptions();
@@ -9459,7 +9582,8 @@ private:
         }
         const QString gameTitle = qs(game->title);
         const QString appSupport = supportRoot();
-        const QString engineRoot = segagenesisrecompRoot();
+        const QString engineRoot = segagenesisrecompRootFor(gameTitle);
+        const QString engineRef = genesisEngineRefFor(gameTitle);
         const QString gameSourceRoot = sonicRecompSourceRoot(gameTitle);
         const QString helper = appSupport + "/scripts/build_genesis.py";
         auto failBeforeStart = [this, &onJobFinished](const QString& title, const QString& message) {
@@ -9593,11 +9717,7 @@ private:
             "--projects-root", buildDir,
             "--engine-root", engineRoot,
             "--game-source-root", gameSourceRoot,
-#ifdef RR_SEGAGENESISRECOMP_REF
-            "--engine-ref", QStringLiteral(RR_SEGAGENESISRECOMP_REF),
-#else
-            "--engine-ref", "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b",
-#endif
+            "--engine-ref", engineRef,
             "--result", resultPath,
         };
         if (decompileOnly) arguments << "--generate-only";
