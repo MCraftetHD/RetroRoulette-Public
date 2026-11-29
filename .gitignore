@@ -8,6 +8,9 @@ dist-win64/
 roms/
 NES_ROMs/
 *.nes
+!ROMs/
+!ROMs/**
+!ROMs/**/*.nes
 *.unf
 *.unif
 *.fds
