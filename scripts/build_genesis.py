@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v1"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v2"
 _SONIC2_ROM_CRC32 = 0x7B905383
 _SK_2MB_SHA256 = "6e12e6b33c26ebfcd0be433251d21cf6284eafe9f71b027bda3767ae59affec1"
 _KIS2_ROM_SHA256 = "3da827d319a60b6180e327c37e1fe5d448746c1644cce01ada1f2788d1e182f4"

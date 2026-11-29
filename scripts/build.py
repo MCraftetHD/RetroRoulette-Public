@@ -149,26 +149,13 @@ def _pinned_submodule_specs() -> list[tuple[Path, str, str, list[str] | None]]:
                 current_path = stripped.split("=", 1)[1].strip()
             elif stripped.startswith("url =") and current_path in urls:
                 urls[current_path] = stripped.split("=", 1)[1].strip()
-    genesis_engine_submodules = [
-        "external/m68k-recomp-core",
-        "external/z80-recomp-core",
-        "external/recomp-net",
-        "external/rbengine",
-        "external/shared-cores/recomp-mod-core",
-        "external/shared-cores/recomp-persistence-core",
-        "external/shared-cores/recomp-audio-core",
-        "external/shared-cores/recomp-input-core",
-        "external/shared-cores/recomp-diagnostics-core",
-        "external/shared-cores/recomp-presentation-core",
-        "external/shared-cores/sega-psg-core",
-    ]
     return [
         (ROOT / "third_party" / "nesrecomp", urls["third_party/nesrecomp"], nes_ref, None),
         (ROOT / "third_party" / "snesrecomp", urls["third_party/snesrecomp"], snes_ref, None),
-        (ROOT / "third_party" / "segagenesisrecomp", urls["third_party/segagenesisrecomp"], genesis_ref, genesis_engine_submodules),
-        (ROOT / "third_party" / "sonicthehedgehogrecomp", urls["third_party/sonicthehedgehogrecomp"], sonic1_ref, ["recomp-ui"]),
-        (ROOT / "third_party" / "sonicthehedgehog2recomp", urls["third_party/sonicthehedgehog2recomp"], sonic2_ref, ["recomp-ui"]),
-        (ROOT / "third_party" / "sonic3andknucklesrecomp", urls["third_party/sonic3andknucklesrecomp"], sonic3k_ref, ["recomp-ui"]),
+        (ROOT / "third_party" / "segagenesisrecomp", urls["third_party/segagenesisrecomp"], genesis_ref, ["external"]),
+        (ROOT / "third_party" / "sonicthehedgehogrecomp", urls["third_party/sonicthehedgehogrecomp"], sonic1_ref, ["recomp-ui", "segagenesisrecomp"]),
+        (ROOT / "third_party" / "sonicthehedgehog2recomp", urls["third_party/sonicthehedgehog2recomp"], sonic2_ref, ["recomp-ui", "segagenesisrecomp"]),
+        (ROOT / "third_party" / "sonic3andknucklesrecomp", urls["third_party/sonic3andknucklesrecomp"], sonic3k_ref, ["recomp-ui", "segagenesisrecomp"]),
     ]
 
 
@@ -225,6 +212,11 @@ def check_submodules(*, auto_init: bool = True) -> None:
             {
                 "Sonic 1 Recomp": ROOT / "third_party" / "sonicthehedgehogrecomp" / "CMakeLists.txt",
                 "Sonic 1 recomp-ui": ROOT / "third_party" / "sonicthehedgehogrecomp" / "recomp-ui" / "CMakeLists.txt",
+                "Sonic 1 segagenesisrecomp": ROOT / "third_party" / "sonicthehedgehogrecomp" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
+                "Sonic 1 segagenesisrecomp m68k": ROOT / "third_party" / "sonicthehedgehogrecomp" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
+                "Sonic 1 segagenesisrecomp z80": ROOT / "third_party" / "sonicthehedgehogrecomp" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
+                "Sonic 1 segagenesisrecomp rbengine": ROOT / "third_party" / "sonicthehedgehogrecomp" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
+                "Sonic 1 segagenesisrecomp recomp-net": ROOT / "third_party" / "sonicthehedgehogrecomp" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
             },
         ),
         (
@@ -232,6 +224,11 @@ def check_submodules(*, auto_init: bool = True) -> None:
             {
                 "Sonic 2 Recomp": ROOT / "third_party" / "sonicthehedgehog2recomp" / "CMakeLists.txt",
                 "Sonic 2 recomp-ui": ROOT / "third_party" / "sonicthehedgehog2recomp" / "recomp-ui" / "CMakeLists.txt",
+                "Sonic 2 segagenesisrecomp": ROOT / "third_party" / "sonicthehedgehog2recomp" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
+                "Sonic 2 segagenesisrecomp m68k": ROOT / "third_party" / "sonicthehedgehog2recomp" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
+                "Sonic 2 segagenesisrecomp z80": ROOT / "third_party" / "sonicthehedgehog2recomp" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
+                "Sonic 2 segagenesisrecomp rbengine": ROOT / "third_party" / "sonicthehedgehog2recomp" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
+                "Sonic 2 segagenesisrecomp recomp-net": ROOT / "third_party" / "sonicthehedgehog2recomp" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
             },
         ),
         (
@@ -239,6 +236,11 @@ def check_submodules(*, auto_init: bool = True) -> None:
             {
                 "Sonic 3K Recomp": ROOT / "third_party" / "sonic3andknucklesrecomp" / "CMakeLists.txt",
                 "Sonic 3K recomp-ui": ROOT / "third_party" / "sonic3andknucklesrecomp" / "recomp-ui" / "CMakeLists.txt",
+                "Sonic 3K segagenesisrecomp": ROOT / "third_party" / "sonic3andknucklesrecomp" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
+                "Sonic 3K segagenesisrecomp m68k": ROOT / "third_party" / "sonic3andknucklesrecomp" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
+                "Sonic 3K segagenesisrecomp z80": ROOT / "third_party" / "sonic3andknucklesrecomp" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
+                "Sonic 3K segagenesisrecomp rbengine": ROOT / "third_party" / "sonic3andknucklesrecomp" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
+                "Sonic 3K segagenesisrecomp recomp-net": ROOT / "third_party" / "sonic3andknucklesrecomp" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
             },
         ),
     ]
@@ -251,6 +253,17 @@ def check_submodules(*, auto_init: bool = True) -> None:
         git = _find_git_executable()
         if not git:
             fail("Git is required to initialize submodules. Install Git and retry.")
+
+        def _init_nested(subdir: Path, nested: list[str] | None) -> None:
+            if nested is None:
+                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
+                return
+            if "segagenesisrecomp" in nested:
+                run([git, "-C", str(subdir), "submodule", "update", "--init", "--", *nested])
+                run([git, "-C", str(subdir / "segagenesisrecomp"), "submodule", "update", "--init", "--recursive", "--", "external"])
+            elif nested:
+                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", "--", *nested])
+
         print("+ Initializing missing recompilation submodules...", flush=True)
         specs_by_dir = {subdir: (url, ref, nested) for subdir, url, ref, nested in _pinned_submodule_specs()}
         if (ROOT / ".git").exists():
@@ -263,8 +276,7 @@ def check_submodules(*, auto_init: bool = True) -> None:
                     run([git, "submodule", "update", "--init", "--recursive", rel])
                 else:
                     run([git, "submodule", "update", "--init", rel])
-                    if nested:
-                        run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
+                    _init_nested(subdir, nested)
         else:
             print("+ No .git metadata found (source ZIP); fetching pinned public submodules.", flush=True)
             for subdir, _markers in required_by_submodule:
@@ -277,10 +289,7 @@ def check_submodules(*, auto_init: bool = True) -> None:
                     subdir.parent.mkdir(parents=True, exist_ok=True)
                     run([git, "clone", url, str(subdir)])
                 run([git, "-C", str(subdir), "checkout", ref])
-                if nested is None:
-                    run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
-                elif nested:
-                    run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
+                _init_nested(subdir, nested)
     missing = [
         name
         for _subdir, markers in required_by_submodule

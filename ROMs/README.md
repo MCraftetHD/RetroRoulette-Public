@@ -16,8 +16,8 @@ ROMs/
 
 ## Finished vs. Experimental
 
-- **`ROMs/finished/`**: Verified cartridge images whose exact SHA-1 / CRC-32 fingerprints are registered in `src/rom_catalog.cpp` (25 ROMs currently checked in: 18 NES, 4 SNES, 3 Genesis; 4 additional Sonic Genesis revisions are also supported in the catalog via CRC-32).
-- **`ROMs/experimental/`**: Work-in-progress, uncatalogued, or alternate-revision test images kept for research and bringing up new titles (15 ROMs currently checked in: 11 NES, 1 SNES, 3 Genesis).
+- **`ROMs/finished/`**: Verified cartridge images whose exact SHA-1 / CRC-32 fingerprints are registered in `src/rom_catalog.cpp` or directly unlock verified lock-on component builds (26 ROMs currently checked in: 18 NES, 4 SNES, 4 Genesis; together the 4 Genesis images provide all 6 buildable Sonic Genesis titles via lock-on component extraction).
+- **`ROMs/experimental/`**: Work-in-progress, uncatalogued, or alternate-revision test images kept for research and bringing up new titles (14 ROMs currently checked in: 11 NES, 1 SNES, 2 Genesis).
 
 ## Promoting a ROM from `experimental/` to `finished/`
 

@@ -381,15 +381,48 @@ function Test-SubmodulesReady([string]$RepoRoot) {
         'third_party\segagenesisrecomp\external\shared-cores\sega-psg-core\CMakeLists.txt',
         'third_party\sonicthehedgehogrecomp\CMakeLists.txt',
         'third_party\sonicthehedgehogrecomp\recomp-ui\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\segagenesisrecomp\cmake\GenesisRecompRunner.cmake',
+        'third_party\sonicthehedgehogrecomp\segagenesisrecomp\external\m68k-recomp-core\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\segagenesisrecomp\external\z80-recomp-core\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\segagenesisrecomp\external\rbengine\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\segagenesisrecomp\external\recomp-net\CMakeLists.txt',
         'third_party\sonicthehedgehog2recomp\CMakeLists.txt',
         'third_party\sonicthehedgehog2recomp\recomp-ui\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\segagenesisrecomp\cmake\GenesisRecompRunner.cmake',
+        'third_party\sonicthehedgehog2recomp\segagenesisrecomp\external\m68k-recomp-core\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\segagenesisrecomp\external\z80-recomp-core\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\segagenesisrecomp\external\rbengine\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\segagenesisrecomp\external\recomp-net\CMakeLists.txt',
         'third_party\sonic3andknucklesrecomp\CMakeLists.txt',
-        'third_party\sonic3andknucklesrecomp\recomp-ui\CMakeLists.txt'
+        'third_party\sonic3andknucklesrecomp\recomp-ui\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\segagenesisrecomp\cmake\GenesisRecompRunner.cmake',
+        'third_party\sonic3andknucklesrecomp\segagenesisrecomp\external\m68k-recomp-core\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\segagenesisrecomp\external\z80-recomp-core\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\segagenesisrecomp\external\rbengine\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\segagenesisrecomp\external\recomp-net\CMakeLists.txt'
     )
     foreach ($rel in $markers) {
         if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $rel))) { return $false }
     }
     return $true
+}
+
+function Initialize-NestedSubmodules([string]$GitExe, [string]$SubTarget, [string[]]$Nested) {
+    if ($null -eq $Nested) {
+        & $GitExe -C $SubTarget submodule update --init --recursive
+        if ($LASTEXITCODE -ne 0) { throw "git submodule update in $SubTarget failed." }
+        return
+    }
+    if ($Nested -contains 'segagenesisrecomp') {
+        & $GitExe -C $SubTarget submodule update --init -- @($Nested)
+        if ($LASTEXITCODE -ne 0) { throw "git submodule update in $SubTarget failed." }
+        $engineDir = Join-Path $SubTarget 'segagenesisrecomp'
+        & $GitExe -C $engineDir submodule update --init --recursive -- external
+        if ($LASTEXITCODE -ne 0) { throw "git submodule update in $engineDir failed." }
+        return
+    }
+    & $GitExe -C $SubTarget submodule update --init --recursive -- @($Nested)
+    if ($LASTEXITCODE -ne 0) { throw "git submodule update in $SubTarget failed." }
 }
 
 function Ensure-Submodules([string]$RepoRoot) {
@@ -399,34 +432,20 @@ function Ensure-Submodules([string]$RepoRoot) {
     }
     Write-Step 'Initializing NESRecomp, SNESRecomp, and Genesis/Sonic submodules'
     $gitExe = (Get-Command 'git.exe' -ErrorAction Stop).Source
-    $genesisEngineNested = @(
-        'external/m68k-recomp-core',
-        'external/z80-recomp-core',
-        'external/recomp-net',
-        'external/rbengine',
-        'external/shared-cores/recomp-mod-core',
-        'external/shared-cores/recomp-persistence-core',
-        'external/shared-cores/recomp-audio-core',
-        'external/shared-cores/recomp-input-core',
-        'external/shared-cores/recomp-diagnostics-core',
-        'external/shared-cores/recomp-presentation-core',
-        'external/shared-cores/sega-psg-core'
-    )
     if (Test-Path -LiteralPath (Join-Path $RepoRoot '.git')) {
         & $gitExe -C $RepoRoot submodule update --init --recursive third_party/nesrecomp third_party/snesrecomp
         if ($LASTEXITCODE -ne 0) { throw 'git submodule update (nesrecomp/snesrecomp) failed.' }
         $genesisSubmodules = @(
-            @{ Path = 'third_party/segagenesisrecomp'; Nested = $genesisEngineNested },
-            @{ Path = 'third_party/sonicthehedgehogrecomp'; Nested = @('recomp-ui') },
-            @{ Path = 'third_party/sonicthehedgehog2recomp'; Nested = @('recomp-ui') },
-            @{ Path = 'third_party/sonic3andknucklesrecomp'; Nested = @('recomp-ui') }
+            @{ Path = 'third_party/segagenesisrecomp'; Nested = @('external') },
+            @{ Path = 'third_party/sonicthehedgehogrecomp'; Nested = @('recomp-ui', 'segagenesisrecomp') },
+            @{ Path = 'third_party/sonicthehedgehog2recomp'; Nested = @('recomp-ui', 'segagenesisrecomp') },
+            @{ Path = 'third_party/sonic3andknucklesrecomp'; Nested = @('recomp-ui', 'segagenesisrecomp') }
         )
         foreach ($g in $genesisSubmodules) {
             & $gitExe -C $RepoRoot submodule update --init $g.Path
             if ($LASTEXITCODE -ne 0) { throw "git submodule update --init $($g.Path) failed." }
             $subTarget = Join-Path $RepoRoot $g.Path
-            & $gitExe -C $subTarget submodule update --init --recursive @($g.Nested)
-            if ($LASTEXITCODE -ne 0) { throw "git submodule update inside $($g.Path) failed." }
+            Initialize-NestedSubmodules -GitExe $gitExe -SubTarget $subTarget -Nested $g.Nested
         }
         return
     }
@@ -441,10 +460,10 @@ function Ensure-Submodules([string]$RepoRoot) {
     $specs = @(
         @{ Path = 'third_party\nesrecomp'; Url = 'https://github.com/mstan/nesrecomp.git'; Ref = $nesRef; Nested = $null },
         @{ Path = 'third_party\snesrecomp'; Url = 'https://github.com/RetroPortingToolKit/snesrecomp.git'; Ref = $snesRef; Nested = $null },
-        @{ Path = 'third_party\segagenesisrecomp'; Url = 'https://github.com/mstan/segagenesisrecomp.git'; Ref = $genesisRef; Nested = $genesisEngineNested },
-        @{ Path = 'third_party\sonicthehedgehogrecomp'; Url = 'https://github.com/mstan/SonicTheHedgehogRecomp.git'; Ref = $sonic1Ref; Nested = @('recomp-ui') },
-        @{ Path = 'third_party\sonicthehedgehog2recomp'; Url = 'https://github.com/mstan/SonicTheHedgehog2Recomp.git'; Ref = $sonic2Ref; Nested = @('recomp-ui') },
-        @{ Path = 'third_party\sonic3andknucklesrecomp'; Url = 'https://github.com/mstan/sonic3andknucklesrecomp.git'; Ref = $sonic3kRef; Nested = @('recomp-ui') }
+        @{ Path = 'third_party\segagenesisrecomp'; Url = 'https://github.com/mstan/segagenesisrecomp.git'; Ref = $genesisRef; Nested = @('external') },
+        @{ Path = 'third_party\sonicthehedgehogrecomp'; Url = 'https://github.com/mstan/SonicTheHedgehogRecomp.git'; Ref = $sonic1Ref; Nested = @('recomp-ui', 'segagenesisrecomp') },
+        @{ Path = 'third_party\sonicthehedgehog2recomp'; Url = 'https://github.com/mstan/SonicTheHedgehog2Recomp.git'; Ref = $sonic2Ref; Nested = @('recomp-ui', 'segagenesisrecomp') },
+        @{ Path = 'third_party\sonic3andknucklesrecomp'; Url = 'https://github.com/mstan/sonic3andknucklesrecomp.git'; Ref = $sonic3kRef; Nested = @('recomp-ui', 'segagenesisrecomp') }
     )
     foreach ($spec in $specs) {
         $target = Join-Path $RepoRoot $spec.Path
@@ -456,12 +475,7 @@ function Ensure-Submodules([string]$RepoRoot) {
         }
         & $gitExe -C $target checkout $spec.Ref
         if ($LASTEXITCODE -ne 0) { throw "git checkout $($spec.Ref) in $($spec.Path) failed." }
-        if ($null -eq $spec.Nested) {
-            & $gitExe -C $target submodule update --init --recursive
-        } else {
-            & $gitExe -C $target submodule update --init --recursive @($spec.Nested)
-        }
-        if ($LASTEXITCODE -ne 0) { throw "git submodule update in $($spec.Path) failed." }
+        Initialize-NestedSubmodules -GitExe $gitExe -SubTarget $target -Nested $spec.Nested
     }
 }
 

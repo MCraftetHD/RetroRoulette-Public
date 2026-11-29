@@ -1447,5 +1447,51 @@ int main() {
             check(!det.observe(0x1Cu, 0x17u, 0x00u)); // Credits ending sample 1
             check(det.observe(0x1Cu, 0x17u, 0x00u));  // Credits ending sample 2
         }
+
+        // Lock-on extraction: non-lock-on buffers yield nothing; verified repo lock-on images yield exact components.
+        {
+            const std::vector<std::uint8_t> empty;
+            check(rr::extractLockOnDerivedRoms(nullptr, 0, 0).empty());
+            check(rr::extractLockOnDerivedRoms(empty.data(), 0, 0).empty());
+            const std::vector<std::uint8_t> wrongSize(0x280000u, 0xFFu);
+            check(rr::extractLockOnDerivedRoms(wrongSize.data(), wrongSize.size(), 0).empty());
+
+            auto readFile = [](const char* path) -> std::vector<std::uint8_t> {
+                std::ifstream in(path, std::ios::binary);
+                if (!in) return {};
+                return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in),
+                                                std::istreambuf_iterator<char>());
+            };
+
+            const auto skS1 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog (W).md");
+            if (!skS1.empty()) {
+                const auto derived = rr::extractLockOnDerivedRoms(skS1.data(), skS1.size());
+                check(derived.size() == 2);
+                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
+                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
+                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog");
+                check(derived[1].crc32 == 0xF9394E97u && derived[1].bytes.size() == 0x80000u);
+            }
+
+            const auto skS2 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 2 (W).md");
+            if (!skS2.empty()) {
+                const auto derived = rr::extractLockOnDerivedRoms(skS2.data(), skS2.size());
+                check(derived.size() == 2);
+                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
+                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
+                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog 2");
+                check(derived[1].crc32 == 0x7B905383u && derived[1].bytes.size() == 0x100000u);
+            }
+
+            const auto skS3 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 3 (W).md");
+            if (!skS3.empty()) {
+                const auto derived = rr::extractLockOnDerivedRoms(skS3.data(), skS3.size());
+                check(derived.size() == 2);
+                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
+                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
+                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog 3");
+                check(derived[1].crc32 == 0x9BC192CEu && derived[1].bytes.size() == 0x200000u);
+            }
+        }
     }
 }
