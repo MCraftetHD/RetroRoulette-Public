@@ -1077,13 +1077,6 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex()), crc32};
 }
-RomHashes hashRomBytes(const std::uint8_t* data, std::size_t size, std::uint32_t crc32 = 0) {
-    const QByteArrayView view(reinterpret_cast<const char*>(data), static_cast<qsizetype>(size));
-    const QByteArray sha1 = QCryptographicHash::hash(view, QCryptographicHash::Sha1).toHex();
-    const QByteArray sha256 = QCryptographicHash::hash(view, QCryptographicHash::Sha256).toHex();
-    if (crc32 == 0) crc32 = rr::computeCrc32(data, size);
-    return RomHashes{static_cast<std::uint64_t>(size), QString::fromLatin1(sha1), QString::fromLatin1(sha256), crc32};
-}
 QString snesPatchRevision() {
 #ifdef RR_SNES_PATCH_REVISION
     return QStringLiteral(RR_SNES_PATCH_REVISION);
@@ -1488,6 +1481,36 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     if (!catalog || QString::fromStdString(game.id) != sha256.left(16)) {
         error = "The local ROM no longer matches the exact supported catalog entry.";
         return false;
+    }
+    const bool sonic1LockOn = game.title == "Sonic the Hedgehog" && image.size() == 0x280000 && crc32 == 0xE01F6ED5u;
+    const bool kis2LockOn = game.title == "Knuckles in Sonic 2" && image.size() == 0x340000 && crc32 == 0x2AC1E7C6u;
+    if (sonic1LockOn || kis2LockOn) {
+        const qsizetype sliceOffset = 0x200000;
+        const qsizetype sliceLength = sonic1LockOn ? 0x80000 : 0x100000;
+        const std::uint32_t expectedSliceCrc = sonic1LockOn ? 0xF9394E97u : 0x7B905383u;
+        const QByteArray slice = image.mid(sliceOffset, sliceLength);
+        const std::uint32_t actualSliceCrc = rr::computeCrc32(
+            reinterpret_cast<const std::uint8_t*>(slice.constData()),
+            static_cast<std::size_t>(slice.size()));
+        if (slice.size() != sliceLength || actualSliceCrc != expectedSliceCrc) {
+            error = QString("The %1 lock-on ROM failed internal slice verification.").arg(qs(game.title));
+            return false;
+        }
+        const QString destination = appDataRoot() + "/runtime-roms/" + QString::fromStdString(game.id) +
+            (sonic1LockOn ? QStringLiteral("-sonic1-rev00.md") : QStringLiteral("-sonic2-reva.md"));
+        if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
+            error = "Could not create the private runtime-ROM directory.";
+            return false;
+        }
+        QSaveFile output(destination);
+        if (!output.open(QIODevice::WriteOnly) ||
+            output.write(slice) != slice.size() ||
+            !output.commit()) {
+            error = "Could not write the private Genesis runtime-ROM copy.";
+            return false;
+        }
+        runtimePath = QFileInfo(destination).absoluteFilePath();
+        return true;
     }
     const bool pacman = game.title == "Pac-Man";
     const bool dkClassics = game.title == "Donkey Kong Classics";
@@ -8591,47 +8614,18 @@ private:
         int importedCount = 0;
         int alreadyPresentCount = 0;
         QStringList failures;
-        auto addGameEntry = [&](const rr::SupportedRom* catalog,
-                                const RomHashes& entryHashes,
-                                const QString& destPath) {
-            const std::string gameId = ss(entryHashes.sha256.left(16));
-            rr::Game game;
-            game.id = gameId;
-            game.title = catalog->gameTitle;
-            game.console = catalog->console;
-            game.difficulty = catalog->difficulty;
-            game.publisher = catalog->publisher;
-            game.series = catalog->series;
-            game.releaseYear = catalog->releaseYear;
-            game.genres = catalog->genres;
-            game.romPath = ss(QFileInfo(destPath).absoluteFilePath());
-            game.romSha1 = ss(entryHashes.sha1);
-            games_.push_back(std::move(game));
-            useSelection_[gameId] = true;
-        };
         for (const auto& path : paths) {
             const QFileInfo source(path);
             const auto hashes = hashRomFile(path);
             if (!hashes) { failures << source.fileName() + ": cannot read file"; continue; }
             const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
-            std::vector<rr::DerivedRomImage> derived;
-            if (hashes->bytes == 0x280000u || hashes->bytes == 0x340000u || hashes->bytes == 0x400000u) {
-                QFile rawFile(path);
-                if (rawFile.open(QIODevice::ReadOnly)) {
-                    const QByteArray rawBytes = rawFile.readAll();
-                    derived = rr::extractLockOnDerivedRoms(
-                        reinterpret_cast<const std::uint8_t*>(rawBytes.constData()),
-                        static_cast<std::size_t>(rawBytes.size()),
-                        hashes->crc32);
-                }
-            }
-            if (!catalog && derived.empty()) {
+            if (!catalog) {
                 if (!batchSummary) {
                     if (hashes->bytes == 0x80000u && hashes->crc32 == 0x6382B2C5u) {
-                        failures << QString("%1: Sonic 1 REV01 (CRC32 6382B2C5) is not supported by SonicTheHedgehogRecomp; import Sonic & Knuckles + Sonic 1 (CRC32 E01F6ED5) or Sonic 1 REV00 (CRC32 F9394E97) instead")
+                        failures << QString("%1: Sonic 1 REV01 (CRC32 6382B2C5) is not supported by SonicTheHedgehogRecomp; import Sonic & Knuckles + Sonic 1 (CRC32 E01F6ED5) instead")
                             .arg(source.fileName());
                     } else if (hashes->bytes == 0x100000u && hashes->crc32 == 0x24AB4C3Au) {
-                        failures << QString("%1: Sonic 2 REV00 (CRC32 24AB4C3A) is not supported by SonicTheHedgehog2Recomp; import Knuckles in Sonic 2 (CRC32 2AC1E7C6) or Sonic 2 Rev A (CRC32 7B905383) instead")
+                        failures << QString("%1: Sonic 2 REV00 (CRC32 24AB4C3A) is not supported by SonicTheHedgehog2Recomp; import Knuckles in Sonic 2 (CRC32 2AC1E7C6) instead")
                             .arg(source.fileName());
                     } else {
                         failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
@@ -8643,54 +8637,33 @@ private:
                 }
                 continue;
             }
-            int fileImported = 0;
-            int fileAlreadyPresent = 0;
-            bool fileError = false;
-            if (catalog) {
-                const QString id = hashes->sha256.left(16);
-                if (findGame(ss(id))) {
-                    ++fileAlreadyPresent;
-                } else {
-                    const QString destination = romDirectory + "/" + id + "." + source.suffix();
-                    if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
-                        if (!QFile::copy(path, destination)) {
-                            failures << source.fileName() + ": could not copy into app data";
-                            fileError = true;
-                        }
-                    }
-                    if (!fileError) {
-                        addGameEntry(catalog, *hashes, destination);
-                        ++fileImported;
-                    }
-                }
+            const QString id = hashes->sha256.left(16);
+            if (findGame(ss(id))) {
+                ++alreadyPresentCount;
+                continue;
             }
-            for (const auto& slice : derived) {
-                if (!slice.catalog) continue;
-                const RomHashes sliceHashes = hashRomBytes(slice.bytes.data(), slice.bytes.size(), slice.crc32);
-                const QString sliceId = sliceHashes.sha256.left(16);
-                if (findGame(ss(sliceId))) {
-                    ++fileAlreadyPresent;
+            const QString destination = romDirectory + "/" + id + "." + source.suffix();
+            if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
+                if (!QFile::copy(path, destination)) {
+                    failures << source.fileName() + ": could not copy into app data";
                     continue;
                 }
-                const QString sliceDest = romDirectory + "/" + sliceId + ".md";
-                if (!QFile::exists(sliceDest)) {
-                    QFile out(sliceDest);
-                    if (!out.open(QIODevice::WriteOnly) ||
-                        out.write(reinterpret_cast<const char*>(slice.bytes.data()),
-                                  static_cast<qint64>(slice.bytes.size())) != static_cast<qint64>(slice.bytes.size())) {
-                        failures << QString("%1 (%2): could not write extracted lock-on ROM into app data")
-                            .arg(source.fileName(), qs(slice.catalog->gameTitle));
-                        fileError = true;
-                        continue;
-                    }
-                }
-                addGameEntry(slice.catalog, sliceHashes, sliceDest);
-                ++fileImported;
             }
-            importedCount += fileImported;
-            if (fileImported == 0 && fileAlreadyPresent > 0 && !fileError) {
-                ++alreadyPresentCount;
-            }
+            const std::string gameId = ss(id);
+            rr::Game game;
+            game.id = gameId;
+            game.title = catalog->gameTitle;
+            game.console = catalog->console;
+            game.difficulty = catalog->difficulty;
+            game.publisher = catalog->publisher;
+            game.series = catalog->series;
+            game.releaseYear = catalog->releaseYear;
+            game.genres = catalog->genres;
+            game.romPath = ss(QFileInfo(destination).absoluteFilePath());
+            game.romSha1 = ss(hashes->sha1);
+            games_.push_back(std::move(game));
+            useSelection_[gameId] = true;
+            ++importedCount;
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
         refreshFilterOptions();

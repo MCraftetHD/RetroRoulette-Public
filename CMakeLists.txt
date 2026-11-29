@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RetroRoulette VERSION 0.22.0 LANGUAGES CXX)
+project(RetroRoulette VERSION 0.23.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -199,7 +199,6 @@ endif()
 install(DIRECTORY "${SEGAGENESISRECOMP_SOURCE_DIR}/" DESTINATION share/retro-roulette/segagenesisrecomp COMPONENT RuntimeSupport
   PATTERN ".git" EXCLUDE
   PATTERN ".github" EXCLUDE
-  PATTERN "docs" EXCLUDE
   PATTERN "tests" EXCLUDE
   PATTERN "s1disasm" EXCLUDE
   PATTERN "__pycache__" EXCLUDE
@@ -218,7 +217,6 @@ foreach(_genesis_game_spec
   install(DIRECTORY "${_genesis_src_dir}/" DESTINATION "share/retro-roulette/${_genesis_dir_name}" COMPONENT RuntimeSupport
     PATTERN ".git" EXCLUDE
     PATTERN ".github" EXCLUDE
-    PATTERN "docs" EXCLUDE
     PATTERN "tests" EXCLUDE
     PATTERN "s1disasm" EXCLUDE
     PATTERN "s2disasm" EXCLUDE

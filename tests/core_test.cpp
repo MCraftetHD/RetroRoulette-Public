@@ -653,10 +653,10 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 29);
-    check(catalogTitles.size() == 28);
+    check(rr::supportedRoms().size() == 26);
+    check(catalogTitles.size() == 26);
     check(snesCatalogEntries == 4);
-    check(genesisCatalogEntries == 7);
+    check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
     // field has to be last and default to empty: the entry is then retired and
@@ -1330,23 +1330,22 @@ int main() {
         const std::uint8_t checkVec[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
         check(rr::computeCrc32(checkVec, sizeof(checkVec)) == 0xCBF43926u);
 
-        const auto* s1 = rr::findSupportedRom(524288, "", 0xF9394E97u);
-        const auto* s2 = rr::findSupportedRom(1048576, "", 0x7B905383u);
+        const auto* s1 = rr::findSupportedRom(2621440, "", 0xE01F6ED5u);
         const auto* kis2 = rr::findSupportedRom(3407872, "", 0x2AC1E7C6u);
         const auto* s3kWorld = rr::findSupportedRom(4194304, "", 0x63522553u);
-        const auto* s3kSteam = rr::findSupportedRom(4194304, "", 0x0C06AA82u);
         const auto* s3 = rr::findSupportedRom(2097152, "", 0x9BC192CEu);
-        const auto* sk = rr::findSupportedRom(2097152, "", 0x0658F691u);
         check(s1 && s1->gameTitle == "Sonic the Hedgehog" && s1->console == "Genesis");
-        check(s2 && s2->gameTitle == "Sonic the Hedgehog 2" && s2->console == "Genesis");
         check(kis2 && kis2->gameTitle == "Knuckles in Sonic 2" && kis2->console == "Genesis");
         check(s3kWorld && s3kWorld->gameTitle == "Sonic 3 & Knuckles" && s3kWorld->console == "Genesis");
-        check(s3kSteam && s3kSteam->gameTitle == "Sonic 3 & Knuckles" && s3kSteam->console == "Genesis");
         check(s3 && s3->gameTitle == "Sonic the Hedgehog 3" && s3->console == "Genesis");
-        check(sk && sk->gameTitle == "Sonic & Knuckles" && sk->console == "Genesis");
+        // Redundant/derived Sonic entries must not appear in the catalog.
+        check(rr::findSupportedRom(524288, "", 0xF9394E97u) == nullptr);
+        check(rr::findSupportedRom(1048576, "", 0x7B905383u) == nullptr);
+        check(rr::findSupportedRom(4194304, "", 0x0C06AA82u) == nullptr);
+        check(rr::findSupportedRom(2097152, "", 0x0658F691u) == nullptr);
         check(rr::findSupportedRom(524288, "", 0x12345678u) == nullptr);
-        check(rr::findSupportedRom(524289, "", 0xF9394E97u) == nullptr);
-        check(rr::findSupportedRom(524288, "", 0) == nullptr);
+        check(rr::findSupportedRom(2621441, "", 0xE01F6ED5u) == nullptr);
+        check(rr::findSupportedRom(2621440, "", 0) == nullptr);
 
         check(rr::isSonicTitle("Sonic the Hedgehog") && rr::sonicStageCount("Sonic the Hedgehog") == 19);
         check(rr::isSonicTitle("Sonic the Hedgehog 2") && rr::sonicStageCount("Sonic the Hedgehog 2") == 20);
@@ -1448,14 +1447,8 @@ int main() {
             check(det.observe(0x1Cu, 0x17u, 0x00u));  // Credits ending sample 2
         }
 
-        // Lock-on extraction: non-lock-on buffers yield nothing; verified repo lock-on images yield exact components.
+        // Verify the provided repo Genesis ROMs match the catalog directly without derived duplicates.
         {
-            const std::vector<std::uint8_t> empty;
-            check(rr::extractLockOnDerivedRoms(nullptr, 0, 0).empty());
-            check(rr::extractLockOnDerivedRoms(empty.data(), 0, 0).empty());
-            const std::vector<std::uint8_t> wrongSize(0x280000u, 0xFFu);
-            check(rr::extractLockOnDerivedRoms(wrongSize.data(), wrongSize.size(), 0).empty());
-
             auto readFile = [](const char* path) -> std::vector<std::uint8_t> {
                 std::ifstream in(path, std::ios::binary);
                 if (!in) return {};
@@ -1463,34 +1456,25 @@ int main() {
                                                 std::istreambuf_iterator<char>());
             };
 
-            const auto skS1 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog (W).md");
-            if (!skS1.empty()) {
-                const auto derived = rr::extractLockOnDerivedRoms(skS1.data(), skS1.size());
-                check(derived.size() == 2);
-                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
-                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
-                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog");
-                check(derived[1].crc32 == 0xF9394E97u && derived[1].bytes.size() == 0x80000u);
-            }
-
-            const auto skS2 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 2 (W).md");
-            if (!skS2.empty()) {
-                const auto derived = rr::extractLockOnDerivedRoms(skS2.data(), skS2.size());
-                check(derived.size() == 2);
-                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
-                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
-                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog 2");
-                check(derived[1].crc32 == 0x7B905383u && derived[1].bytes.size() == 0x100000u);
-            }
-
-            const auto skS3 = readFile("ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 3 (W).md");
-            if (!skS3.empty()) {
-                const auto derived = rr::extractLockOnDerivedRoms(skS3.data(), skS3.size());
-                check(derived.size() == 2);
-                check(derived[0].catalog && derived[0].catalog->gameTitle == "Sonic & Knuckles");
-                check(derived[0].crc32 == 0x0658F691u && derived[0].bytes.size() == 0x200000u);
-                check(derived[1].catalog && derived[1].catalog->gameTitle == "Sonic the Hedgehog 3");
-                check(derived[1].crc32 == 0x9BC192CEu && derived[1].bytes.size() == 0x200000u);
+            struct RepoRomExpectation {
+                const char* path;
+                const char* title;
+                std::uint32_t crc32;
+            };
+            const RepoRomExpectation expected[] = {
+                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog (W).md", "Sonic the Hedgehog", 0xE01F6ED5u},
+                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 2 (W).md", "Knuckles in Sonic 2", 0x2AC1E7C6u},
+                {"ROMs/finished/genesis/Sonic The Hedgehog 3 (U).md", "Sonic the Hedgehog 3", 0x9BC192CEu},
+                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 3 (W).md", "Sonic 3 & Knuckles", 0x63522553u},
+            };
+            for (const auto& item : expected) {
+                const auto bytes = readFile(item.path);
+                if (!bytes.empty()) {
+                    const std::uint32_t crc = rr::computeCrc32(bytes.data(), bytes.size());
+                    check(crc == item.crc32);
+                    const auto* match = rr::findSupportedRom(bytes.size(), "", crc);
+                    check(match && match->gameTitle == item.title);
+                }
             }
         }
     }
