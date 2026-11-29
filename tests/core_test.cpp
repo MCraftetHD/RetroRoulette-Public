@@ -55,9 +55,32 @@ int main() {
     check(!warioClear.observe(14)); // Ignore round skips.
     check(!warioClear.observe(13));
     check(!warioClear.observe(12)); // Require the immediate next round.
+    check(!warioClear.observe(13, 0)); // Ignore next-round value while in title/menu ($0054 == 0).
     check(!warioClear.observe(13));
     check(warioClear.observe(13)); // Two fast consecutive samples are enough.
     check(!warioClear.observe(13)); // A clear only fires once.
+    warioClear.reset(74); // Round 75 ($4A) -> Round 76 ($4B)
+    check(!warioClear.observe(75, 2)); // Loading next round ($0054 == 2).
+    check(warioClear.observe(75, 3)); // Active gameplay ($0054 == 3).
+
+    int warioPhase = 0;
+    // Boot-time scene $00 ($0054 == 0) must not prematurely release the round hold.
+    check(rr::advanceWarioStartup(warioPhase, 74, 74, 0x00, 0) == rr::WarioStartAction::None);
+    check(warioPhase == 0);
+    // Mismatched $6291 before gameplay is ignored.
+    check(rr::advanceWarioStartup(warioPhase, 74, 0, 0x01, 0) == rr::WarioStartAction::None);
+    check(rr::advanceWarioStartup(warioPhase, 74, 74, 0x01, 0) == rr::WarioStartAction::PokeFileSelect);
+    check(warioPhase == 1);
+    check(rr::advanceWarioStartup(warioPhase, 74, 74, 0x05, 0) == rr::WarioStartAction::PokeRoundSelect);
+    check(warioPhase == 2);
+    // Player presses Start/A during the 1.8s Round Select screen ($0054 -> 2/3, scene -> $00):
+    // must release HOLD 6291 and arm immediately instead of stranding phase < 4.
+    check(rr::advanceWarioStartup(warioPhase, 74, 74, 0x00, 3) == rr::WarioStartAction::ReleaseHoldAndArm);
+    check(warioPhase == 4);
+    // Manual skip straight from title/menus into active gameplay also releases and arms.
+    warioPhase = 0;
+    check(rr::advanceWarioStartup(warioPhase, 74, 74, 0x00, 2) == rr::WarioStartAction::ReleaseHoldAndArm);
+    check(warioPhase == 4);
 
     rr::SuperMarioBrosClearDetector smbClear;
     smbClear.reset(7, 3);

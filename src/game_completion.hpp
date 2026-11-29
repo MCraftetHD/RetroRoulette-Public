@@ -44,10 +44,48 @@ private:
     bool completed_ = false;
 };
 
-// Wario's Woods stores the selected/current round in $6291. After the
-// launcher has confirmed the requested round is in active gameplay, exactly
-// the next round value is a game-owned progression signal. Requiring repeated
-// reads filters transient RAM changes while keeping advancement responsive.
+// Wario's Woods stores the selected/current round in $6291, menu scene in
+// $6292, and the top-level engine state in $0054 (0 = title/menus, 2 = loading
+// round, 3 = active gameplay, 5 = boss cutscene). After the launcher has
+// confirmed the requested round is in active gameplay, exactly the next round
+// value (with $0054 >= 2) is a game-owned progression signal. Requiring
+// repeated reads filters transient RAM changes while keeping advancement
+// responsive.
+enum class WarioStartAction {
+    None,
+    PokeFileSelect,
+    PokeRoundSelect,
+    WaitRoundSelect,
+    ReleaseHoldAndArm
+};
+
+inline WarioStartAction advanceWarioStartup(
+    int& phase, int requestedRound, int actualRound, int scene, int topState) noexcept {
+    if (phase >= 4 || actualRound != requestedRound) return WarioStartAction::None;
+    // As soon as the engine enters round loading/gameplay ($0054 >= 2) — or
+    // reaches scene $00 after phase 3 when $0054 hasn't arrived yet — release
+    // the $6291 hold and arm completion detection immediately so manual Start/A
+    // presses during menu transitions or the 1.8s delay never strand $6291 held.
+    if (topState >= 2 || (phase == 3 && scene == 0x00 && topState < 0)) {
+        phase = 4;
+        return WarioStartAction::ReleaseHoldAndArm;
+    }
+    if (topState > 0) return WarioStartAction::None;
+    if (phase == 0 && (scene == 0x01 || scene == 0x03)) {
+        phase = 1;
+        return WarioStartAction::PokeFileSelect;
+    }
+    if ((phase == 0 || phase == 1) && scene == 0x05) {
+        phase = 2;
+        return WarioStartAction::PokeRoundSelect;
+    }
+    if (phase == 0 && scene == 0x07) {
+        phase = 2;
+        return WarioStartAction::WaitRoundSelect;
+    }
+    return WarioStartAction::None;
+}
+
 class WarioRoundClearDetector {
 public:
     void reset(int activeRound) noexcept {
@@ -56,9 +94,9 @@ public:
         completed_ = false;
     }
 
-    bool observe(int currentRound) noexcept {
+    bool observe(int currentRound, int topState = 3) noexcept {
         if (completed_) return false;
-        if (currentRound != activeRound_ + 1) {
+        if (topState < 2 || currentRound != activeRound_ + 1) {
             nextRoundSamples_ = 0;
             return false;
         }
