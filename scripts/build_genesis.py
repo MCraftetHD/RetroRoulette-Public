@@ -18,8 +18,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import zlib
 
 _GENESIS_PATCH_REVISION = "genesis-stage-hook-v1"
+_SONIC2_ROM_CRC32 = 0x7B905383
+_SK_2MB_SHA256 = "6e12e6b33c26ebfcd0be433251d21cf6284eafe9f71b027bda3767ae59affec1"
+_KIS2_ROM_SHA256 = "3da827d319a60b6180e327c37e1fe5d448746c1644cce01ada1f2788d1e182f4"
 
 _GAME_CONFIGS = {
     "Sonic the Hedgehog": {
@@ -38,6 +42,19 @@ _GAME_CONFIGS = {
         "rom_rel": "game/sonic2.bin",
         "spec_rel": "game/sonic2_spec.c",
         "family": 2,
+        "cmake_args": [
+            "-DSONIC_CLONE_DRIVER_SUPPORT=OFF",
+            "-DSONIC_REVERSE_DEBUG=OFF",
+            "-DSONIC2_GAME_VERSION_OVERRIDE=1.2.5",
+        ],
+        "pass_rom_path": False,
+    },
+    "Knuckles in Sonic 2": {
+        "target": "SonicTheHedgehog2Recomp",
+        "rom_rel": "game/sonic2.bin",
+        "spec_rel": "game/sonic2_spec.c",
+        "family": 2,
+        "kis2_mode": True,
         "cmake_args": [
             "-DSONIC_CLONE_DRIVER_SUPPORT=OFF",
             "-DSONIC_REVERSE_DEBUG=OFF",
@@ -210,6 +227,28 @@ static void rr_genesis_on_frame_post(uint64_t frame_count)
 }
 #endif
 
+#ifdef RR_KIS2_MODE
+#include "sonic2_resources.h"
+#include <stdio.h>
+#include <string.h>
+
+static void rr_kis2_load_settings(const char *settings_path)
+{
+    s2_options_load(settings_path);
+    s2_party.s3k_enabled = 1;
+    s2_party.knuckles_campaign_enabled = 1;
+    s2_party.save_menu_enabled = 0;
+    s2_party.roster.slots = 1;
+    snprintf(s2_party.roster.character[0], sizeof s2_party.roster.character[0], "knuckles");
+    for (unsigned i = 1; i < S2_MAX_PLAYERS; ++i) {
+        snprintf(s2_party.roster.character[i], sizeof s2_party.roster.character[i], "none");
+    }
+    s2_resource_set(S2_RESOURCE_SK, RR_S2_SK_DONOR_PATH);
+    s2_resource_set(S2_RESOURCE_KIS2, RR_S2_KIS2_DONOR_PATH);
+    s2_roster_validate(&s2_party.roster);
+}
+#endif
+
 #endif
 """
 
@@ -277,7 +316,16 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def patch_spec_file(spec_path: pathlib.Path, family: int) -> None:
+def c_string_literal(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def patch_spec_file(
+    spec_path: pathlib.Path,
+    family: int,
+    kis2_donors: tuple[str, str] | None = None,
+) -> None:
     hook_path = spec_path.parent / "retro_roulette_genesis_hook.inc"
     hook_path.write_text(_HOOK_HEADER, encoding="utf-8")
 
@@ -290,10 +338,16 @@ def patch_spec_file(spec_path: pathlib.Path, family: int) -> None:
     if idx < 0:
         raise RuntimeError(f"Could not locate '{anchor}' in {spec_path}")
 
-    inject = (
-        f"#define RR_SONIC_GAME_FAMILY {family}\n"
-        '#include "retro_roulette_genesis_hook.inc"\n\n'
-    )
+    inject_lines = [f"#define RR_SONIC_GAME_FAMILY {family}"]
+    if kis2_donors is not None:
+        sk_donor_path, kis2_donor_path = kis2_donors
+        inject_lines.extend([
+            "#define RR_KIS2_MODE 1",
+            f"#define RR_S2_SK_DONOR_PATH {c_string_literal(sk_donor_path)}",
+            f"#define RR_S2_KIS2_DONOR_PATH {c_string_literal(kis2_donor_path)}",
+        ])
+    inject_lines.append('#include "retro_roulette_genesis_hook.inc"\n\n')
+    inject = "\n".join(inject_lines)
     text = text[:idx] + inject + text[idx:]
 
     patched = re.sub(
@@ -309,7 +363,45 @@ def patch_spec_file(spec_path: pathlib.Path, family: int) -> None:
         )
     if "rr_genesis_on_frame_post" not in patched:
         raise RuntimeError(f"Could not wire .on_frame_post hook in {spec_path}")
+    if kis2_donors is not None:
+        patched = re.sub(
+            r"(\.load_settings\s*=\s*)s2_options_load(\s*,)",
+            r"\1rr_kis2_load_settings\2",
+            patched,
+        )
+        if "rr_kis2_load_settings" not in patched:
+            raise RuntimeError(f"Could not wire .load_settings hook in {spec_path}")
     spec_path.write_text(patched, encoding="utf-8")
+
+
+def patch_kis2_resources(resources_path: pathlib.Path) -> None:
+    text = resources_path.read_text(encoding="utf-8")
+    size_old = (
+        "size_t size = i==S2_RESOURCE_KIS2?0x340000:i==S2_RESOURCE_MEGAMIX?1283224:i==S2_RESOURCE_AMY?0x200000:0x400000;"
+    )
+    size_new = (
+        "size_t size = i==S2_RESOURCE_KIS2?0x340000:i==S2_RESOURCE_MEGAMIX?1283224:0x200000;"
+    )
+    if size_old not in text:
+        raise RuntimeError(f"Could not locate donor size table in {resources_path}")
+    text = text.replace(size_old, size_new, 1)
+
+    hash_old = 'if (strcmp(hex, hashes[i])) { free(rom); return fail(i, "Wrong donor revision (SHA-256 mismatch)"); }'
+    hash_new = (
+        f'int sk_standalone = (i == S2_RESOURCE_SK && size == 0x200000 && strcmp(hex, "{_SK_2MB_SHA256}") == 0);\n'
+        '    if (!sk_standalone && strcmp(hex, hashes[i])) { free(rom); return fail(i, "Wrong donor revision (SHA-256 mismatch)"); }'
+    )
+    if hash_old not in text:
+        raise RuntimeError(f"Could not locate donor SHA-256 check in {resources_path}")
+    text = text.replace(hash_old, hash_new, 1)
+
+    save_old = "if (ok && i==S2_RESOURCE_SK) ok=s2_save_assets_decode(rom,size,&menu,errors[i],sizeof errors[i]);"
+    save_new = "if (ok && i==S2_RESOURCE_SK && !sk_standalone) ok=s2_save_assets_decode(rom,size,&menu,errors[i],sizeof errors[i]);"
+    if save_old not in text:
+        raise RuntimeError(f"Could not locate save-assets decode check in {resources_path}")
+    text = text.replace(save_old, save_new, 1)
+
+    resources_path.write_text(text, encoding="utf-8")
 
 
 def patch_cmake_file(cmake_path: pathlib.Path, family: int) -> None:
@@ -331,6 +423,7 @@ def stage_game_source(
     engine_ref: str,
     config: dict,
 ) -> None:
+    kis2_mode = bool(config.get("kis2_mode"))
     stamp_file = staged_root / ".retro-roulette-genesis-stamp"
     stamp_parts = [
         rom_digest,
@@ -341,6 +434,8 @@ def stage_game_source(
     ]
     if int(config["family"]) == 3:
         stamp_parts.append("s3-cmake-commit-fallback-v1")
+    if kis2_mode:
+        stamp_parts.append("kis2-mode-v1")
     expected_stamp = "\n".join(stamp_parts) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return
@@ -358,7 +453,7 @@ def stage_game_source(
         "docs",
         "build",
     }
-    skip_exts = {".bin", ".gen", ".smd"}
+    skip_exts = {".bin", ".gen", ".md", ".smd"}
 
     def ignore_entries(_dir: str, entries: list[str]) -> set[str]:
         ignored: set[str] = set()
@@ -374,10 +469,32 @@ def stage_game_source(
 
     rom_dest = staged_root / config["rom_rel"]
     rom_dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(rom_path, rom_dest)
+    kis2_donors: tuple[str, str] | None = None
+    if kis2_mode:
+        rom_bytes = rom_path.read_bytes()
+        if len(rom_bytes) != 0x340000 or hashlib.sha256(rom_bytes).hexdigest() != _KIS2_ROM_SHA256:
+            raise RuntimeError(f"Expected the 3,407,872-byte Knuckles in Sonic 2 lock-on ROM: {rom_path}")
+        sk_slice = rom_bytes[:0x200000]
+        s2_slice = rom_bytes[0x200000:0x300000]
+        if hashlib.sha256(sk_slice).hexdigest() != _SK_2MB_SHA256:
+            raise RuntimeError("Knuckles in Sonic 2 ROM failed internal S&K donor verification.")
+        if (zlib.crc32(s2_slice) & 0xFFFFFFFF) != _SONIC2_ROM_CRC32:
+            raise RuntimeError("Knuckles in Sonic 2 ROM failed internal Sonic 2 Rev A verification.")
+        rom_dest.write_bytes(s2_slice)
+        sk_donor_dest = staged_root / "game" / "sk_donor.bin"
+        kis2_donor_dest = staged_root / "game" / "kis2_donor.md"
+        sk_donor_dest.write_bytes(sk_slice)
+        kis2_donor_dest.write_bytes(rom_bytes)
+        patch_kis2_resources(staged_root / "game" / "sonic2_resources.c")
+        kis2_donors = (
+            tool_path(sk_donor_dest.resolve()),
+            tool_path(kis2_donor_dest.resolve()),
+        )
+    else:
+        shutil.copy2(rom_path, rom_dest)
 
     patch_cmake_file(staged_root / "CMakeLists.txt", int(config["family"]))
-    patch_spec_file(staged_root / config["spec_rel"], int(config["family"]))
+    patch_spec_file(staged_root / config["spec_rel"], int(config["family"]), kis2_donors=kis2_donors)
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
 

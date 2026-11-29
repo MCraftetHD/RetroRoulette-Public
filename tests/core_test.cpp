@@ -653,10 +653,10 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 28);
-    check(catalogTitles.size() == 27);
+    check(rr::supportedRoms().size() == 29);
+    check(catalogTitles.size() == 28);
     check(snesCatalogEntries == 4);
-    check(genesisCatalogEntries == 6);
+    check(genesisCatalogEntries == 7);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
     // field has to be last and default to empty: the entry is then retired and
@@ -1332,12 +1332,14 @@ int main() {
 
         const auto* s1 = rr::findSupportedRom(524288, "", 0xF9394E97u);
         const auto* s2 = rr::findSupportedRom(1048576, "", 0x7B905383u);
+        const auto* kis2 = rr::findSupportedRom(3407872, "", 0x2AC1E7C6u);
         const auto* s3kWorld = rr::findSupportedRom(4194304, "", 0x63522553u);
         const auto* s3kSteam = rr::findSupportedRom(4194304, "", 0x0C06AA82u);
         const auto* s3 = rr::findSupportedRom(2097152, "", 0x9BC192CEu);
         const auto* sk = rr::findSupportedRom(2097152, "", 0x0658F691u);
         check(s1 && s1->gameTitle == "Sonic the Hedgehog" && s1->console == "Genesis");
         check(s2 && s2->gameTitle == "Sonic the Hedgehog 2" && s2->console == "Genesis");
+        check(kis2 && kis2->gameTitle == "Knuckles in Sonic 2" && kis2->console == "Genesis");
         check(s3kWorld && s3kWorld->gameTitle == "Sonic 3 & Knuckles" && s3kWorld->console == "Genesis");
         check(s3kSteam && s3kSteam->gameTitle == "Sonic 3 & Knuckles" && s3kSteam->console == "Genesis");
         check(s3 && s3->gameTitle == "Sonic the Hedgehog 3" && s3->console == "Genesis");
@@ -1348,22 +1350,25 @@ int main() {
 
         check(rr::isSonicTitle("Sonic the Hedgehog") && rr::sonicStageCount("Sonic the Hedgehog") == 19);
         check(rr::isSonicTitle("Sonic the Hedgehog 2") && rr::sonicStageCount("Sonic the Hedgehog 2") == 20);
+        check(rr::isSonicTitle("Knuckles in Sonic 2") && rr::sonicStageCount("Knuckles in Sonic 2") == 20);
         check(rr::isSonicTitle("Sonic the Hedgehog 3") && rr::sonicStageCount("Sonic the Hedgehog 3") == 12);
         check(rr::isSonicTitle("Sonic & Knuckles") && rr::sonicStageCount("Sonic & Knuckles") == 13);
         check(rr::isSonicTitle("Sonic 3 & Knuckles") && rr::sonicStageCount("Sonic 3 & Knuckles") == 25);
         check(!rr::isSonicTitle("Pac-Man") && rr::sonicStageCount("Pac-Man") == 0);
         check(rr::sonicStageFor("Sonic the Hedgehog", 17)->zoneAct == 0x0103u); // Scrap Brain Act 3
         check(rr::sonicStageFor("Sonic the Hedgehog 2", 2)->zoneAct == 0x0D00u); // Chemical Plant Act 1
+        check(rr::sonicStageFor("Knuckles in Sonic 2", 2)->zoneAct == 0x0D00u); // Chemical Plant Act 1
         check(rr::sonicStageFor("Sonic 3 & Knuckles", 24)->zoneAct == 0x0C00u); // Doomsday Zone
 
         const std::vector<rr::Game> sonicGames{
             {"s1", "Sonic the Hedgehog", "Genesis", 2, "", "", ""},
             {"s2", "Sonic the Hedgehog 2", "Genesis", 3, "", "", ""},
+            {"kis2", "Knuckles in Sonic 2", "Genesis", 3, "", "", ""},
             {"s3", "Sonic the Hedgehog 3", "Genesis", 3, "", "", ""},
             {"sk", "Sonic & Knuckles", "Genesis", 4, "", "", ""},
             {"s3k", "Sonic 3 & Knuckles", "Genesis", 4, "", "", ""},
         };
-        const auto sonicRun = rr::makeRun(sonicGames, {0, 1, 2, 3, 4}, 40, "sonic-genesis-seed");
+        const auto sonicRun = rr::makeRun(sonicGames, {0, 1, 2, 3, 4, 5}, 40, "sonic-genesis-seed");
         check(sonicRun.size() == 40);
         for (const auto& st : sonicRun) {
             const int count = rr::sonicStageCount(sonicGames[st.gameIndex].title);

@@ -35,3 +35,15 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Teenage Mutant Ninja Turtles IV: Turtles in Time (USA) | 1048576 | `4f8fc0f45023e0339e501054b253c33f479a001a` | LoROM |
 
 The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM probe.
+
+## Sega Genesis catalog
+
+| Game / catalog revision | Bytes | CRC-32 checked by launcher | Target |
+| --- | ---: | --- | --- |
+| Sonic the Hedgehog (World, REV00) | 524288 | `0xF9394E97` | `SonicTheHedgehogRecomp` |
+| Sonic the Hedgehog 2 (World Rev A / REV01) | 1048576 | `0x7B905383` | `SonicTheHedgehog2Recomp` |
+| Knuckles in Sonic 2 (World) | 3407872 | `0x2AC1E7C6` | `SonicTheHedgehog2Recomp` (Knuckles solo) |
+| Sonic 3 & Knuckles (World) | 4194304 | `0x63522553` | `Sonic3KRecomp` |
+| Sonic 3 & Knuckles (Sega Classics Steam) | 4194304 | `0x0C06AA82` | `Sonic3KRecomp` |
+| Sonic the Hedgehog 3 (USA) | 2097152 | `0x9BC192CE` | `Sonic3Recomp` |
+| Sonic & Knuckles (World) | 2097152 | `0x0658F691` | `SonicAndKnucklesRecomp` |
