@@ -55,17 +55,48 @@ const std::vector<SupportedRom>& supportedRoms() {
         {"Teenage Mutant Ninja Turtles IV: Turtles in Time", "USA", 1048576,
          "4f8fc0f45023e0339e501054b253c33f479a001a", 3,
          "Konami", "Teenage Mutant Ninja Turtles", 1992, {"Action", "Beat 'em up"}, "SNES"},
+        {"Sonic the Hedgehog", "World (Rev A)", 524288, "", 2,
+         "Sega", "Sonic the Hedgehog", 1991, {"Action", "Platformer"}, "Genesis", 0xF9394E97u},
+        {"Sonic the Hedgehog 2", "World (Rev A)", 1048576, "", 3,
+         "Sega", "Sonic the Hedgehog", 1992, {"Action", "Platformer"}, "Genesis", 0x7B905383u},
+        {"Sonic 3 & Knuckles", "World", 4194304, "", 4,
+         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x63522553u},
+        {"Sonic 3 & Knuckles", "Sega Classics Steam", 4194304, "", 4,
+         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x0C06AA82u},
+        {"Sonic the Hedgehog 3", "USA", 2097152, "", 3,
+         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x9BC192CEu},
+        {"Sonic & Knuckles", "World", 2097152, "", 4,
+         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x0658F691u},
     };
     return catalog;
 }
 
-const SupportedRom* findSupportedRom(std::uint64_t fileSize, const std::string& sha1) {
+std::uint32_t crc32Update(std::uint32_t crc, const std::uint8_t* data, std::size_t size) {
+    crc = ~crc;
+    for (std::size_t i = 0; i < size; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+        }
+    }
+    return ~crc;
+}
+
+std::uint32_t computeCrc32(const std::uint8_t* data, std::size_t size) {
+    return crc32Update(0u, data, size);
+}
+
+const SupportedRom* findSupportedRom(std::uint64_t fileSize,
+                                     const std::string& sha1,
+                                     std::uint32_t crc32) {
     std::string normalized = sha1;
     std::transform(normalized.begin(), normalized.end(), normalized.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const auto& catalog = supportedRoms();
     const auto found = std::find_if(catalog.begin(), catalog.end(), [&](const SupportedRom& rom) {
-        return rom.fileSize == fileSize && rom.sha1 == normalized;
+        if (rom.fileSize != fileSize) return false;
+        if (!rom.sha1.empty()) return rom.sha1 == normalized;
+        return rom.crc32 != 0 && crc32 != 0 && rom.crc32 == crc32;
     });
     return found == catalog.end() ? nullptr : &*found;
 }

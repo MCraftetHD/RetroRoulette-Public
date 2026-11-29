@@ -222,11 +222,142 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             // 120 levels across Fun, Tricky, Taxing and Mayhem; later sections
             // are progressively more demanding.
             gameLevel = chooseBiasedLevel(119, 12.0, rampProgress, rng);
+        } else if (const int count = sonicStageCount(games[gameIndex].title); count > 0) {
+            gameLevel = chooseBiasedLevel(count - 1, std::max(2.0, count * 0.2), rampProgress, rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});
     }
     return result;
+}
+
+namespace {
+constexpr SonicStageSpec kSonic1Stages[] = {
+    {0x0000, "Green Hill Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0001, "Green Hill Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0002, "Green Hill Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0200, "Marble Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0201, "Marble Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0202, "Marble Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0400, "Spring Yard Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0401, "Spring Yard Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0402, "Spring Yard Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0100, "Labyrinth Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0101, "Labyrinth Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0102, "Labyrinth Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0300, "Star Light Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0301, "Star Light Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0302, "Star Light Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0500, "Scrap Brain Zone, Act 1", false, false, true, 0xFFFFu},
+    {0x0501, "Scrap Brain Zone, Act 2", false, false, true, 0xFFFFu},
+    {0x0103, "Scrap Brain Zone, Act 3", false, false, true, 0xFFFFu},
+    {0x0502, "Final Zone", true, false, true, 0xFFFFu},
+};
+
+constexpr SonicStageSpec kSonic2Stages[] = {
+    {0x0000, "Emerald Hill Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0001, "Emerald Hill Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0D00, "Chemical Plant Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0D01, "Chemical Plant Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0F00, "Aquatic Ruin Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0F01, "Aquatic Ruin Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0C00, "Casino Night Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0C01, "Casino Night Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0700, "Hill Top Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0701, "Hill Top Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0B00, "Mystic Cave Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0B01, "Mystic Cave Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0A00, "Oil Ocean Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0A01, "Oil Ocean Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0400, "Metropolis Zone, Act 1", false, false, false, 0xFFFFu},
+    {0x0401, "Metropolis Zone, Act 2", false, false, false, 0xFFFFu},
+    {0x0500, "Metropolis Zone, Act 3", false, false, false, 0xFFFFu},
+    {0x1000, "Sky Chase Zone", false, false, false, 0xFFFFu},
+    {0x0600, "Wing Fortress Zone", false, false, false, 0xFFFFu},
+    {0x0E00, "Death Egg Zone", true, false, false, 0xFFFFu},
+};
+
+constexpr SonicStageSpec kSonic3Stages[] = {
+    {0x0000, "Angel Island Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0001, "Angel Island Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0100, "Hydrocity Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0101, "Hydrocity Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0200, "Marble Garden Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0201, "Marble Garden Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0300, "Carnival Night Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0301, "Carnival Night Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0500, "IceCap Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0501, "IceCap Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0600, "Launch Base Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0601, "Launch Base Zone, Act 2", true, true, false, 0xFFFFu},
+};
+
+constexpr SonicStageSpec kSonicAndKnucklesStages[] = {
+    {0x0700, "Mushroom Hill Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0701, "Mushroom Hill Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0400, "Flying Battery Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0401, "Flying Battery Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0800, "Sandopolis Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0801, "Sandopolis Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0900, "Lava Reef Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0901, "Lava Reef Zone, Act 2", false, true, false, 0x1600u},
+    {0x1601, "Hidden Palace Zone", false, true, false, 0xFFFFu},
+    {0x0A00, "Sky Sanctuary Zone", false, true, false, 0xFFFFu},
+    {0x0B00, "Death Egg Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0B01, "Death Egg Zone, Act 2", true, true, false, 0x1700u},
+    {0x0C00, "The Doomsday Zone", true, true, false, 0xFFFFu},
+};
+
+constexpr SonicStageSpec kSonic3AndKnucklesStages[] = {
+    {0x0000, "Angel Island Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0001, "Angel Island Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0100, "Hydrocity Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0101, "Hydrocity Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0200, "Marble Garden Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0201, "Marble Garden Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0300, "Carnival Night Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0301, "Carnival Night Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0500, "IceCap Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0501, "IceCap Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0600, "Launch Base Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0601, "Launch Base Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0700, "Mushroom Hill Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0701, "Mushroom Hill Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0400, "Flying Battery Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0401, "Flying Battery Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0800, "Sandopolis Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0801, "Sandopolis Zone, Act 2", false, true, false, 0xFFFFu},
+    {0x0900, "Lava Reef Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0901, "Lava Reef Zone, Act 2", false, true, false, 0x1600u},
+    {0x1601, "Hidden Palace Zone", false, true, false, 0xFFFFu},
+    {0x0A00, "Sky Sanctuary Zone", false, true, false, 0xFFFFu},
+    {0x0B00, "Death Egg Zone, Act 1", false, true, false, 0xFFFFu},
+    {0x0B01, "Death Egg Zone, Act 2", true, true, false, 0x1700u},
+    {0x0C00, "The Doomsday Zone", true, true, false, 0xFFFFu},
+};
+
+std::pair<const SonicStageSpec*, int> sonicTableFor(std::string_view title) {
+    if (title == "Sonic the Hedgehog") return {kSonic1Stages, static_cast<int>(std::size(kSonic1Stages))};
+    if (title == "Sonic the Hedgehog 2") return {kSonic2Stages, static_cast<int>(std::size(kSonic2Stages))};
+    if (title == "Sonic the Hedgehog 3") return {kSonic3Stages, static_cast<int>(std::size(kSonic3Stages))};
+    if (title == "Sonic & Knuckles") return {kSonicAndKnucklesStages, static_cast<int>(std::size(kSonicAndKnucklesStages))};
+    if (title == "Sonic 3 & Knuckles") return {kSonic3AndKnucklesStages, static_cast<int>(std::size(kSonic3AndKnucklesStages))};
+    return {nullptr, 0};
+}
+} // namespace
+
+bool isSonicTitle(std::string_view title) {
+    return sonicTableFor(title).first != nullptr;
+}
+
+int sonicStageCount(std::string_view title) {
+    return sonicTableFor(title).second;
+}
+
+const SonicStageSpec* sonicStageFor(std::string_view title, int gameLevel) {
+    const auto [table, count] = sonicTableFor(title);
+    if (!table || gameLevel < 0 || gameLevel >= count) return nullptr;
+    return &table[gameLevel];
 }
 
 std::string formatNextStageBanner(std::string_view nextTitle,

@@ -638,17 +638,25 @@ int main() {
     check(rr::findSupportedRom(24593, "e7d818e128593109b5c480497a050facc0744f1b") == nullptr);
     std::set<std::string> catalogTitles;
     std::size_t snesCatalogEntries = 0;
+    std::size_t genesisCatalogEntries = 0;
     for (const auto& rom : rr::supportedRoms()) {
-        check(rom.console == "NES" || rom.console == "SNES");
+        check(rom.console == "NES" || rom.console == "SNES" || rom.console == "Genesis");
         if (rom.console == "SNES") ++snesCatalogEntries;
-        check(rom.sha1.size() == 40 && rom.fileSize > 16 && rom.difficulty >= 1 && rom.difficulty <= 5);
+        if (rom.console == "Genesis") ++genesisCatalogEntries;
+        if (rom.console == "Genesis") {
+            check(rom.crc32 != 0 && rom.sha1.empty());
+        } else {
+            check(rom.sha1.size() == 40);
+        }
+        check(rom.fileSize > 16 && rom.difficulty >= 1 && rom.difficulty <= 5);
         check(!rom.publisher.empty() && !rom.series.empty() && rom.releaseYear >= 1980 && !rom.genres.empty());
-        check(rr::findSupportedRom(rom.fileSize, rom.sha1) == &rom);
+        check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 22);
-    check(catalogTitles.size() == 22);
+    check(rr::supportedRoms().size() == 28);
+    check(catalogTitles.size() == 27);
     check(snesCatalogEntries == 4);
+    check(genesisCatalogEntries == 6);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
     // field has to be last and default to empty: the entry is then retired and
@@ -1314,5 +1322,125 @@ int main() {
         check(rr::shouldConfirmQuitRun(false, 0, 8000, 0));
         check(rr::shouldConfirmQuitRun(false, 1, 1000, 1));
         check(rr::shouldConfirmQuitRun(false, 0, 1000, 1));
+    }
+
+    // Sega Genesis Sonic catalog (CRC32 matching), stage pools, and clear detectors.
+    {
+        // Standard IEEE CRC-32 check vector: "123456789" -> 0xCBF43926.
+        const std::uint8_t checkVec[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+        check(rr::computeCrc32(checkVec, sizeof(checkVec)) == 0xCBF43926u);
+
+        const auto* s1 = rr::findSupportedRom(524288, "", 0xF9394E97u);
+        const auto* s2 = rr::findSupportedRom(1048576, "", 0x7B905383u);
+        const auto* s3kWorld = rr::findSupportedRom(4194304, "", 0x63522553u);
+        const auto* s3kSteam = rr::findSupportedRom(4194304, "", 0x0C06AA82u);
+        const auto* s3 = rr::findSupportedRom(2097152, "", 0x9BC192CEu);
+        const auto* sk = rr::findSupportedRom(2097152, "", 0x0658F691u);
+        check(s1 && s1->gameTitle == "Sonic the Hedgehog" && s1->console == "Genesis");
+        check(s2 && s2->gameTitle == "Sonic the Hedgehog 2" && s2->console == "Genesis");
+        check(s3kWorld && s3kWorld->gameTitle == "Sonic 3 & Knuckles" && s3kWorld->console == "Genesis");
+        check(s3kSteam && s3kSteam->gameTitle == "Sonic 3 & Knuckles" && s3kSteam->console == "Genesis");
+        check(s3 && s3->gameTitle == "Sonic the Hedgehog 3" && s3->console == "Genesis");
+        check(sk && sk->gameTitle == "Sonic & Knuckles" && sk->console == "Genesis");
+        check(rr::findSupportedRom(524288, "", 0x12345678u) == nullptr);
+        check(rr::findSupportedRom(524289, "", 0xF9394E97u) == nullptr);
+        check(rr::findSupportedRom(524288, "", 0) == nullptr);
+
+        check(rr::isSonicTitle("Sonic the Hedgehog") && rr::sonicStageCount("Sonic the Hedgehog") == 19);
+        check(rr::isSonicTitle("Sonic the Hedgehog 2") && rr::sonicStageCount("Sonic the Hedgehog 2") == 20);
+        check(rr::isSonicTitle("Sonic the Hedgehog 3") && rr::sonicStageCount("Sonic the Hedgehog 3") == 12);
+        check(rr::isSonicTitle("Sonic & Knuckles") && rr::sonicStageCount("Sonic & Knuckles") == 13);
+        check(rr::isSonicTitle("Sonic 3 & Knuckles") && rr::sonicStageCount("Sonic 3 & Knuckles") == 25);
+        check(!rr::isSonicTitle("Pac-Man") && rr::sonicStageCount("Pac-Man") == 0);
+        check(rr::sonicStageFor("Sonic the Hedgehog", 17)->zoneAct == 0x0103u); // Scrap Brain Act 3
+        check(rr::sonicStageFor("Sonic the Hedgehog 2", 2)->zoneAct == 0x0D00u); // Chemical Plant Act 1
+        check(rr::sonicStageFor("Sonic 3 & Knuckles", 24)->zoneAct == 0x0C00u); // Doomsday Zone
+
+        const std::vector<rr::Game> sonicGames{
+            {"s1", "Sonic the Hedgehog", "Genesis", 2, "", "", ""},
+            {"s2", "Sonic the Hedgehog 2", "Genesis", 3, "", "", ""},
+            {"s3", "Sonic the Hedgehog 3", "Genesis", 3, "", "", ""},
+            {"sk", "Sonic & Knuckles", "Genesis", 4, "", "", ""},
+            {"s3k", "Sonic 3 & Knuckles", "Genesis", 4, "", "", ""},
+        };
+        const auto sonicRun = rr::makeRun(sonicGames, {0, 1, 2, 3, 4}, 40, "sonic-genesis-seed");
+        check(sonicRun.size() == 40);
+        for (const auto& st : sonicRun) {
+            const int count = rr::sonicStageCount(sonicGames[st.gameIndex].title);
+            check(st.gameLevel >= 0 && st.gameLevel < count);
+            check(rr::sonicStageFor(sonicGames[st.gameIndex].title, st.gameLevel) != nullptr);
+        }
+
+        // Sonic 1: normal act advance + Giant Ring Special Stage + Final Zone Ending + death immunity.
+        {
+            rr::SonicClearDetector det;
+            det.reset(0x0000u, false, false, true); // GHZ Act 1
+            check(!det.observe(0x04u, 0x00u, 0x01u)); // Title screen ignored
+            check(!det.observe(0x0Cu, 0x00u, 0x00u)); // Arms in GHZ1
+            check(!det.observe(0x04u, 0x00u, 0x01u)); // Returning to title does not trigger
+            check(!det.observe(0x0Cu, 0x00u, 0x00u)); // Re-armed in GHZ1
+            check(!det.observe(0x0Cu, 0x00u, 0x01u)); // 1st clear sample
+            check(det.observe(0x0Cu, 0x00u, 0x01u));  // 2nd clear sample -> GHZ2
+            check(!det.observe(0x0Cu, 0x00u, 0x01u)); // One-shot
+
+            det.reset(0x0001u, false, false, true); // GHZ Act 2 -> Giant Ring Special Stage
+            check(!det.observe(0x8Cu, 0x00u, 0x01u)); // Bit-7 masked Level arms detector
+            check(!det.observe(0x10u, 0x00u, 0x02u)); // 1st sample in Special Stage with Act 3 queued
+            check(det.observe(0x10u, 0x00u, 0x02u));
+
+            det.reset(0x0502u, true, false, true); // Final Zone -> Ending
+            check(!det.observe(0x0Cu, 0x05u, 0x02u));
+            check(!det.observe(0x14u, 0x05u, 0x02u)); // Continue screen does not clear
+            check(!det.observe(0x0Cu, 0x05u, 0x02u));
+            check(!det.observe(0x18u, 0x05u, 0x02u)); // Ending 1st sample
+            check(det.observe(0x18u, 0x05u, 0x02u));  // Ending 2nd sample
+        }
+
+        // Sonic 2: Star Post Special Stage must NOT clear; Act advance & Death Egg Ending clear.
+        {
+            rr::SonicClearDetector det;
+            det.reset(0x0D00u, false, false, false); // Chemical Plant Act 1
+            check(!det.observe(0x0Cu, 0x0Du, 0x00u));
+            check(!det.observe(0x10u, 0x0Du, 0x01u)); // Special Stage ignored even if zone/act differs
+            check(!det.observe(0x10u, 0x0Du, 0x01u));
+            check(!det.observe(0x0Cu, 0x0Du, 0x00u)); // Returned to CPZ1
+            check(!det.observe(0x0Cu, 0x0Du, 0x01u)); // CPZ2 sample 1
+            check(det.observe(0x0Cu, 0x0Du, 0x01u));  // CPZ2 sample 2
+
+            det.reset(0x0E00u, true, false, false); // Death Egg Zone -> Ending (0x20)
+            check(!det.observe(0x0Cu, 0x0Eu, 0x00u));
+            check(!det.observe(0x20u, 0x0Eu, 0x00u));
+            check(det.observe(0x20u, 0x0Eu, 0x00u));
+        }
+
+        // Sonic 3 & Knuckles: Bonus Stages (0x13..0x15), Special Stage (0x34), and Boss Slots (0x1600/0x1700).
+        {
+            rr::SonicClearDetector det;
+            det.reset(0x0901u, false, true, false, 0x1600u); // Lava Reef Act 2 -> Boss 0x1600 -> HPZ 0x1601
+            check(!det.observe(0x0Cu, 0x09u, 0x01u));
+            check(!det.observe(0x0Cu, 0x13u, 0x00u)); // Gumball bonus stage ignored
+            check(!det.observe(0x0Cu, 0x14u, 0x00u)); // Glowing Spheres bonus stage ignored
+            check(!det.observe(0x0Cu, 0x15u, 0x00u)); // Slot Machine bonus stage ignored
+            check(!det.observe(0x34u, 0x09u, 0x01u)); // Blue Spheres special stage ignored
+            check(!det.observe(0x0Cu, 0x09u, 0x01u)); // Back in LRZ2
+            check(!det.observe(0x0Cu, 0x16u, 0x00u)); // LRZ Boss 0x1600 continuation must NOT clear
+            check(!det.observe(0x0Cu, 0x16u, 0x00u));
+            check(!det.observe(0x0Cu, 0x16u, 0x01u)); // Hidden Palace 0x1601 sample 1
+            check(det.observe(0x0Cu, 0x16u, 0x01u));  // Hidden Palace 0x1601 sample 2
+
+            // DEZ2 (0x0B01) -> Boss 0x1700 -> Doomsday 0x0C00 (or Credits 0x1C).
+            det.reset(0x0B01u, true, true, false, 0x1700u);
+            check(!det.observe(0x0Cu, 0x0Bu, 0x01u));
+            check(!det.observe(0x0Cu, 0x17u, 0x00u)); // DEZ Boss continuation must NOT clear
+            check(!det.observe(0x0Cu, 0x17u, 0x00u));
+            check(!det.observe(0x0Cu, 0x0Cu, 0x00u)); // Doomsday 0x0C00 sample 1
+            check(det.observe(0x0Cu, 0x0Cu, 0x00u));  // Doomsday 0x0C00 sample 2
+
+            det.reset(0x0B01u, true, true, false, 0x1700u);
+            check(!det.observe(0x0Cu, 0x0Bu, 0x01u));
+            check(!det.observe(0x0Cu, 0x17u, 0x00u));
+            check(!det.observe(0x1Cu, 0x17u, 0x00u)); // Credits ending sample 1
+            check(det.observe(0x1Cu, 0x17u, 0x00u));  // Credits ending sample 2
+        }
     }
 }

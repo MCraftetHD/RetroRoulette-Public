@@ -4,6 +4,7 @@ param(
     [string]$GameId,
     [switch]$BuildAll,
     [switch]$IncludeSnes,
+    [switch]$IncludeGenesis,
     [switch]$DecompileOnly,
     [switch]$SetupOnly
 )
@@ -257,11 +258,13 @@ function Ensure-Prerequisites {
 
     if (-not (Get-VsCppInstallation)) { Install-VsCppWorkload }
 
-    if ($IncludeSnes) {
+    if ($IncludeSnes -or $IncludeGenesis) {
         if (-not (Test-Python311)) { Install-WingetPackage 'Python.Python.3.13' }
         Refresh-ProcessPath
         if (-not (Test-GitBash)) { Install-WingetPackage 'Git.Git' }
         Refresh-ProcessPath
+    }
+    if ($IncludeSnes) {
         if (-not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue) -or
             -not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue)) {
             Install-WingetPackage 'Rustlang.Rustup'
@@ -282,12 +285,16 @@ function Ensure-Prerequisites {
     Write-Host "Final CMake executable: $cmakeExecutable"
     if (-not (Test-CMake321)) { throw "CMake 3.21 or newer is still unavailable at $cmakeExecutable." }
     if (-not (Get-VsCppInstallation)) { throw 'Visual Studio C++ Build Tools were not detected after installation.' }
-    if ($IncludeSnes) {
+    if ($IncludeSnes -or $IncludeGenesis) {
         if (-not (Test-Python311)) { throw 'Python 3.11 or newer is still unavailable after installation.' }
-        if (-not (Test-GitBash) -or
-            -not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue) -or
+        if (-not (Test-GitBash)) {
+            throw 'Git for Windows is required for SNES and Genesis builds.'
+        }
+    }
+    if ($IncludeSnes) {
+        if (-not (Get-Command 'cargo.exe' -ErrorAction SilentlyContinue) -or
             -not (Get-Command 'rustc.exe' -ErrorAction SilentlyContinue)) {
-            throw 'Git Bash and the Rust stable toolchain are required for SNES builds.'
+            throw 'The Rust stable toolchain is required for SNES builds.'
         }
     }
 }
@@ -354,13 +361,15 @@ function Start-NativeBuildWorker {
         throw 'The build-worker PATH does not contain cmake.exe after preparing the Visual Studio environment.'
     }
     Write-Host ('Build worker tool cmake.exe: {0}' -f $cmakeTool.Source)
-    if ($IncludeSnes) {
-        foreach ($toolName in @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe', 'python.exe')) {
+    if ($IncludeSnes -or $IncludeGenesis) {
+        $reqTools = if ($IncludeSnes) { @('bash.exe', 'git.exe', 'cargo.exe', 'rustc.exe', 'python.exe') }
+                    else { @('git.exe', 'python.exe') }
+        foreach ($toolName in $reqTools) {
             $tool = Get-Command $toolName -ErrorAction SilentlyContinue
             if (-not $tool) {
-                throw "The build-worker PATH does not contain $toolName after preparing the Visual Studio environment. Install the missing Git for Windows or Rust tool, then retry."
+                throw "The build-worker PATH does not contain $toolName after preparing the Visual Studio environment. Install the missing Git for Windows, Python, or Rust tool, then retry."
             }
-            Write-Host ('SNES build worker tool {0}: {1}' -f $toolName, $tool.Source)
+            Write-Host ('Build worker tool {0}: {1}' -f $toolName, $tool.Source)
         }
     }
 

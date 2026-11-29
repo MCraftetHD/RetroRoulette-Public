@@ -118,15 +118,27 @@ def install_linux_deps(target: str) -> None:
         run(prefix + [executable, "--non-interactive", "install", *packages])
 
 
-def _pinned_submodule_specs() -> list[tuple[Path, str, str]]:
+def _pinned_submodule_specs() -> list[tuple[Path, str, str, list[str] | None]]:
     cmake_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-    nes_match = re.search(r'set\s*\(\s*RR_NESRECOMP_REF\s+"([0-9a-fA-F]{40})"\s*\)', cmake_text)
-    snes_match = re.search(r'set\s*\(\s*RR_SNESRECOMP_REF\s+"([0-9a-fA-F]{40})"\s*\)', cmake_text)
-    nes_ref = nes_match.group(1) if nes_match else "4f11ad150189d78709a3da2893e19a0045edcd6c"
-    snes_ref = snes_match.group(1) if snes_match else "80a41241e39bfffd384506fbe7ca65b386e03050"
+
+    def read_ref(var_name: str, default: str) -> str:
+        match = re.search(rf'set\s*\(\s*{var_name}\s+"([0-9a-fA-F]{{40}})"\s*\)', cmake_text)
+        return match.group(1) if match else default
+
+    nes_ref = read_ref("RR_NESRECOMP_REF", "4f11ad150189d78709a3da2893e19a0045edcd6c")
+    snes_ref = read_ref("RR_SNESRECOMP_REF", "80a41241e39bfffd384506fbe7ca65b386e03050")
+    genesis_ref = read_ref("RR_SEGAGENESISRECOMP_REF", "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b")
+    sonic1_ref = read_ref("RR_SONIC1RECOMP_REF", "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
+    sonic2_ref = read_ref("RR_SONIC2RECOMP_REF", "7278237add61a313dac6e9c7472252471e93b7b2")
+    sonic3k_ref = read_ref("RR_SONIC3KRECOMP_REF", "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
+
     urls = {
         "third_party/nesrecomp": "https://github.com/mstan/nesrecomp.git",
         "third_party/snesrecomp": "https://github.com/RetroPortingToolKit/snesrecomp.git",
+        "third_party/segagenesisrecomp": "https://github.com/mstan/segagenesisrecomp.git",
+        "third_party/sonicthehedgehogrecomp": "https://github.com/mstan/SonicTheHedgehogRecomp.git",
+        "third_party/sonicthehedgehog2recomp": "https://github.com/mstan/SonicTheHedgehog2Recomp.git",
+        "third_party/sonic3andknucklesrecomp": "https://github.com/mstan/sonic3andknucklesrecomp.git",
     }
     gitmodules = ROOT / ".gitmodules"
     if gitmodules.is_file():
@@ -137,9 +149,26 @@ def _pinned_submodule_specs() -> list[tuple[Path, str, str]]:
                 current_path = stripped.split("=", 1)[1].strip()
             elif stripped.startswith("url =") and current_path in urls:
                 urls[current_path] = stripped.split("=", 1)[1].strip()
+    genesis_engine_submodules = [
+        "external/m68k-recomp-core",
+        "external/z80-recomp-core",
+        "external/recomp-net",
+        "external/rbengine",
+        "external/shared-cores/recomp-mod-core",
+        "external/shared-cores/recomp-persistence-core",
+        "external/shared-cores/recomp-audio-core",
+        "external/shared-cores/recomp-input-core",
+        "external/shared-cores/recomp-diagnostics-core",
+        "external/shared-cores/recomp-presentation-core",
+        "external/shared-cores/sega-psg-core",
+    ]
     return [
-        (ROOT / "third_party" / "nesrecomp", urls["third_party/nesrecomp"], nes_ref),
-        (ROOT / "third_party" / "snesrecomp", urls["third_party/snesrecomp"], snes_ref),
+        (ROOT / "third_party" / "nesrecomp", urls["third_party/nesrecomp"], nes_ref, None),
+        (ROOT / "third_party" / "snesrecomp", urls["third_party/snesrecomp"], snes_ref, None),
+        (ROOT / "third_party" / "segagenesisrecomp", urls["third_party/segagenesisrecomp"], genesis_ref, genesis_engine_submodules),
+        (ROOT / "third_party" / "sonicthehedgehogrecomp", urls["third_party/sonicthehedgehogrecomp"], sonic1_ref, ["recomp-ui"]),
+        (ROOT / "third_party" / "sonicthehedgehog2recomp", urls["third_party/sonicthehedgehog2recomp"], sonic2_ref, ["recomp-ui"]),
+        (ROOT / "third_party" / "sonic3andknucklesrecomp", urls["third_party/sonic3andknucklesrecomp"], sonic3k_ref, ["recomp-ui"]),
     ]
 
 
@@ -170,6 +199,17 @@ def check_submodules(*, auto_init: bool = False) -> None:
         "SNESRecomp": ROOT / "third_party" / "snesrecomp" / "runner" / "runner.cmake",
         "SNESRecomp recomp-net": ROOT / "third_party" / "snesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
         "SNESRecomp rbengine": ROOT / "third_party" / "snesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
+        "SegaGenesisRecomp": ROOT / "third_party" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
+        "SegaGenesisRecomp m68k": ROOT / "third_party" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
+        "SegaGenesisRecomp z80": ROOT / "third_party" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
+        "SegaGenesisRecomp rbengine": ROOT / "third_party" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
+        "SegaGenesisRecomp recomp-net": ROOT / "third_party" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
+        "Sonic 1 Recomp": ROOT / "third_party" / "sonicthehedgehogrecomp" / "CMakeLists.txt",
+        "Sonic 1 recomp-ui": ROOT / "third_party" / "sonicthehedgehogrecomp" / "recomp-ui" / "CMakeLists.txt",
+        "Sonic 2 Recomp": ROOT / "third_party" / "sonicthehedgehog2recomp" / "CMakeLists.txt",
+        "Sonic 2 recomp-ui": ROOT / "third_party" / "sonicthehedgehog2recomp" / "recomp-ui" / "CMakeLists.txt",
+        "Sonic 3K Recomp": ROOT / "third_party" / "sonic3andknucklesrecomp" / "CMakeLists.txt",
+        "Sonic 3K recomp-ui": ROOT / "third_party" / "sonic3andknucklesrecomp" / "recomp-ui" / "CMakeLists.txt",
     }
     missing = [name for name, marker in required.items() if not marker.is_file()]
     if missing and auto_init:
@@ -177,22 +217,30 @@ def check_submodules(*, auto_init: bool = False) -> None:
         if not git:
             fail("Git is required to initialize submodules. Install Git and retry.")
         if (ROOT / ".git").exists():
-            run([git, "submodule", "update", "--init", "--recursive"])
+            run([git, "submodule", "update", "--init", "--recursive", "third_party/nesrecomp", "third_party/snesrecomp"])
+            for subdir, _url, _ref, nested in _pinned_submodule_specs():
+                if nested is not None:
+                    run([git, "submodule", "update", "--init", str(subdir.relative_to(ROOT))])
+                    if nested:
+                        run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
         else:
             print("+ No .git metadata found (source ZIP); fetching pinned public submodules.", flush=True)
-            for subdir, url, ref in _pinned_submodule_specs():
+            for subdir, url, ref, nested in _pinned_submodule_specs():
                 if not (subdir / ".git").exists():
                     if subdir.exists():
                         shutil.rmtree(subdir)
                     subdir.parent.mkdir(parents=True, exist_ok=True)
                     run([git, "clone", url, str(subdir)])
                 run([git, "-C", str(subdir), "checkout", ref])
-                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
+                if nested is None:
+                    run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
+                elif nested:
+                    run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
         missing = [name for name, marker in required.items() if not marker.is_file()]
     if missing:
         fail(
             f"Required recompilation submodule(s) missing: {', '.join(missing)}. "
-            "Run: git submodule update --init --recursive (or pass --init-submodules)."
+            "Run: python3 scripts/build.py --init-submodules (or git submodule update --init --recursive)."
         )
 
 
