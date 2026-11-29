@@ -9174,6 +9174,7 @@ private:
         Q_UNUSED(buildAll);
         Q_UNUSED(includeSnes);
         Q_UNUSED(decompileOnly);
+        Q_UNUSED(includeGenesis);
         return false;
 #endif
     }
