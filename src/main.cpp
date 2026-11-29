@@ -2975,10 +2975,12 @@ public:
         });
         warioStartDelayTimer_.setSingleShot(true);
         connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
-            if (!warioHoldActive_ || warioStartPhase_ != 2 ||
+            if (!warioHoldActive_ || warioStartPhase_ != 2 || warioTopState_ >= 2 ||
                 startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+            sendCheat("POKE 7B50 00");
             sendCheat("POKE 6292 17");
             warioStartPhase_ = 3;
+            writeDiagnosticMessage("Wario’s Woods: round-select delay elapsed; poked $7B50=00 and $6292=17");
         });
         yoshiStartupDelayTimer_.setSingleShot(true);
         connect(&yoshiStartupDelayTimer_, &QTimer::timeout, this, [this] {
@@ -3100,11 +3102,18 @@ public:
                 const int level = stage.gameLevel + 1;
                 const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
                 sendCheat(QString("HOLD 6291 %1").arg(value));
+                sendCheat("POKE 7B50 00");
                 warioHoldActive_ = true;
                 warioCompletionArmed_ = false;
+                warioTopStatePending_ = false;
+                warioTopStateRequestId_ = 0;
+                warioTopState_ = -1;
+                warioReadPending_ = false;
                 warioExpectedRound_ = stage.gameLevel;
                 warioClearDetector_.reset(stage.gameLevel);
                 warioStartPhase_ = 0;
+                writeDiagnosticMessage(QString("Wario’s Woods Round %1 ($%2): holding $6291 and watching $0054/$6291/$6292")
+                    .arg(level).arg(value));
                 statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
                     .arg(level));
                 // Poll RAM-driven scene transitions at roughly the game's
@@ -3415,6 +3424,8 @@ public:
                     researchRamMonitoring_ = false;
                     researchRamIsContra_ = false;
                     researchRamIsCastlevania_ = false;
+                    warioTopStatePending_ = false;
+                    warioTopState_ = -1;
                     warioReadPending_ = false;
                     warioHoldActive_ = false;
                     warioCompletionArmed_ = false;
@@ -3829,13 +3840,19 @@ private:
         statusLabel_->setText(reason);
     }
     void pollWarioMode() {
-        if (warioReadPending_ || (!warioHoldActive_ && !warioCompletionArmed_) ||
+        if ((!warioHoldActive_ && !warioCompletionArmed_) ||
             startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
-        warioReadPending_ = true;
-        // $6291 is the selected/current round and $6292 is the RAM-driven
-        // startup/game state. Continue polling after startup only when the
-        // opt-in auto-advance detector is armed.
-        warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
+        // $0054 is the top-level engine state (0 = title/menus, >= 2 = round
+        // loading/gameplay), $6291 is the selected/current round, and $6292 is
+        // the menu scene. Read $0054 before $6291-$6292 on the same socket.
+        if (!warioTopStatePending_) {
+            warioTopStatePending_ = true;
+            warioTopStateRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0054}, {"len", 1}});
+        }
+        if (!warioReadPending_) {
+            warioReadPending_ = true;
+            warioReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x6291}, {"len", 2}});
+        }
     }
     void disableTetrisChallengeMonitoring(const QString& reason) {
         tetrisChallengeMonitoring_ = false;
@@ -4649,12 +4666,31 @@ private:
                 }
                 continue;
             }
+            if (warioTopStatePending_ && responseId == warioTopStateRequestId_) {
+                warioTopStatePending_ = false;
+                if (!response.value("ok").toBool()) {
+                    if (warioCompletionArmed_) {
+                        warioCompletionArmed_ = false;
+                        levelPollTimer_.stop();
+                        writeDiagnosticMessage("Wario’s Woods: read_ram $0054 failed; RAM completion signal unavailable",
+                            "launcher", true);
+                        statusLabel_->setText("Wario’s Woods · RAM completion signal unavailable; clear manually");
+                    }
+                    continue;
+                }
+                bool topOk = false;
+                const int topState = response.value("hex").toString().left(2).toInt(&topOk, 16);
+                if (topOk) warioTopState_ = topState;
+                continue;
+            }
             if (warioReadPending_ && responseId == warioReadRequestId_) {
                 warioReadPending_ = false;
                 if (!response.value("ok").toBool()) {
                     if (warioCompletionArmed_) {
                         warioCompletionArmed_ = false;
                         levelPollTimer_.stop();
+                        writeDiagnosticMessage("Wario’s Woods: read_ram $6291 failed; RAM completion signal unavailable",
+                            "launcher", true);
                         statusLabel_->setText("Wario’s Woods · RAM completion signal unavailable; clear manually");
                     }
                     continue;
@@ -4663,45 +4699,71 @@ private:
                 const int level = stage.gameLevel + 1;
                 const QString memory = response.value("hex").toString().toUpper();
                 if (memory.size() < 4) continue;
-                bool roundOk = false;
+                bool roundOk = false, sceneOk = false;
                 const int actualRound = memory.mid(0, 2).toInt(&roundOk, 16);
-                if (!roundOk) continue;
+                const int sceneByte = memory.mid(2, 2).toInt(&sceneOk, 16);
+                if (!roundOk || !sceneOk) continue;
                 const QString scene = memory.mid(2, 2);
-                if (warioStartPhase_ < 4 && actualRound != stage.gameLevel) continue;
-                if (warioStartPhase_ == 0 && scene == "01") {
-                    sendCheat("POKE 6292 04");
-                    warioStartPhase_ = 1;
-                    statusLabel_->setText(QString("Wario’s Woods · Round %1 queued through game RAM")
-                        .arg(level));
-                } else if (warioStartPhase_ == 1 && scene == "05") {
-                    sendCheat("POKE 6292 07");
-                    warioStartPhase_ = 2;
-                    warioStartDelayTimer_.start(1800);
-                    statusLabel_->setText(QString("Wario’s Woods · Round %1 set; preparing game start")
-                        .arg(level));
-                } else if (warioStartPhase_ == 3 && scene == "00") {
-                    sendCheat("UNHOLD 6291");
-                    warioHoldActive_ = false;
-                    warioStartPhase_ = 4;
-                    warioExpectedRound_ = actualRound;
-                    warioClearDetector_.reset(warioExpectedRound_);
-                    const bool monitorClear = gameSpecificAutoAdvanceActive(stage, games_.at(stage.gameIndex));
-                    warioCompletionArmed_ = monitorClear;
-                    levelPollTimer_.stop();
-                    levelPollTimer_.setInterval(17);
-                    statusLabel_->setText(monitorClear
-                        ? QString("Wario’s Woods · Round %1 loaded · watching for next-round RAM signal").arg(level)
-                        : QString("Wario’s Woods · Round %1 loaded; RAM hold released").arg(level));
-                    if (monitorClear) {
-                        levelPollTimer_.start();
-                        pollWarioMode();
+                if (warioStartPhase_ < 4) {
+                    const auto action = rr::advanceWarioStartup(
+                        warioStartPhase_, stage.gameLevel, actualRound, sceneByte, warioTopState_);
+                    if (action == rr::WarioStartAction::PokeFileSelect) {
+                        sendCheat("POKE 7B50 00");
+                        sendCheat("POKE 6292 04");
+                        writeDiagnosticMessage(QString("Wario’s Woods Round %1: menu scene $%2 -> poked $6292=04 (phase 1)")
+                            .arg(level).arg(scene));
+                        statusLabel_->setText(QString("Wario’s Woods · Round %1 queued through game RAM")
+                            .arg(level));
+                    } else if (action == rr::WarioStartAction::PokeRoundSelect) {
+                        sendCheat("POKE 7B50 00");
+                        sendCheat("POKE 6292 07");
+                        warioStartDelayTimer_.start(1800);
+                        writeDiagnosticMessage(QString("Wario’s Woods Round %1: file select ($%2) -> poked $6292=07 (phase 2, 1.8s)")
+                            .arg(level).arg(scene));
+                        statusLabel_->setText(QString("Wario’s Woods · Round %1 set; preparing game start")
+                            .arg(level));
+                    } else if (action == rr::WarioStartAction::WaitRoundSelect) {
+                        warioStartDelayTimer_.start(1800);
+                        writeDiagnosticMessage(QString("Wario’s Woods Round %1: round select ($07) reached directly (phase 2, 1.8s)")
+                            .arg(level));
+                        statusLabel_->setText(QString("Wario’s Woods · Round %1 set; preparing game start")
+                            .arg(level));
+                    } else if (action == rr::WarioStartAction::ReleaseHoldAndArm) {
+                        warioStartDelayTimer_.stop();
+                        sendCheat("UNHOLD 6291");
+                        warioHoldActive_ = false;
+                        warioExpectedRound_ = actualRound;
+                        warioClearDetector_.reset(warioExpectedRound_);
+                        const bool monitorClear = gameSpecificAutoAdvanceActive(stage, games_.at(stage.gameIndex));
+                        warioCompletionArmed_ = monitorClear;
+                        levelPollTimer_.stop();
+                        levelPollTimer_.setInterval(17);
+                        writeDiagnosticMessage(QString("Wario’s Woods Round %1 loaded ($0054=$%2, $6291=$%3, $6292=%4): UNHOLD 6291 sent%5")
+                            .arg(level)
+                            .arg(warioTopState_, 2, 16, QChar('0')).toUpper()
+                            .arg(actualRound, 2, 16, QChar('0')).toUpper()
+                            .arg(scene)
+                            .arg(monitorClear ? "; completion armed" : "; manual clear"));
+                        statusLabel_->setText(monitorClear
+                            ? QString("Wario’s Woods · Round %1 loaded · watching for next-round RAM signal").arg(level)
+                            : QString("Wario’s Woods · Round %1 loaded; RAM hold released").arg(level));
+                        if (monitorClear) {
+                            levelPollTimer_.start();
+                            pollWarioMode();
+                        }
                     }
-                } else if (warioStartPhase_ == 4 && warioCompletionArmed_ && saveCheckpointRequestId_ == 0 &&
-                           warioClearDetector_.observe(actualRound)) {
+                } else if (warioCompletionArmed_ && saveCheckpointRequestId_ == 0 && warioTopState_ >= 0 &&
+                           warioClearDetector_.observe(actualRound, warioTopState_)) {
                     warioCompletionArmed_ = false;
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
                     sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    writeDiagnosticMessage(QString("Wario’s Woods Round %1 cleared: $6291 advanced $%2 -> $%3 ($0054=$%4)")
+                        .arg(level)
+                        .arg(warioExpectedRound_, 2, 16, QChar('0')).toUpper()
+                        .arg(actualRound, 2, 16, QChar('0')).toUpper()
+                        .arg(warioTopState_, 2, 16, QChar('0')).toUpper());
                     statusLabel_->setText("Wario’s Woods · next round entered · advancing");
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
                     completeClearStage();
@@ -5320,6 +5382,8 @@ private:
         sonicCompletionMonitoring_ = false;
         sonicActiveTitle_.clear();
         sonicClearDetector_.reset(0, false, false, false);
+        warioTopStatePending_ = false;
+        warioTopState_ = -1;
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -5666,6 +5730,8 @@ private:
         sonicCompletionMonitoring_ = false;
         sonicActiveTitle_.clear();
         sonicClearDetector_.reset(0, false, false, false);
+        warioTopStatePending_ = false;
+        warioTopState_ = -1;
         warioReadPending_ = false;
         warioHoldActive_ = false;
         warioCompletionArmed_ = false;
@@ -6012,6 +6078,9 @@ private:
     bool drMarioCountdownElapsed_ = false;
     bool drMarioClearConfirmed_ = false;
     bool drMarioSawViruses_ = false;
+    int warioTopStateRequestId_ = 0;
+    bool warioTopStatePending_ = false;
+    int warioTopState_ = -1;
     int warioReadRequestId_ = 0;
     bool warioReadPending_ = false;
     bool warioHoldActive_ = false;
