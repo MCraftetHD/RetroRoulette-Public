@@ -20,7 +20,9 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v2"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v3"
+_SONIC1_ROM_CRC32 = 0xF9394E97
+_SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
 _SK_2MB_SHA256 = "6e12e6b33c26ebfcd0be433251d21cf6284eafe9f71b027bda3767ae59affec1"
 _KIS2_ROM_SHA256 = "3da827d319a60b6180e327c37e1fe5d448746c1644cce01ada1f2788d1e182f4"
@@ -408,6 +410,28 @@ def patch_cmake_file(cmake_path: pathlib.Path, family: int) -> None:
     if family != 3:
         return
     original = cmake_path.read_text(encoding="utf-8")
+    old_block = """    get_filename_component(_dir "${_dir}" REALPATH)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_dir}" rev-parse HEAD
+        OUTPUT_VARIABLE S3_${_repo}_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _git_result)
+    if(NOT _git_result EQUAL 0)
+        message(FATAL_ERROR "Cannot identify ${_repo} source commit")
+    endif()"""
+    new_block = """    get_filename_component(_dir "${_dir}" REALPATH)
+    if(EXISTS "${_dir}/.git")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${_dir}" rev-parse HEAD
+            OUTPUT_VARIABLE S3_${_repo}_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+            RESULT_VARIABLE _git_result
+            ERROR_QUIET)
+        if(NOT _git_result EQUAL 0)
+            set(S3_${_repo}_COMMIT "staged")
+        endif()
+    else()
+        set(S3_${_repo}_COMMIT "staged")
+    endif()"""
+    if old_block in original:
+        cmake_path.write_text(original.replace(old_block, new_block, 1), encoding="utf-8")
+        return
     needle = 'message(FATAL_ERROR "Cannot identify ${_repo} source commit")'
     replacement = 'set(S3_${_repo}_COMMIT "staged")'
     if needle not in original:
@@ -433,7 +457,7 @@ def stage_game_source(
         str(config["family"]),
     ]
     if int(config["family"]) == 3:
-        stamp_parts.append("s3-cmake-commit-fallback-v1")
+        stamp_parts.append("s3-cmake-commit-fallback-v2")
     if kis2_mode:
         stamp_parts.append("kis2-mode-v1")
     expected_stamp = "\n".join(stamp_parts) + "\n"
@@ -450,18 +474,19 @@ def stage_game_source(
         "s2disasm",
         "skdisasm",
         "tests",
-        "docs",
         "build",
     }
-    skip_exts = {".bin", ".gen", ".md", ".smd"}
+    skip_exts = {".bin", ".gen", ".smd"}
 
-    def ignore_entries(_dir: str, entries: list[str]) -> set[str]:
+    def ignore_entries(cur_dir: str, entries: list[str]) -> set[str]:
         ignored: set[str] = set()
+        cur_path = pathlib.Path(cur_dir)
         for entry in entries:
             lower = entry.lower()
-            if entry in skip_dirs or lower.startswith("build-"):
+            is_dir = (cur_path / entry).is_dir()
+            if (is_dir and (entry in skip_dirs or lower.startswith("build-"))) or entry in {".git", "segagenesisrecomp"}:
                 ignored.add(entry)
-            elif any(lower.endswith(ext) for ext in skip_exts):
+            elif not is_dir and any(lower.endswith(ext) for ext in skip_exts):
                 ignored.add(entry)
         return ignored
 
@@ -490,6 +515,15 @@ def stage_game_source(
             tool_path(sk_donor_dest.resolve()),
             tool_path(kis2_donor_dest.resolve()),
         )
+    elif int(config["family"]) == 1:
+        rom_bytes = rom_path.read_bytes()
+        if len(rom_bytes) == 0x280000 and (zlib.crc32(rom_bytes) & 0xFFFFFFFF) == _SKS1_ROM_CRC32:
+            s1_slice = rom_bytes[0x200000:]
+            if (zlib.crc32(s1_slice) & 0xFFFFFFFF) != _SONIC1_ROM_CRC32:
+                raise RuntimeError("Sonic & Knuckles + Sonic 1 ROM failed internal Sonic 1 REV00 verification.")
+            rom_dest.write_bytes(s1_slice)
+        else:
+            shutil.copy2(rom_path, rom_dest)
     else:
         shutil.copy2(rom_path, rom_dest)
 

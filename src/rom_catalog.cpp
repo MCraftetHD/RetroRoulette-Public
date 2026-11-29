@@ -1,7 +1,6 @@
 #include "rom_catalog.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 
 namespace rr {
@@ -56,20 +55,14 @@ const std::vector<SupportedRom>& supportedRoms() {
         {"Teenage Mutant Ninja Turtles IV: Turtles in Time", "USA", 1048576,
          "4f8fc0f45023e0339e501054b253c33f479a001a", 3,
          "Konami", "Teenage Mutant Ninja Turtles", 1992, {"Action", "Beat 'em up"}, "SNES"},
-        {"Sonic the Hedgehog", "World (Rev A)", 524288, "", 2,
-         "Sega", "Sonic the Hedgehog", 1991, {"Action", "Platformer"}, "Genesis", 0xF9394E97u},
-        {"Sonic the Hedgehog 2", "World (Rev A)", 1048576, "", 3,
-         "Sega", "Sonic the Hedgehog", 1992, {"Action", "Platformer"}, "Genesis", 0x7B905383u},
+        {"Sonic the Hedgehog", "World (S&K Lock-On)", 2621440, "", 2,
+         "Sega", "Sonic the Hedgehog", 1991, {"Action", "Platformer"}, "Genesis", 0xE01F6ED5u},
         {"Knuckles in Sonic 2", "World", 3407872, "", 3,
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x2AC1E7C6u},
         {"Sonic 3 & Knuckles", "World", 4194304, "", 4,
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x63522553u},
-        {"Sonic 3 & Knuckles", "Sega Classics Steam", 4194304, "", 4,
-         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x0C06AA82u},
         {"Sonic the Hedgehog 3", "USA", 2097152, "", 3,
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x9BC192CEu},
-        {"Sonic & Knuckles", "World", 2097152, "", 4,
-         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x0658F691u},
     };
     return catalog;
 }
@@ -102,44 +95,5 @@ const SupportedRom* findSupportedRom(std::uint64_t fileSize,
         return rom.crc32 != 0 && crc32 != 0 && rom.crc32 == crc32;
     });
     return found == catalog.end() ? nullptr : &*found;
-}
-
-std::vector<DerivedRomImage> extractLockOnDerivedRoms(const std::uint8_t* data,
-                                                      std::size_t size,
-                                                      std::uint32_t crc32) {
-    if (!data || size == 0) return {};
-    if (crc32 == 0) crc32 = computeCrc32(data, size);
-
-    struct SliceSpec {
-        std::size_t offset;
-        std::size_t length;
-    };
-    std::array<SliceSpec, 2> slices{};
-    // Verified Sonic & Knuckles lock-on cartridge layouts. Each extracted
-    // component is re-verified by byte size and CRC-32 against supportedRoms().
-    if (size == 0x280000u && crc32 == 0xE01F6ED5u) {
-        // S&K (2 MiB) + Sonic 1 REV00 (512 KiB)
-        slices = {{{0u, 0x200000u}, {0x200000u, 0x80000u}}};
-    } else if (size == 0x340000u && crc32 == 0x2AC1E7C6u) {
-        // S&K (2 MiB) + Sonic 2 Rev A (1 MiB) (+ 256 KiB UPMEM at end)
-        slices = {{{0u, 0x200000u}, {0x200000u, 0x100000u}}};
-    } else if (size == 0x400000u && crc32 == 0x63522553u) {
-        // S&K (2 MiB) + Sonic 3 (2 MiB)
-        slices = {{{0u, 0x200000u}, {0x200000u, 0x200000u}}};
-    } else {
-        return {};
-    }
-
-    std::vector<DerivedRomImage> derived;
-    derived.reserve(slices.size());
-    for (const auto& slice : slices) {
-        if (slice.offset + slice.length > size) continue;
-        std::vector<std::uint8_t> bytes(data + slice.offset, data + slice.offset + slice.length);
-        const std::uint32_t sliceCrc = computeCrc32(bytes.data(), bytes.size());
-        const SupportedRom* catalog = findSupportedRom(bytes.size(), "", sliceCrc);
-        if (!catalog) continue;
-        derived.push_back(DerivedRomImage{catalog, std::move(bytes), sliceCrc});
-    }
-    return derived;
 }
 } // namespace rr

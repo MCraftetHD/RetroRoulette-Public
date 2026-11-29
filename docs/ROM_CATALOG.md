@@ -40,13 +40,8 @@ The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM
 
 | Game / catalog revision | Bytes | CRC-32 checked by launcher | Target |
 | --- | ---: | --- | --- |
-| Sonic the Hedgehog (World, REV00) | 524288 | `0xF9394E97` | `SonicTheHedgehogRecomp` |
-| Sonic the Hedgehog 2 (World Rev A / REV01) | 1048576 | `0x7B905383` | `SonicTheHedgehog2Recomp` |
+| Sonic the Hedgehog (World, S&K Lock-On) | 2621440 | `0xE01F6ED5` | `SonicTheHedgehogRecomp` (uses embedded REV00 slice) |
 | Knuckles in Sonic 2 (World) | 3407872 | `0x2AC1E7C6` | `SonicTheHedgehog2Recomp` (Knuckles solo) |
-| Sonic 3 & Knuckles (World) | 4194304 | `0x63522553` | `Sonic3KRecomp` |
-| Sonic 3 & Knuckles (Sega Classics Steam) | 4194304 | `0x0C06AA82` | `Sonic3KRecomp` |
 | Sonic the Hedgehog 3 (USA) | 2097152 | `0x9BC192CE` | `Sonic3Recomp` |
-| Sonic & Knuckles (World) | 2097152 | `0x0658F691` | `SonicAndKnucklesRecomp` |
-
-Importing a verified Sonic & Knuckles lock-on image (`0xE01F6ED5` for S&K + Sonic 1, `0x2AC1E7C6` for Knuckles in Sonic 2, or `0x63522553` for Sonic 3 & Knuckles) also extracts and CRC-verifies its embedded standalone Sonic 1 REV00, Sonic 2 Rev A, Sonic 3, and Sonic & Knuckles slices automatically.
+| Sonic 3 & Knuckles (World) | 4194304 | `0x63522553` | `Sonic3KRecomp` |
 
