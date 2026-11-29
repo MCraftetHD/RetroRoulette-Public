@@ -338,7 +338,9 @@ constexpr SonicStageSpec kSonic3AndKnucklesStages[] = {
 
 std::pair<const SonicStageSpec*, int> sonicTableFor(std::string_view title) {
     if (title == "Sonic the Hedgehog") return {kSonic1Stages, static_cast<int>(std::size(kSonic1Stages))};
-    if (title == "Sonic the Hedgehog 2") return {kSonic2Stages, static_cast<int>(std::size(kSonic2Stages))};
+    if (title == "Sonic the Hedgehog 2" || title == "Knuckles in Sonic 2") {
+        return {kSonic2Stages, static_cast<int>(std::size(kSonic2Stages))};
+    }
     if (title == "Sonic the Hedgehog 3") return {kSonic3Stages, static_cast<int>(std::size(kSonic3Stages))};
     if (title == "Sonic & Knuckles") return {kSonicAndKnucklesStages, static_cast<int>(std::size(kSonicAndKnucklesStages))};
     if (title == "Sonic 3 & Knuckles") return {kSonic3AndKnucklesStages, static_cast<int>(std::size(kSonic3AndKnucklesStages))};

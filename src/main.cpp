@@ -379,7 +379,8 @@ QString sonicRecompSourceRoot(const QString& title) {
 #ifdef RR_SONIC1RECOMP_SOURCE_DIR
         compileTimePath = RR_SONIC1RECOMP_SOURCE_DIR;
 #endif
-    } else if (title == QStringLiteral("Sonic the Hedgehog 2")) {
+    } else if (title == QStringLiteral("Sonic the Hedgehog 2") ||
+               title == QStringLiteral("Knuckles in Sonic 2")) {
         dirName = QStringLiteral("sonicthehedgehog2recomp");
 #ifdef RR_SONIC2RECOMP_SOURCE_DIR
         compileTimePath = RR_SONIC2RECOMP_SOURCE_DIR;

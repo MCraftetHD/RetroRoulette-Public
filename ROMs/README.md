@@ -7,17 +7,17 @@ ROMs/
 ├── finished/
 │   ├── nes/       # Catalogued NES ROMs accepted by the launcher
 │   ├── snes/      # Catalogued SNES ROMs accepted by the launcher
-│   └── genesis/   # Ready for verified Sega Genesis ROMs
+│   └── genesis/   # Catalogued Sega Genesis ROMs accepted by the launcher
 └── experimental/
     ├── nes/       # Uncatalogued / WIP / alternate-region NES ROMs
     ├── snes/      # Uncatalogued / WIP SNES ROMs
-    └── genesis/   # Ready for experimental Sega Genesis ROMs
+    └── genesis/   # Uncatalogued / unsupported-revision Sega Genesis ROMs
 ```
 
 ## Finished vs. Experimental
 
-- **`ROMs/finished/`**: Verified cartridge images whose exact SHA-1 / CRC-32 fingerprints are registered in `src/rom_catalog.cpp` (22 ROMs currently checked in: 18 NES, 4 SNES; 6 Sonic Genesis dumps are also supported in the catalog via CRC-32).
-- **`ROMs/experimental/`**: Work-in-progress, uncatalogued, or alternate-region test images kept for research and bringing up new titles (12 ROMs currently checked in: 11 NES, 1 SNES).
+- **`ROMs/finished/`**: Verified cartridge images whose exact SHA-1 / CRC-32 fingerprints are registered in `src/rom_catalog.cpp` (25 ROMs currently checked in: 18 NES, 4 SNES, 3 Genesis; 4 additional Sonic Genesis revisions are also supported in the catalog via CRC-32).
+- **`ROMs/experimental/`**: Work-in-progress, uncatalogued, or alternate-revision test images kept for research and bringing up new titles (15 ROMs currently checked in: 11 NES, 1 SNES, 3 Genesis).
 
 ## Promoting a ROM from `experimental/` to `finished/`
 

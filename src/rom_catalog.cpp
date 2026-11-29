@@ -59,6 +59,8 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Sega", "Sonic the Hedgehog", 1991, {"Action", "Platformer"}, "Genesis", 0xF9394E97u},
         {"Sonic the Hedgehog 2", "World (Rev A)", 1048576, "", 3,
          "Sega", "Sonic the Hedgehog", 1992, {"Action", "Platformer"}, "Genesis", 0x7B905383u},
+        {"Knuckles in Sonic 2", "World", 3407872, "", 3,
+         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x2AC1E7C6u},
         {"Sonic 3 & Knuckles", "World", 4194304, "", 4,
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x63522553u},
         {"Sonic 3 & Knuckles", "Sega Classics Steam", 4194304, "", 4,
