@@ -372,7 +372,19 @@ function Test-SubmodulesReady([string]$RepoRoot) {
         'third_party\nesrecomp\lib\retcomm-rbengine\CMakeLists.txt',
         'third_party\snesrecomp\runner\runner.cmake',
         'third_party\snesrecomp\lib\recomp-net\CMakeLists.txt',
-        'third_party\snesrecomp\lib\retcomm-rbengine\CMakeLists.txt'
+        'third_party\snesrecomp\lib\retcomm-rbengine\CMakeLists.txt',
+        'third_party\segagenesisrecomp\cmake\GenesisRecompRunner.cmake',
+        'third_party\segagenesisrecomp\external\m68k-recomp-core\CMakeLists.txt',
+        'third_party\segagenesisrecomp\external\z80-recomp-core\CMakeLists.txt',
+        'third_party\segagenesisrecomp\external\rbengine\CMakeLists.txt',
+        'third_party\segagenesisrecomp\external\recomp-net\CMakeLists.txt',
+        'third_party\segagenesisrecomp\external\shared-cores\sega-psg-core\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\CMakeLists.txt',
+        'third_party\sonicthehedgehogrecomp\recomp-ui\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\CMakeLists.txt',
+        'third_party\sonicthehedgehog2recomp\recomp-ui\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\CMakeLists.txt',
+        'third_party\sonic3andknucklesrecomp\recomp-ui\CMakeLists.txt'
     )
     foreach ($rel in $markers) {
         if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot $rel))) { return $false }
@@ -382,23 +394,57 @@ function Test-SubmodulesReady([string]$RepoRoot) {
 
 function Ensure-Submodules([string]$RepoRoot) {
     if (Test-SubmodulesReady -RepoRoot $RepoRoot) {
-        Write-Host 'Already initialized: NESRecomp and SNESRecomp submodules (skipping)'
+        Write-Host 'Already initialized: recompilation submodules (skipping)'
         return
     }
-    Write-Step 'Initializing NESRecomp and SNESRecomp submodules'
+    Write-Step 'Initializing NESRecomp, SNESRecomp, and Genesis/Sonic submodules'
     $gitExe = (Get-Command 'git.exe' -ErrorAction Stop).Source
+    $genesisEngineNested = @(
+        'external/m68k-recomp-core',
+        'external/z80-recomp-core',
+        'external/recomp-net',
+        'external/rbengine',
+        'external/shared-cores/recomp-mod-core',
+        'external/shared-cores/recomp-persistence-core',
+        'external/shared-cores/recomp-audio-core',
+        'external/shared-cores/recomp-input-core',
+        'external/shared-cores/recomp-diagnostics-core',
+        'external/shared-cores/recomp-presentation-core',
+        'external/shared-cores/sega-psg-core'
+    )
     if (Test-Path -LiteralPath (Join-Path $RepoRoot '.git')) {
-        & $gitExe -C $RepoRoot submodule update --init --recursive
-        if ($LASTEXITCODE -ne 0) { throw 'git submodule update --init --recursive failed.' }
+        & $gitExe -C $RepoRoot submodule update --init --recursive third_party/nesrecomp third_party/snesrecomp
+        if ($LASTEXITCODE -ne 0) { throw 'git submodule update (nesrecomp/snesrecomp) failed.' }
+        $genesisSubmodules = @(
+            @{ Path = 'third_party/segagenesisrecomp'; Nested = $genesisEngineNested },
+            @{ Path = 'third_party/sonicthehedgehogrecomp'; Nested = @('recomp-ui') },
+            @{ Path = 'third_party/sonicthehedgehog2recomp'; Nested = @('recomp-ui') },
+            @{ Path = 'third_party/sonic3andknucklesrecomp'; Nested = @('recomp-ui') }
+        )
+        foreach ($g in $genesisSubmodules) {
+            & $gitExe -C $RepoRoot submodule update --init $g.Path
+            if ($LASTEXITCODE -ne 0) { throw "git submodule update --init $($g.Path) failed." }
+            $subTarget = Join-Path $RepoRoot $g.Path
+            & $gitExe -C $subTarget submodule update --init --recursive @($g.Nested)
+            if ($LASTEXITCODE -ne 0) { throw "git submodule update inside $($g.Path) failed." }
+        }
         return
     }
-    # GitHub source ZIPs omit .git metadata; fetch the two public submodule repos directly at their pinned commits.
+    # GitHub source ZIPs omit .git metadata; fetch the pinned public submodule repos directly.
     $cmakeText = Get-Content -LiteralPath (Join-Path $RepoRoot 'CMakeLists.txt') -Raw -Encoding UTF8
     $nesRef = if ($cmakeText -match 'set\s*\(\s*RR_NESRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '4f11ad150189d78709a3da2893e19a0045edcd6c' }
     $snesRef = if ($cmakeText -match 'set\s*\(\s*RR_SNESRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '80a41241e39bfffd384506fbe7ca65b386e03050' }
+    $genesisRef = if ($cmakeText -match 'set\s*\(\s*RR_SEGAGENESISRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { 'eec3e7b36af5a17d52b03c9a36b86f5bf93d026b' }
+    $sonic1Ref = if ($cmakeText -match 'set\s*\(\s*RR_SONIC1RECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { 'a405e78fc0cfb84359cfce62c59b45782d8d4f1d' }
+    $sonic2Ref = if ($cmakeText -match 'set\s*\(\s*RR_SONIC2RECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '7278237add61a313dac6e9c7472252471e93b7b2' }
+    $sonic3kRef = if ($cmakeText -match 'set\s*\(\s*RR_SONIC3KRECOMP_REF\s+"([0-9a-fA-F]{40})"') { $Matches[1] } else { '5f15cf16e3f13bda3ebd1fa8484e636544c22166' }
     $specs = @(
-        @{ Path = 'third_party\nesrecomp'; Url = 'https://github.com/mstan/nesrecomp.git'; Ref = $nesRef },
-        @{ Path = 'third_party\snesrecomp'; Url = 'https://github.com/RetroPortingToolKit/snesrecomp.git'; Ref = $snesRef }
+        @{ Path = 'third_party\nesrecomp'; Url = 'https://github.com/mstan/nesrecomp.git'; Ref = $nesRef; Nested = $null },
+        @{ Path = 'third_party\snesrecomp'; Url = 'https://github.com/RetroPortingToolKit/snesrecomp.git'; Ref = $snesRef; Nested = $null },
+        @{ Path = 'third_party\segagenesisrecomp'; Url = 'https://github.com/mstan/segagenesisrecomp.git'; Ref = $genesisRef; Nested = $genesisEngineNested },
+        @{ Path = 'third_party\sonicthehedgehogrecomp'; Url = 'https://github.com/mstan/SonicTheHedgehogRecomp.git'; Ref = $sonic1Ref; Nested = @('recomp-ui') },
+        @{ Path = 'third_party\sonicthehedgehog2recomp'; Url = 'https://github.com/mstan/SonicTheHedgehog2Recomp.git'; Ref = $sonic2Ref; Nested = @('recomp-ui') },
+        @{ Path = 'third_party\sonic3andknucklesrecomp'; Url = 'https://github.com/mstan/sonic3andknucklesrecomp.git'; Ref = $sonic3kRef; Nested = @('recomp-ui') }
     )
     foreach ($spec in $specs) {
         $target = Join-Path $RepoRoot $spec.Path
@@ -410,7 +456,11 @@ function Ensure-Submodules([string]$RepoRoot) {
         }
         & $gitExe -C $target checkout $spec.Ref
         if ($LASTEXITCODE -ne 0) { throw "git checkout $($spec.Ref) in $($spec.Path) failed." }
-        & $gitExe -C $target submodule update --init --recursive
+        if ($null -eq $spec.Nested) {
+            & $gitExe -C $target submodule update --init --recursive
+        } else {
+            & $gitExe -C $target submodule update --init --recursive @($spec.Nested)
+        }
         if ($LASTEXITCODE -ne 0) { throw "git submodule update in $($spec.Path) failed." }
     }
 }

@@ -191,41 +191,86 @@ def _find_git_executable() -> str | None:
     return None
 
 
-def check_submodules(*, auto_init: bool = False) -> None:
-    required = {
-        "NESRecomp": ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt",
-        "NESRecomp recomp-net": ROOT / "third_party" / "nesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
-        "NESRecomp rbengine": ROOT / "third_party" / "nesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
-        "SNESRecomp": ROOT / "third_party" / "snesrecomp" / "runner" / "runner.cmake",
-        "SNESRecomp recomp-net": ROOT / "third_party" / "snesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
-        "SNESRecomp rbengine": ROOT / "third_party" / "snesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
-        "SegaGenesisRecomp": ROOT / "third_party" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
-        "SegaGenesisRecomp m68k": ROOT / "third_party" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
-        "SegaGenesisRecomp z80": ROOT / "third_party" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
-        "SegaGenesisRecomp rbengine": ROOT / "third_party" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
-        "SegaGenesisRecomp recomp-net": ROOT / "third_party" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
-        "Sonic 1 Recomp": ROOT / "third_party" / "sonicthehedgehogrecomp" / "CMakeLists.txt",
-        "Sonic 1 recomp-ui": ROOT / "third_party" / "sonicthehedgehogrecomp" / "recomp-ui" / "CMakeLists.txt",
-        "Sonic 2 Recomp": ROOT / "third_party" / "sonicthehedgehog2recomp" / "CMakeLists.txt",
-        "Sonic 2 recomp-ui": ROOT / "third_party" / "sonicthehedgehog2recomp" / "recomp-ui" / "CMakeLists.txt",
-        "Sonic 3K Recomp": ROOT / "third_party" / "sonic3andknucklesrecomp" / "CMakeLists.txt",
-        "Sonic 3K recomp-ui": ROOT / "third_party" / "sonic3andknucklesrecomp" / "recomp-ui" / "CMakeLists.txt",
+def check_submodules(*, auto_init: bool = True) -> None:
+    required_by_submodule: list[tuple[Path, dict[str, Path]]] = [
+        (
+            ROOT / "third_party" / "nesrecomp",
+            {
+                "NESRecomp": ROOT / "third_party" / "nesrecomp" / "runner" / "cyc" / "project" / "CMakeLists.txt",
+                "NESRecomp recomp-net": ROOT / "third_party" / "nesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
+                "NESRecomp rbengine": ROOT / "third_party" / "nesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
+            },
+        ),
+        (
+            ROOT / "third_party" / "snesrecomp",
+            {
+                "SNESRecomp": ROOT / "third_party" / "snesrecomp" / "runner" / "runner.cmake",
+                "SNESRecomp recomp-net": ROOT / "third_party" / "snesrecomp" / "lib" / "recomp-net" / "CMakeLists.txt",
+                "SNESRecomp rbengine": ROOT / "third_party" / "snesrecomp" / "lib" / "retcomm-rbengine" / "CMakeLists.txt",
+            },
+        ),
+        (
+            ROOT / "third_party" / "segagenesisrecomp",
+            {
+                "SegaGenesisRecomp": ROOT / "third_party" / "segagenesisrecomp" / "cmake" / "GenesisRecompRunner.cmake",
+                "SegaGenesisRecomp m68k": ROOT / "third_party" / "segagenesisrecomp" / "external" / "m68k-recomp-core" / "CMakeLists.txt",
+                "SegaGenesisRecomp z80": ROOT / "third_party" / "segagenesisrecomp" / "external" / "z80-recomp-core" / "CMakeLists.txt",
+                "SegaGenesisRecomp rbengine": ROOT / "third_party" / "segagenesisrecomp" / "external" / "rbengine" / "CMakeLists.txt",
+                "SegaGenesisRecomp recomp-net": ROOT / "third_party" / "segagenesisrecomp" / "external" / "recomp-net" / "CMakeLists.txt",
+                "SegaGenesisRecomp shared-cores": ROOT / "third_party" / "segagenesisrecomp" / "external" / "shared-cores" / "sega-psg-core" / "CMakeLists.txt",
+            },
+        ),
+        (
+            ROOT / "third_party" / "sonicthehedgehogrecomp",
+            {
+                "Sonic 1 Recomp": ROOT / "third_party" / "sonicthehedgehogrecomp" / "CMakeLists.txt",
+                "Sonic 1 recomp-ui": ROOT / "third_party" / "sonicthehedgehogrecomp" / "recomp-ui" / "CMakeLists.txt",
+            },
+        ),
+        (
+            ROOT / "third_party" / "sonicthehedgehog2recomp",
+            {
+                "Sonic 2 Recomp": ROOT / "third_party" / "sonicthehedgehog2recomp" / "CMakeLists.txt",
+                "Sonic 2 recomp-ui": ROOT / "third_party" / "sonicthehedgehog2recomp" / "recomp-ui" / "CMakeLists.txt",
+            },
+        ),
+        (
+            ROOT / "third_party" / "sonic3andknucklesrecomp",
+            {
+                "Sonic 3K Recomp": ROOT / "third_party" / "sonic3andknucklesrecomp" / "CMakeLists.txt",
+                "Sonic 3K recomp-ui": ROOT / "third_party" / "sonic3andknucklesrecomp" / "recomp-ui" / "CMakeLists.txt",
+            },
+        ),
+    ]
+    missing_subdirs = {
+        subdir
+        for subdir, markers in required_by_submodule
+        if any(not marker.is_file() for marker in markers.values())
     }
-    missing = [name for name, marker in required.items() if not marker.is_file()]
-    if missing and auto_init:
+    if missing_subdirs and auto_init:
         git = _find_git_executable()
         if not git:
             fail("Git is required to initialize submodules. Install Git and retry.")
+        print("+ Initializing missing recompilation submodules...", flush=True)
+        specs_by_dir = {subdir: (url, ref, nested) for subdir, url, ref, nested in _pinned_submodule_specs()}
         if (ROOT / ".git").exists():
-            run([git, "submodule", "update", "--init", "--recursive", "third_party/nesrecomp", "third_party/snesrecomp"])
-            for subdir, _url, _ref, nested in _pinned_submodule_specs():
-                if nested is not None:
-                    run([git, "submodule", "update", "--init", str(subdir.relative_to(ROOT))])
+            for subdir, _markers in required_by_submodule:
+                if subdir not in missing_subdirs:
+                    continue
+                _url, _ref, nested = specs_by_dir[subdir]
+                rel = str(subdir.relative_to(ROOT))
+                if nested is None:
+                    run([git, "submodule", "update", "--init", "--recursive", rel])
+                else:
+                    run([git, "submodule", "update", "--init", rel])
                     if nested:
                         run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
         else:
             print("+ No .git metadata found (source ZIP); fetching pinned public submodules.", flush=True)
-            for subdir, url, ref, nested in _pinned_submodule_specs():
+            for subdir, _markers in required_by_submodule:
+                if subdir not in missing_subdirs:
+                    continue
+                url, ref, nested = specs_by_dir[subdir]
                 if not (subdir / ".git").exists():
                     if subdir.exists():
                         shutil.rmtree(subdir)
@@ -236,7 +281,12 @@ def check_submodules(*, auto_init: bool = False) -> None:
                     run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
                 elif nested:
                     run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", *nested])
-        missing = [name for name, marker in required.items() if not marker.is_file()]
+    missing = [
+        name
+        for _subdir, markers in required_by_submodule
+        for name, marker in markers.items()
+        if not marker.is_file()
+    ]
     if missing:
         fail(
             f"Required recompilation submodule(s) missing: {', '.join(missing)}. "
@@ -677,7 +727,9 @@ def main() -> None:
     parser.add_argument("--install-deps", action="store_true",
                         help="install supported Linux prerequisites using the detected package manager (requires sudo)")
     parser.add_argument("--init-submodules", action="store_true",
-                        help="initialize/update required git submodules automatically before building")
+                        help="initialize/update missing git submodules automatically before building (default)")
+    parser.add_argument("--no-init-submodules", action="store_true",
+                        help="fail instead of automatically initializing missing git submodules")
     parser.add_argument("--no-deploy", action="store_true",
                         help="on Windows, skip staging the portable dist/ folder with windeployqt")
     parser.add_argument("--package-dir", type=Path, metavar="DIR",
@@ -713,7 +765,7 @@ def main() -> None:
     ):
         fail("--package-windows requires target windows or all on Linux, or native/windows on Windows.")
 
-    check_submodules(auto_init=args.init_submodules)
+    check_submodules(auto_init=not args.no_init_submodules)
     if args.install_deps:
         if not on_linux:
             fail("--install-deps is supported on Linux only; see README.md for Windows setup.")
