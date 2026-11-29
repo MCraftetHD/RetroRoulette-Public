@@ -312,6 +312,17 @@ def patch_spec_file(spec_path: pathlib.Path, family: int) -> None:
     spec_path.write_text(patched, encoding="utf-8")
 
 
+def patch_cmake_file(cmake_path: pathlib.Path, family: int) -> None:
+    if family != 3:
+        return
+    original = cmake_path.read_text(encoding="utf-8")
+    needle = 'message(FATAL_ERROR "Cannot identify ${_repo} source commit")'
+    replacement = 'set(S3_${_repo}_COMMIT "staged")'
+    if needle not in original:
+        raise RuntimeError(f"Could not find expected commit-check block in {cmake_path}")
+    cmake_path.write_text(original.replace(needle, replacement), encoding="utf-8")
+
+
 def stage_game_source(
     game_source_root: pathlib.Path,
     staged_root: pathlib.Path,
@@ -321,13 +332,16 @@ def stage_game_source(
     config: dict,
 ) -> None:
     stamp_file = staged_root / ".retro-roulette-genesis-stamp"
-    expected_stamp = "\n".join([
+    stamp_parts = [
         rom_digest,
         _GENESIS_PATCH_REVISION,
         engine_ref,
         config["target"],
         str(config["family"]),
-    ]) + "\n"
+    ]
+    if int(config["family"]) == 3:
+        stamp_parts.append("s3-cmake-commit-fallback-v1")
+    expected_stamp = "\n".join(stamp_parts) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return
 
@@ -362,6 +376,7 @@ def stage_game_source(
     rom_dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(rom_path, rom_dest)
 
+    patch_cmake_file(staged_root / "CMakeLists.txt", int(config["family"]))
     patch_spec_file(staged_root / config["spec_rel"], int(config["family"]))
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
