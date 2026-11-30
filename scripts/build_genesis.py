@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v4"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v5"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -154,12 +154,14 @@ static void rr_genesis_apply_target_stage(void)
 
 #if RR_SONIC_GAME_FAMILY == 1
     /* Wait until GM_Title has finished setting v_zone_act = 0x0000, queued
-     * and drained PLC_Main (rings/HUD/etc.), spawned v_titlesonic, and
-     * entered Tit_MainLoop (which increments v_player+obX at $FFD008). */
+     * and drained PLC_Main (rings/HUD/lives/points; both queue head $FFF680
+     * and remaining-tile counter $FFF6F8 must be zero), spawned v_titlesonic,
+     * and entered Tit_MainLoop (which increments v_player+obX at $FFD008). */
     if (mode != 0x04u ||
         g_ram[0xD040] != 0x0Eu ||
         (g_ram[0xD008] | g_ram[0xD009]) == 0u ||
-        (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u) {
+        (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u ||
+        (g_ram[0xF6F8] | g_ram[0xF6F9]) != 0u) {
         return;
     }
 #elif RR_SONIC_GAME_FAMILY == 2
@@ -167,7 +169,8 @@ static void rr_genesis_apply_target_stage(void)
         uint16_t demo_timer;
         if (mode != 0x04u ||
             g_ram[0xB04A] == 0u ||
-            (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u) {
+            (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u ||
+            (g_ram[0xF6F8] | g_ram[0xF6F9]) != 0u) {
             rr_genesis_prev_demo_timer = 0;
             return;
         }
@@ -209,6 +212,10 @@ static void rr_genesis_apply_target_stage(void)
     memset(&g_ram[0xFE57], 0, 9);  /* v_emeralds, v_emldlist */
     g_ram[0xFE08] = 0;
     g_ram[0xFE09] = 0;
+    g_ram[0xFFC0] = 0x00u;         /* v_scorelife = 5000 (50,000 pts) */
+    g_ram[0xFFC1] = 0x00u;
+    g_ram[0xFFC2] = 0x13u;
+    g_ram[0xFFC3] = 0x88u;
     g_ram[0xFFF0] = 0;
     g_ram[0xFFF1] = 0;
     g_ram[0xFFFA] = 0;
@@ -217,8 +224,18 @@ static void rr_genesis_apply_target_stage(void)
     g_ram[0xFE16] = 0;
     g_ram[0xFE17] = 0;
     g_ram[0xFE18] = 0;
+    g_ram[0xFEC6] = 3;             /* Lives_count_2P */
     memset(&g_ram[0xFE20], 0, 10); /* Ring_count, Timer, Score */
+    memset(&g_ram[0xFED0], 0, 10); /* Ring_count_2P, Timer_2P, Score_2P */
     memset(&g_ram[0xFFB0], 0, 10); /* Got_Emerald, Got_Emeralds_array */
+    g_ram[0xFFC0] = 0x00u;         /* Next_extra_life_score = 5000 */
+    g_ram[0xFFC1] = 0x00u;
+    g_ram[0xFFC2] = 0x13u;
+    g_ram[0xFFC3] = 0x88u;
+    g_ram[0xFFC4] = 0x00u;         /* Next_extra_life_score_2P = 5000 */
+    g_ram[0xFFC5] = 0x00u;
+    g_ram[0xFFC6] = 0x13u;
+    g_ram[0xFFC7] = 0x88u;
     g_ram[0xFFD8] = 0;
     g_ram[0xFFD9] = 0;
     g_ram[0xFF8A] = 0;

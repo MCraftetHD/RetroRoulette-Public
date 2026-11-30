@@ -29,6 +29,11 @@ set(RR_SONIC3K_ENGINE_REF "b82c38c2bc7c009f00587ffba82af934745ce616")
 # revision is part of every SNES build flavour, so a new patch retires existing
 # native builds (the library shows BUILD NATIVE again) instead of launching a
 # binary that predates the fix. Read it from the helper so the two cannot drift.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_snes.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_genesis.py"
+)
+
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_snes.py" RR_SNES_PATCH_LINES
      REGEX [[^_FRAMEWORK_PATCH_REVISION *= *"[^"]+"]])
 list(LENGTH RR_SNES_PATCH_LINES RR_SNES_PATCH_COUNT)
