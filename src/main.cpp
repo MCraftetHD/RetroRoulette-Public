@@ -2227,6 +2227,9 @@ int configuredRewindSeconds() {
     return rr::clampRewindSeconds(
         settings.value(QStringLiteral("rewind/seconds"), rr::kDefaultRewindSeconds).toInt());
 }
+bool configuredAllowBackgroundControllerInput() {
+    return QSettings().value(QStringLiteral("controller/allowBackgroundInput"), true).toBool();
+}
 // The SNES host is a different program with its own .ini reader: [GamepadMap]
 // values are a bare comma-separated button list, and that reader has no notion
 // of quoting (mmx_config.c ParseGamepadArray splits on ',' and hands each piece
@@ -5653,10 +5656,11 @@ private:
             QFile::remove(stale.absoluteFilePath());
         QFile::remove(dumpDir + QStringLiteral("/request"));
         gameEnvironment.insert(QStringLiteral("RR_MEM_DUMP_DIR"), dumpDir);
+        const bool allowBackgroundInput = configuredAllowBackgroundControllerInput();
         gameEnvironment.insert(QStringLiteral("RR_ALLOW_BACKGROUND_INPUT"),
-                               allowBackgroundControllerInput_ ? QStringLiteral("1") : QStringLiteral("0"));
+                               allowBackgroundInput ? QStringLiteral("1") : QStringLiteral("0"));
         gameEnvironment.insert(QStringLiteral("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"),
-                               allowBackgroundControllerInput_ ? QStringLiteral("1") : QStringLiteral("0"));
+                               allowBackgroundInput ? QStringLiteral("1") : QStringLiteral("0"));
         if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
             // The runtime traces stop after RR_FRAME_TRACE frames, default 240
