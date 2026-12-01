@@ -553,7 +553,8 @@ int main() {
     check(actualStageUi->find("RETRO ROULETTE · STAGE") != std::string::npos);
     check(actualStageImgui->find("cyc_state_ui_stage_overlay_active()") != std::string::npos);
     check(actualStageTcp->find("cyc_tcp_register(\"stage_overlay\"") != std::string::npos);
-    check(actualRunnerPatch->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
+    check(actualRunnerPatch->find("RR_ALLOW_BACKGROUND_INPUT") != std::string::npos);
+    check(actualRunnerPatch->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, bg_val, SDL_HINT_OVERRIDE);") != std::string::npos);
     check(actualRunnerPatch->find("if (s_hidden) SDL_SetHint") == std::string::npos);
     check(actualHostPatch->find("input_next < input_count") != std::string::npos);
     check(upstreamRunner.find("SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED") != std::string::npos);
