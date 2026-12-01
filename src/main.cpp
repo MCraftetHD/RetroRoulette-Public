@@ -953,15 +953,30 @@ QString findSnesLevelName(const NamedSnesLevel* table, int count, int id, const 
 }
 enum class WindowPositionMemory { Off = 0, SessionOnly = 1, Persistent = 2 };
 
+struct ConsoleWindowPlacement {
+    std::optional<QPoint> pos;
+    std::optional<bool> maximized;
+};
+
 struct WindowPlacementStore {
     std::optional<QPoint> mainPos;
     std::optional<QPoint> runPos;
-    std::optional<QPoint> gamePos;
+    QHash<QString, ConsoleWindowPlacement> gamePlacements;
 };
 
 WindowPlacementStore& windowPlacementStore() {
     static WindowPlacementStore store;
     return store;
+}
+
+QString normalizeConsoleWindowKey(const QString& console) {
+    const QString lower = console.trimmed().toLower();
+    if (lower == QLatin1String("nes") ||
+        lower == QLatin1String("snes") ||
+        lower == QLatin1String("genesis")) {
+        return lower;
+    }
+    return QStringLiteral("nes");
 }
 
 WindowPositionMemory configuredWindowPositionMemory() {
@@ -1019,16 +1034,60 @@ void saveRememberedWindowPos(const char* settingsKey, std::optional<QPoint>& ses
     }
 }
 
+ConsoleWindowPlacement loadRememberedConsoleWindowPlacement(const QString& console) {
+    ConsoleWindowPlacement out;
+    const auto mode = configuredWindowPositionMemory();
+    if (mode == WindowPositionMemory::Off) return out;
+    const QString key = normalizeConsoleWindowKey(console);
+    out = windowPlacementStore().gamePlacements.value(key);
+    if (mode == WindowPositionMemory::Persistent) {
+        QSettings settings;
+        if (!out.pos.has_value()) {
+            const QVariant storedPos = settings.value(QStringLiteral("windows/gamePos_%1").arg(key));
+            if (storedPos.canConvert<QPoint>()) out.pos = storedPos.toPoint();
+        }
+        if (!out.maximized.has_value()) {
+            const QString maxKey = QStringLiteral("windows/gameMax_%1").arg(key);
+            if (settings.contains(maxKey)) out.maximized = settings.value(maxKey).toBool();
+        }
+    }
+    return out;
+}
+
+void saveRememberedConsoleWindowPos(const QString& console, const QPoint& pos) {
+    const auto mode = configuredWindowPositionMemory();
+    if (mode == WindowPositionMemory::Off) return;
+    const QString key = normalizeConsoleWindowKey(console);
+    windowPlacementStore().gamePlacements[key].pos = pos;
+    if (mode == WindowPositionMemory::Persistent) {
+        QSettings().setValue(QStringLiteral("windows/gamePos_%1").arg(key), pos);
+    }
+}
+
+void saveRememberedConsoleWindowMaximized(const QString& console, bool maximized) {
+    const auto mode = configuredWindowPositionMemory();
+    if (mode == WindowPositionMemory::Off) return;
+    const QString key = normalizeConsoleWindowKey(console);
+    windowPlacementStore().gamePlacements[key].maximized = maximized;
+    if (mode == WindowPositionMemory::Persistent) {
+        QSettings().setValue(QStringLiteral("windows/gameMax_%1").arg(key), maximized);
+    }
+}
+
 void clearRememberedWindowPositions(bool clearPersistent) {
     auto& store = windowPlacementStore();
     store.mainPos.reset();
     store.runPos.reset();
-    store.gamePos.reset();
+    store.gamePlacements.clear();
     if (clearPersistent) {
         QSettings settings;
         settings.remove(QStringLiteral("windows/mainPos"));
         settings.remove(QStringLiteral("windows/runPos"));
         settings.remove(QStringLiteral("windows/gamePos"));
+        for (const QString& key : {QStringLiteral("nes"), QStringLiteral("snes"), QStringLiteral("genesis")}) {
+            settings.remove(QStringLiteral("windows/gamePos_%1").arg(key));
+            settings.remove(QStringLiteral("windows/gameMax_%1").arg(key));
+        }
     }
 }
 
@@ -1148,7 +1207,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 24;
+inline constexpr int kNesRunnerBuildVersion = 25;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -1998,8 +2057,9 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     const auto stageTcpPatched = tetrisTcpPatched ? rr::patchRunnerStageOverlayTcp(*tetrisTcpPatched) : std::nullopt;
     const auto sigpipePatched = stageTcpPatched ? rr::patchRunnerIgnoreSigpipe(*stageTcpPatched) : std::nullopt;
     const auto exitDumpPatched = sigpipePatched ? rr::patchRunnerExitRamDump(*sigpipePatched) : std::nullopt;
-    if (!exitDumpPatched) {
-        error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, or exit RAM-dump hook did not match the expected source; no upstream file was modified.";
+    const auto fillWindowPatched = exitDumpPatched ? rr::patchRunnerFillWindow(*exitDumpPatched) : std::nullopt;
+    if (!fillWindowPatched) {
+        error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, exit RAM-dump, or fill-window hook did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -2012,7 +2072,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(exitDumpPatched->data(), static_cast<qint64>(exitDumpPatched->size())) != static_cast<qint64>(exitDumpPatched->size()) ||
+        output.write(fillWindowPatched->data(), static_cast<qint64>(fillWindowPatched->size())) != static_cast<qint64>(fillWindowPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -2270,8 +2330,25 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
                        rewindPad.compare(QStringLiteral("none"), Qt::CaseInsensitive) == 0
                            ? QString()
                            : rewindPad});
-        if (!writeIniMappingSection(executableDirectory + "/config.ini",
-                                    QStringLiteral("GamepadMap"), values, error))
+        const QString snesConfigPath = executableDirectory + "/config.ini";
+        if (!writeIniMappingSection(snesConfigPath, QStringLiteral("GamepadMap"), values, error))
+            return false;
+        QList<QPair<QString, QString>> snesGraphicsValues;
+        bool hasGraphicsSection = false;
+        {
+            QFile existingSnesConfig(snesConfigPath);
+            if (existingSnesConfig.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                const QString contents = QString::fromUtf8(existingSnesConfig.readAll());
+                hasGraphicsSection = contents.contains(QStringLiteral("[Graphics]"), Qt::CaseInsensitive);
+            }
+        }
+        if (!hasGraphicsSection) {
+            snesGraphicsValues.append({QStringLiteral("WindowScale"), QStringLiteral("3")});
+            snesGraphicsValues.append({QStringLiteral("NewRenderer"), QStringLiteral("1")});
+        }
+        snesGraphicsValues.append({QStringLiteral("IgnoreAspectRatio"), QStringLiteral("1")});
+        snesGraphicsValues.append({QStringLiteral("Fullscreen"), QStringLiteral("0")});
+        if (!writeIniMappingSection(snesConfigPath, QStringLiteral("Graphics"), snesGraphicsValues, error))
             return false;
         // The native host logs nothing about the mapping it accepted, so state
         // what was written: a pad that ignores the trigger is then either a
@@ -2353,10 +2430,13 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
     };
     QList<QPair<QString, QString>> nesPadValues;
     QList<QPair<QString, QString>> nesShortcutPadValues;
+    QList<QPair<QString, QString>> nesDisplayValues;
     if (game.console == "NES") {
         for (const QString action : {"a", "b", "select", "start", "up", "down", "left", "right"})
             nesPadValues.append({action, controllerMappingValue(QStringLiteral("NES"), action)});
         nesShortcutPadValues.append({QStringLiteral("rewind"), gamepadRewindValue(QStringLiteral("NES"))});
+        nesDisplayValues.append({QStringLiteral("IntegerScale"), QStringLiteral("0")});
+        nesDisplayValues.append({QStringLiteral("Fullscreen"), QStringLiteral("0")});
     }
     auto applyConfigUpdates = [&]() {
         QString writeErr;
@@ -2367,6 +2447,9 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
             return false;
         if (!nesShortcutPadValues.isEmpty() &&
             !writeIniMappingSection(configPath, QStringLiteral("Gamepad.Shortcuts"), nesShortcutPadValues, writeErr))
+            return false;
+        if (!nesDisplayValues.isEmpty() &&
+            !writeIniMappingSection(configPath, QStringLiteral("Display"), nesDisplayValues, writeErr))
             return false;
         return true;
     };
@@ -3213,20 +3296,7 @@ public:
                     }
                 }
             } else if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
-                if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
-                    sonicActiveTitle_ = qs(game.title);
-                    sonicClearDetector_.reset(spec->zoneAct, spec->isFinalStage,
-                                              spec->isSonic3Family, spec->isSonic1,
-                                              spec->continuationZoneAct);
-                    sonicCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
-                    statusLabel_->setText(QString("%1 · %2 ready")
-                        .arg(sonicActiveTitle_, QString::fromLatin1(spec->name)));
-                    if (sonicCompletionMonitoring_) {
-                        levelPollTimer_.setInterval(100);
-                        levelPollTimer_.start();
-                        pollSonicCompletion();
-                    }
-                }
+                armSonicCompletionMonitoring(game, stage, true);
             } else if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
                 // The stage is the game's own index ($7E:1782); it is drawn and
                 // applied, but this title has no verified completion signal, so
@@ -3927,9 +3997,43 @@ private:
         megaManReadPending_ = true;
         megaManReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", addr}, {"len", len}});
     }
+    void armSonicCompletionMonitoring(const rr::Game& game, const StageEntry& stage, bool updateStatus) {
+        if (!rr::isSonicTitle(game.title) || stage.gameLevel < 0) return;
+        if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
+            sonicActiveTitle_ = qs(game.title);
+            sonicReadPending_ = false;
+            sonicActClearReadPending_ = false;
+            sonic1GotThroughAct_ = false;
+            sonicClearDetector_.reset(spec->zoneAct, spec->isFinalStage,
+                                      spec->isSonic3Family, spec->isSonic1,
+                                      spec->continuationZoneAct);
+            sonicCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
+            if (updateStatus) {
+                statusLabel_->setText(QString("%1 · %2 ready")
+                    .arg(sonicActiveTitle_, QString::fromLatin1(spec->name)));
+            }
+            if (sonicCompletionMonitoring_) {
+                levelPollTimer_.setInterval(100);
+                levelPollTimer_.start();
+                pollSonicCompletion();
+            }
+        }
+    }
     void pollSonicCompletion() {
-        if (!sonicCompletionMonitoring_ || sonicReadPending_ || gameSignalTriggered_ ||
+        if (!sonicCompletionMonitoring_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        if (sonicClearDetector_.isSonic1() && !sonicActClearReadPending_) {
+            sonicActClearReadPending_ = true;
+            // Sonic 1 GotThroughAct (Obj3A) runs in fixed RAM slot $FFFFD5C0;
+            // byte +0 is object ID 0x3A and +0x24 ($D5E4) is routine >= 4 once
+            // "SONIC HAS PASSED" enters before the ~10 s bonus tally.
+            sonicActClearRequestId_ = sendDebugRequest(QJsonObject{
+                {"cmd", "read_ram"},
+                {"addr", QStringLiteral("0xD5C0")},
+                {"size", 0x26},
+            });
+        }
+        if (sonicReadPending_) return;
         sonicReadPending_ = true;
         // One contiguous Genesis 68K RAM read from $FFF600..$FFFE13 covers
         // Game_mode ($F600) and Current_zone/act ($FE10/$FE11).
@@ -3956,14 +4060,26 @@ private:
         }
         if (!gameWindowPositioned_) {
             gameWindowPositioned_ = true;
-            if (const auto remembered = loadRememberedWindowPos("gamePos", windowPlacementStore().gamePos)) {
+            const auto remembered = loadRememberedConsoleWindowPlacement(gameWindowConsole_);
+            if (remembered.pos.has_value()) {
                 RECT rc{};
                 if (GetWindowRect(gameWindowHwnd_, &rc)) {
                     const QSize size(rc.right - rc.left, rc.bottom - rc.top);
-                    const QPoint clamped = clampWindowPosition(*remembered, size);
+                    const QPoint clamped = clampWindowPosition(*remembered.pos, size);
                     SetWindowPos(gameWindowHwnd_, nullptr, clamped.x(), clamped.y(), 0, 0,
                                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    gameWindowLastPos_ = clamped;
                 }
+            }
+            if (remembered.maximized.has_value()) {
+                const bool wantMax = *remembered.maximized;
+                const bool isMax = IsZoomed(gameWindowHwnd_) != FALSE;
+                if (wantMax && !isMax) {
+                    ShowWindow(gameWindowHwnd_, SW_SHOWMAXIMIZED);
+                } else if (!wantMax && isMax) {
+                    ShowWindow(gameWindowHwnd_, SW_RESTORE);
+                }
+                gameWindowLastMaximized_ = wantMax;
             }
         }
         if (!gameWindowRaised_) {
@@ -3977,15 +4093,24 @@ private:
                 SetForegroundWindow(gameWindowHwnd_);
             }
         }
-        if (!IsIconic(gameWindowHwnd_) && !IsZoomed(gameWindowHwnd_)) {
-            RECT rc{};
-            if (GetWindowRect(gameWindowHwnd_, &rc)) {
-                const QPoint currentPos(rc.left, rc.top);
-                if (!gameWindowLastPos_.has_value()) {
-                    gameWindowLastPos_ = currentPos;
-                } else if (*gameWindowLastPos_ != currentPos) {
-                    gameWindowLastPos_ = currentPos;
-                    saveRememberedWindowPos("gamePos", windowPlacementStore().gamePos, currentPos);
+        if (!IsIconic(gameWindowHwnd_)) {
+            const bool currentMax = IsZoomed(gameWindowHwnd_) != FALSE;
+            if (!gameWindowLastMaximized_.has_value()) {
+                gameWindowLastMaximized_ = currentMax;
+            } else if (*gameWindowLastMaximized_ != currentMax) {
+                gameWindowLastMaximized_ = currentMax;
+                saveRememberedConsoleWindowMaximized(gameWindowConsole_, currentMax);
+            }
+            if (!currentMax) {
+                RECT rc{};
+                if (GetWindowRect(gameWindowHwnd_, &rc)) {
+                    const QPoint currentPos(rc.left, rc.top);
+                    if (!gameWindowLastPos_.has_value()) {
+                        gameWindowLastPos_ = currentPos;
+                    } else if (*gameWindowLastPos_ != currentPos) {
+                        gameWindowLastPos_ = currentPos;
+                        saveRememberedConsoleWindowPos(gameWindowConsole_, currentPos);
+                    }
                 }
             }
         }
@@ -4251,7 +4376,9 @@ private:
                     statusLabel_->setText("Saved level restored · clear it to continue the run");
                     if (stage_ < stages_.size()) {
                         const auto& stage = stages_.at(stage_);
-                        applyInvincibilityCheatsIfEnabled(games_.at(stage.gameIndex), stage);
+                        const auto& game = games_.at(stage.gameIndex);
+                        armSonicCompletionMonitoring(game, stage, false);
+                        applyInvincibilityCheatsIfEnabled(game, stage);
                     }
                 } else {
                     const QString error = response.value("err").toString();
@@ -4572,6 +4699,21 @@ private:
                 }
                 continue;
             }
+            if (sonicActClearReadPending_ && responseId == sonicActClearRequestId_) {
+                sonicActClearReadPending_ = false;
+                if (response.value("ok").toBool()) {
+                    const QString memory = response.value("hex").toString().toUpper();
+                    if (memory.size() >= 0x25 * 2) {
+                        bool objOk = false, routineOk = false;
+                        const int objId = memory.mid(0x00 * 2, 2).toInt(&objOk, 16);
+                        const int routine = memory.mid(0x24 * 2, 2).toInt(&routineOk, 16);
+                        sonic1GotThroughAct_ = objOk && routineOk && objId == 0x3A && routine >= 4;
+                    } else {
+                        sonic1GotThroughAct_ = false;
+                    }
+                }
+                continue;
+            }
             if (sonicReadPending_ && responseId == sonicReadRequestId_) {
                 sonicReadPending_ = false;
                 if (!response.value("ok").toBool()) {
@@ -4595,7 +4737,8 @@ private:
                 if (sonicCompletionMonitoring_ && saveCheckpointRequestId_ == 0 &&
                     sonicClearDetector_.observe(static_cast<std::uint8_t>(gameMode),
                                                 static_cast<std::uint8_t>(zone),
-                                                static_cast<std::uint8_t>(act))) {
+                                                static_cast<std::uint8_t>(act),
+                                                sonic1GotThroughAct_)) {
                     sonicCompletionMonitoring_ = false;
                     gameSignalTriggered_ = true;
                     sceneAdvanceTriggered_ = true;
@@ -5379,6 +5522,8 @@ private:
         megaMan5ClearDetector_.reset(-1);
         megaMan6ClearDetector_.reset(-1);
         sonicReadPending_ = false;
+        sonicActClearReadPending_ = false;
+        sonic1GotThroughAct_ = false;
         sonicCompletionMonitoring_ = false;
         sonicActiveTitle_.clear();
         sonicClearDetector_.reset(0, false, false, false);
@@ -5647,9 +5792,11 @@ private:
             AllowSetForegroundWindow(static_cast<DWORD>(pid));
         }
         gameWindowHwnd_ = nullptr;
+        gameWindowConsole_ = qs(game.console);
         gameWindowPositioned_ = false;
         gameWindowRaised_ = false;
         gameWindowLastPos_.reset();
+        gameWindowLastMaximized_.reset();
         gameWindowTrackTimer_.setInterval(50);
         gameWindowTrackTimer_.start();
 #endif
@@ -5727,6 +5874,8 @@ private:
         megaMan5ClearDetector_.reset(-1);
         megaMan6ClearDetector_.reset(-1);
         sonicReadPending_ = false;
+        sonicActClearReadPending_ = false;
+        sonic1GotThroughAct_ = false;
         sonicCompletionMonitoring_ = false;
         sonicActiveTitle_.clear();
         sonicClearDetector_.reset(0, false, false, false);
@@ -6064,8 +6213,11 @@ private:
     rr::MegaMan5ClearDetector megaMan5ClearDetector_;
     rr::MegaMan6ClearDetector megaMan6ClearDetector_;
     bool sonicReadPending_ = false;
+    bool sonicActClearReadPending_ = false;
     bool sonicCompletionMonitoring_ = false;
     int sonicReadRequestId_ = 0;
+    int sonicActClearRequestId_ = 0;
+    bool sonic1GotThroughAct_ = false;
     QString sonicActiveTitle_;
     rr::SonicClearDetector sonicClearDetector_;
     bool drMarioCompletionMonitoring_ = false;
@@ -6121,9 +6273,11 @@ private:
 #ifdef Q_OS_WIN
     QTimer gameWindowTrackTimer_;
     HWND gameWindowHwnd_ = nullptr;
+    QString gameWindowConsole_;
     bool gameWindowPositioned_ = false;
     bool gameWindowRaised_ = false;
     std::optional<QPoint> gameWindowLastPos_;
+    std::optional<bool> gameWindowLastMaximized_;
 #endif
     QProcess process_;
     NativeRunTriage triage_;
@@ -7276,7 +7430,7 @@ private:
         displayForm->addRow("Window positions", windowPositionMemory);
         displayForm->addRow(QString(), alwaysOnTop);
         displayCard->addLayout(displayForm);
-        displayCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and game window."));
+        displayCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and each console’s game window (including maximized state)."));
         avPage->addStretch();
 
         // ── 3. Controls ───────────────────────────────────────────────────────

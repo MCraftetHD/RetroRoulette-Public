@@ -248,3 +248,105 @@ std::optional<std::string> rr::patchRunnerExitRamDump(std::string_view rawSource
     patched.replace(at, anchor.size(), replacement);
     return patched;
 }
+
+std::optional<std::string> rr::patchRunnerFillWindow(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
+    constexpr std::string_view scaleAnchor =
+        "static void apply_picture_scale(void)\n"
+        "{\n"
+        "    int ow = 0, oh = 0;\n"
+        "    SDL_GetRendererOutputSize(s_ren, &ow, &oh);\n"
+        "    /* Integer scaling cannot fit a picture larger than the drawable. SDL2's\n"
+        "     * accelerated renderer can produce a black frame with that negative\n"
+        "     * viewport. Fit fractionally until the window is large enough, keeping\n"
+        "     * the player's integer-scaling preference for subsequent enlargement. */\n"
+        "    SDL_bool integer = s_set.integer_scale && ow >= s_tex_w && oh >= logical_h()\n"
+        "                     ? SDL_TRUE : SDL_FALSE;\n"
+        "    if (SDL_RenderGetIntegerScale(s_ren) != integer)\n"
+        "        SDL_RenderSetIntegerScale(s_ren, integer);\n"
+        "}";
+    constexpr std::string_view scaleReplacement =
+        "static void apply_picture_scale(void)\n"
+        "{\n"
+        "    if (!s_ren) return;\n"
+        "    if (SDL_RenderGetIntegerScale(s_ren) != SDL_FALSE)\n"
+        "        SDL_RenderSetIntegerScale(s_ren, SDL_FALSE);\n"
+        "    int lw = 0, lh = 0;\n"
+        "    SDL_RenderGetLogicalSize(s_ren, &lw, &lh);\n"
+        "    if (lw != 0 || lh != 0)\n"
+        "        SDL_RenderSetLogicalSize(s_ren, 0, 0);\n"
+        "}";
+    constexpr std::string_view logicalAnchor =
+        "    SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());\n"
+        "    apply_picture_scale();";
+    constexpr std::string_view logicalReplacement =
+        "    apply_picture_scale();";
+    constexpr std::string_view zapperAnchor =
+        "    SDL_RenderWindowToLogical(s_ren, wx, wy, &lx, &ly);";
+    constexpr std::string_view zapperReplacement =
+        "    {\n"
+        "        int lw = 0, lh = 0;\n"
+        "        SDL_RenderGetLogicalSize(s_ren, &lw, &lh);\n"
+        "        if (lw > 0 && lh > 0) {\n"
+        "            SDL_RenderWindowToLogical(s_ren, wx, wy, &lx, &ly);\n"
+        "        } else {\n"
+        "            int ww = 0, wh = 0, pw = 0, ph = 0;\n"
+        "            SDL_GetWindowSize(s_win, &ww, &wh);\n"
+        "            picture(&pw, &ph);\n"
+        "            int tlh = logical_h();\n"
+        "            lx = (ww > 0 && pw > 0) ? (float)wx * (float)pw / (float)ww : (float)wx;\n"
+        "            ly = (wh > 0 && tlh > 0) ? (float)wy * (float)tlh / (float)wh : (float)wy;\n"
+        "        }\n"
+        "    }";
+    constexpr std::string_view dstAnchor =
+        "    SDL_Rect dst = { 0, 0, w, h };";
+    constexpr std::string_view dstReplacement =
+        "    int rr_ow = w, rr_oh = h;\n"
+        "    SDL_GetRendererOutputSize(s_ren, &rr_ow, &rr_oh);\n"
+        "    if (rr_ow <= 0 || rr_oh <= 0) { rr_ow = w; rr_oh = h; }\n"
+        "    int rr_lh = logical_h();\n"
+        "    int rr_pic_h = (rr_lh > 0 && rr_lh != h) ? (rr_oh * h / rr_lh) : rr_oh;\n"
+        "    SDL_Rect dst = { 0, 0, rr_ow, rr_pic_h };";
+    constexpr std::string_view crosshairAnchor =
+        "    if (gun.port && s_set.zapper_crosshair && aim_x >= 0 && aim_x < w && !menu_open()) {\n"
+        "        int x = aim_x, y = aim_y;";
+    constexpr std::string_view crosshairReplacement =
+        "    if (gun.port && s_set.zapper_crosshair && aim_x >= 0 && aim_x < w && !menu_open()) {\n"
+        "        int x = (w > 0) ? (aim_x * rr_ow / w) : aim_x;\n"
+        "        int y = (h > 0) ? (aim_y * rr_pic_h / h) : aim_y;";
+
+    const std::size_t scaleAt = source.find(scaleAnchor);
+    const std::size_t logicalFirst = source.find(logicalAnchor);
+    const std::size_t logicalSecond = logicalFirst == std::string_view::npos
+        ? std::string_view::npos
+        : source.find(logicalAnchor, logicalFirst + logicalAnchor.size());
+    const std::size_t zapperAt = source.find(zapperAnchor);
+    const std::size_t dstAt = source.find(dstAnchor);
+    const std::size_t crosshairAt = source.find(crosshairAnchor);
+
+    if (scaleAt == std::string_view::npos ||
+        source.find(scaleAnchor, scaleAt + scaleAnchor.size()) != std::string_view::npos ||
+        logicalFirst == std::string_view::npos ||
+        logicalSecond == std::string_view::npos ||
+        source.find(logicalAnchor, logicalSecond + logicalAnchor.size()) != std::string_view::npos ||
+        zapperAt == std::string_view::npos ||
+        source.find(zapperAnchor, zapperAt + zapperAnchor.size()) != std::string_view::npos ||
+        dstAt == std::string_view::npos ||
+        source.find(dstAnchor, dstAt + dstAnchor.size()) != std::string_view::npos ||
+        crosshairAt == std::string_view::npos ||
+        source.find(crosshairAnchor, crosshairAt + crosshairAnchor.size()) != std::string_view::npos ||
+        !(scaleAt < logicalFirst && logicalFirst < logicalSecond &&
+          logicalSecond < zapperAt && zapperAt < dstAt && dstAt < crosshairAt)) {
+        return std::nullopt;
+    }
+
+    std::string patched(source);
+    patched.replace(crosshairAt, crosshairAnchor.size(), crosshairReplacement);
+    patched.replace(dstAt, dstAnchor.size(), dstReplacement);
+    patched.replace(zapperAt, zapperAnchor.size(), zapperReplacement);
+    patched.replace(logicalSecond, logicalAnchor.size(), logicalReplacement);
+    patched.replace(logicalFirst, logicalAnchor.size(), logicalReplacement);
+    patched.replace(scaleAt, scaleAnchor.size(), scaleReplacement);
+    return patched;
+}

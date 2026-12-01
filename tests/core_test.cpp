@@ -527,6 +527,8 @@ int main() {
         ? rr::patchRunnerIgnoreSigpipe(*actualStageTcp) : std::nullopt;
     const auto actualExitDumpPatch = actualSigpipePatch
         ? rr::patchRunnerExitRamDump(*actualSigpipePatch) : std::nullopt;
+    const auto actualFillWindowPatch = actualExitDumpPatch
+        ? rr::patchRunnerFillWindow(*actualExitDumpPatch) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
     check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
@@ -539,6 +541,10 @@ int main() {
     check(actualExitDumpPatch.has_value());
     check(actualExitDumpPatch->find("last-game-ram.txt") != std::string::npos);
     check(!rr::patchRunnerExitRamDump("different upstream source").has_value());
+    check(actualFillWindowPatch.has_value());
+    check(actualFillWindowPatch->find("SDL_RenderSetLogicalSize(s_ren, 0, 0)") != std::string::npos);
+    check(actualFillWindowPatch->find("SDL_GetRendererOutputSize(s_ren, &rr_ow, &rr_oh)") != std::string::npos);
+    check(!rr::patchRunnerFillWindow("different upstream source").has_value());
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
@@ -1421,6 +1427,23 @@ int main() {
             check(!det.observe(0x0Cu, 0x05u, 0x02u));
             check(!det.observe(0x18u, 0x05u, 0x02u)); // Ending 1st sample
             check(det.observe(0x18u, 0x05u, 0x02u));  // Ending 2nd sample
+
+            // Sonic 1 GotThroughAct (Obj3A at $FFFFD5C0) clears non-final acts
+            // as soon as the title card enters before the ~10 s bonus tally.
+            det.reset(0x0000u, false, false, true); // GHZ Act 1
+            check(det.isSonic1());
+            check(!det.observe(0x0Cu, 0x00u, 0x00u, false)); // Arms in GHZ1
+            check(!det.observe(0x0Cu, 0x00u, 0x00u, true));  // 1st GotThroughAct sample
+            check(det.observe(0x0Cu, 0x00u, 0x00u, true));   // 2nd GotThroughAct sample -> GHZ1 cleared
+            check(!det.observe(0x0Cu, 0x00u, 0x00u, true));  // One-shot
+
+            // Final Zone must NOT trigger early on sonic1ActClearActive.
+            det.reset(0x0502u, true, false, true);
+            check(!det.observe(0x0Cu, 0x05u, 0x02u, true));
+            check(!det.observe(0x0Cu, 0x05u, 0x02u, true));
+            check(!det.observe(0x0Cu, 0x05u, 0x02u, true));
+            check(!det.observe(0x18u, 0x05u, 0x02u, false));
+            check(det.observe(0x18u, 0x05u, 0x02u, false));
         }
 
         // Sonic 2: Star Post Special Stage must NOT clear; Act advance & Death Egg Ending clear.
