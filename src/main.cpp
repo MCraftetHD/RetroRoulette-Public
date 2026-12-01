@@ -2191,14 +2191,6 @@ QString defaultControllerMappingValue(const QString& console, const QString& act
             {"rewind", QString::fromLatin1(rr::kDefaultNesRewindPadBinding)}};
         return defaults.value(action);
     }
-    if (console == QStringLiteral("Genesis")) {
-        const QHash<QString, QString> defaults{
-            {"up", "dpup"}, {"down", "dpdown"}, {"left", "dpleft"}, {"right", "dpright"},
-            {"jump", "a"}, {"spindash", "b"}, {"roll", "x"}, {"start", "start"},
-            {"a", "none"}, {"c", "none"},
-            {"fastforward", "righttrigger"}, {"rewind", "lefttrigger"}};
-        return defaults.value(action);
-    }
     const QHash<QString, QString> defaults{{"up", "DpadUp"}, {"down", "DpadDown"}, {"left", "DpadLeft"},
         {"right", "DpadRight"}, {"select", "Back"}, {"start", "Start"}, {"a", "B"}, {"b", "A"},
         {"x", "Y"}, {"y", "X"}, {"l", "Lb"}, {"r", "Rb"},
@@ -2371,24 +2363,9 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
                                    .arg(fastForward)
                                    .arg(rewindPad), "input");
     } else if (game.console == "Genesis") {
-        auto toGenesisPadBind = [](const QString& spec) -> QString {
-            static const QHash<QString, int> btnMap{
-                {QStringLiteral("a"), 0}, {QStringLiteral("b"), 1},
-                {QStringLiteral("x"), 2}, {QStringLiteral("y"), 3},
-                {QStringLiteral("back"), 4}, {QStringLiteral("start"), 6},
-                {QStringLiteral("leftshoulder"), 9}, {QStringLiteral("rightshoulder"), 10},
-                {QStringLiteral("dpup"), 11}, {QStringLiteral("dpdown"), 12},
-                {QStringLiteral("dpleft"), 13}, {QStringLiteral("dpright"), 14},
-            };
-            const QString key = spec.trimmed().toLower();
-            if (key.isEmpty() || key == QLatin1String("none")) return QStringLiteral("none");
-            if (key == QLatin1String("lefttrigger") || key == QLatin1String("l2"))
-                return QStringLiteral("axis:4:+");
-            if (key == QLatin1String("righttrigger") || key == QLatin1String("r2"))
-                return QStringLiteral("axis:5:+");
-            if (btnMap.contains(key)) return QStringLiteral("button:%1").arg(btnMap.value(key));
-            return QStringLiteral("none");
-        };
+        // Restore segagenesisrecomp's pre-0.23.1 input_map_init_defaults()
+        // section so any settings.ini written by 0.23.1-0.23.3 gets standard
+        // A/B/C/Start controls back immediately.
         const QString settingsPath = executableDirectory + "/settings.ini";
         const QList<QPair<QString, QString>> p1Values{
             {QStringLiteral("device"), QStringLiteral("3")},
@@ -2398,38 +2375,29 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
             {QStringLiteral("key.Down"), QStringLiteral("81")},
             {QStringLiteral("key.Left"), QStringLiteral("80")},
             {QStringLiteral("key.Right"), QStringLiteral("79")},
-            {QStringLiteral("key.A"), QStringLiteral("0")},
+            {QStringLiteral("key.A"), QStringLiteral("29")},
             {QStringLiteral("key.B"), QStringLiteral("27")},
-            {QStringLiteral("key.C"), QStringLiteral("0")},
+            {QStringLiteral("key.C"), QStringLiteral("6")},
             {QStringLiteral("key.Start"), QStringLiteral("40")},
-            {QStringLiteral("key.X"), QStringLiteral("0")},
-            {QStringLiteral("key.Y"), QStringLiteral("0")},
-            {QStringLiteral("key.Z"), QStringLiteral("0")},
-            {QStringLiteral("key.Mode"), QStringLiteral("0")},
-            {QStringLiteral("pad.Up"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("up")))},
-            {QStringLiteral("pad.Down"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("down")))},
-            {QStringLiteral("pad.Left"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("left")))},
-            {QStringLiteral("pad.Right"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("right")))},
-            {QStringLiteral("pad.A"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("a")))},
-            {QStringLiteral("pad.B"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("jump")))},
-            {QStringLiteral("pad.C"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("c")))},
-            {QStringLiteral("pad.Start"), toGenesisPadBind(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("start")))},
-            {QStringLiteral("pad.X"), QStringLiteral("none")},
-            {QStringLiteral("pad.Y"), QStringLiteral("none")},
-            {QStringLiteral("pad.Z"), QStringLiteral("none")},
-            {QStringLiteral("pad.Mode"), QStringLiteral("none")},
+            {QStringLiteral("key.X"), QStringLiteral("4")},
+            {QStringLiteral("key.Y"), QStringLiteral("22")},
+            {QStringLiteral("key.Z"), QStringLiteral("7")},
+            {QStringLiteral("key.Mode"), QStringLiteral("42")},
+            {QStringLiteral("pad.Up"), QStringLiteral("button:11")},
+            {QStringLiteral("pad.Down"), QStringLiteral("button:12")},
+            {QStringLiteral("pad.Left"), QStringLiteral("button:13")},
+            {QStringLiteral("pad.Right"), QStringLiteral("button:14")},
+            {QStringLiteral("pad.A"), QStringLiteral("button:1")},
+            {QStringLiteral("pad.B"), QStringLiteral("button:0")},
+            {QStringLiteral("pad.C"), QStringLiteral("button:2")},
+            {QStringLiteral("pad.Start"), QStringLiteral("button:6")},
+            {QStringLiteral("pad.X"), QStringLiteral("button:3")},
+            {QStringLiteral("pad.Y"), QStringLiteral("button:9")},
+            {QStringLiteral("pad.Z"), QStringLiteral("button:10")},
+            {QStringLiteral("pad.Mode"), QStringLiteral("button:4")},
         };
         if (!writeIniMappingSection(settingsPath, QStringLiteral("input.p1"), p1Values, error))
             return false;
-        writeDiagnosticMessage(QStringLiteral("Genesis gamepad map: Jump=%1 SpinDash=%2 Roll=%3 A=%4 C=%5 Turbo=%6 Rewind=%7")
-                                   .arg(controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("jump")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("spindash")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("roll")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("a")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("c")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("fastforward")),
-                                        controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("rewind"))),
-                               "input");
     }
     return true;
 }
@@ -5841,18 +5809,6 @@ private:
             if (debugConnectionEnabled_) {
                 gameEnvironment.insert(QStringLiteral("GENESIS_OWNER_REVIEW"), QStringLiteral("1"));
             }
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_SPINDASH_PAD"),
-                                   controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("spindash")));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_SPINDASH_KEY"), QStringLiteral("29"));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_SPINDASH_MACRO"),
-                                   game.title == "Sonic the Hedgehog" ? QStringLiteral("0") : QStringLiteral("1"));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_ROLL_PAD"),
-                                   controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("roll")));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_ROLL_KEY"), QStringLiteral("6"));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_TURBO_PAD"),
-                                   controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("fastforward")));
-            gameEnvironment.insert(QStringLiteral("RR_GENESIS_REWIND_PAD"),
-                                   controllerMappingValue(QStringLiteral("Genesis"), QStringLiteral("rewind")));
             if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
                 if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
                     const QString targetHex = QStringLiteral("0x%1")
@@ -7178,35 +7134,21 @@ private:
     }
     void editControllerMapping(const QString& console) {
         const bool nes = console == QStringLiteral("NES");
-        const bool genesis = console == QStringLiteral("Genesis");
-        const QString title = nes
-            ? QStringLiteral("NES Gamepad Buttons")
-            : genesis
-                ? QStringLiteral("Sonic / Genesis Gamepad Buttons")
-                : QStringLiteral("SNES Gamepad Buttons");
+        const QString title = nes ? QStringLiteral("NES Gamepad Buttons") : QStringLiteral("SNES Gamepad Buttons");
         QDialog dialog(this);
         dialog.setWindowTitle(title);
-        dialog.setMinimumWidth(460);
+        dialog.setMinimumWidth(430);
         auto* layout = new QVBoxLayout(&dialog);
-        auto* description = new QLabel(genesis
-            ? QStringLiteral("Sonic uses a single primary Jump button instead of three identical jump buttons. "
-                             "Spin Dash holds Down and winds up a spin until you release it (crouches/rolls in Sonic 1), "
-                             "and Roll / Crouch holds Down for quick rolling. Extra Genesis A and C stay unbound by default.")
-            : QStringLiteral("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts. "
-                             "Rewind defaults to L2 on both NES and SNES; on SNES, holding the fast-forward button runs the game unpaced until you let go."));
+        auto* description = new QLabel("Choose which standard gamepad button sends each console input. Changes apply the next time a game starts. Rewind defaults to L2 on both NES and SNES; on SNES, holding the fast-forward button runs the game unpaced until you let go.");
         description->setWordWrap(true);
         layout->addWidget(description);
         auto* form = new QFormLayout;
         layout->addLayout(form);
         const QStringList actions = nes
             ? QStringList{"a", "b", "select", "start", "up", "down", "left", "right", "rewind"}
-            : genesis
-                ? QStringList{"jump", "spindash", "roll", "start", "up", "down", "left", "right",
-                              "a", "c", "fastforward", "rewind"}
-                : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r",
-                              "fastforward", "rewind"};
-        const QHash<QString, QString> labels{{"a", "A"}, {"b", "B"}, {"c", "C"}, {"x", "X"}, {"y", "Y"},
-            {"jump", "Jump (B)"}, {"spindash", "Spin Dash (hold to wind)"}, {"roll", "Roll / Crouch (Down)"},
+            : QStringList{"up", "down", "left", "right", "select", "start", "a", "b", "x", "y", "l", "r",
+                          "fastforward", "rewind"};
+        const QHash<QString, QString> labels{{"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"},
             {"select", "Select"}, {"start", "Start"}, {"up", "Up"}, {"down", "Down"},
             {"left", "Left"}, {"right", "Right"}, {"l", "L shoulder"}, {"r", "R shoulder"},
             {"fastforward", "Fast forward (hold)"}, {"rewind", "Rewind timeline"}};
@@ -7214,9 +7156,8 @@ private:
                                   "Left shoulder", "Right shoulder", "D-pad up", "D-pad down", "D-pad left", "D-pad right"};
         QStringList values{"a", "b", "x", "y", "back", "start", "leftshoulder", "rightshoulder",
                            "dpup", "dpdown", "dpleft", "dpright"};
-        if (!nes && !genesis) values = {"A", "B", "X", "Y", "Back", "Start", "Lb", "Rb",
-                                        "DpadUp", "DpadDown", "DpadLeft", "DpadRight"};
-        const QString consolePrefix = nes ? QStringLiteral("NES") : genesis ? QStringLiteral("Genesis") : QStringLiteral("SNES");
+        if (!nes) values = {"A", "B", "X", "Y", "Back", "Start", "Lb", "Rb",
+                            "DpadUp", "DpadDown", "DpadLeft", "DpadRight"};
         QHash<QString, QComboBox*> selectors;
         for (const QString& action : actions) {
             auto* selector = new QComboBox;
@@ -7228,12 +7169,6 @@ private:
                     selector->addItem("R1 (RB)", "rightshoulder");
                     selector->addItem("Back + R3", "back+rightstick");
                     selector->addItem("None", "none");
-                } else if (genesis) {
-                    selector->addItem("L2 (trigger) [default]", "lefttrigger");
-                    selector->addItem("R2 (trigger)", "righttrigger");
-                    selector->addItem("L1 (LB)", "leftshoulder");
-                    selector->addItem("R1 (RB)", "rightshoulder");
-                    selector->addItem("None (Back + R3 only)", "none");
                 } else {
                     selector->addItem("L2 (trigger) [default]", "L2");
                     selector->addItem("R2 (trigger)", "R2");
@@ -7245,35 +7180,27 @@ private:
                 for (int i = 0; i < values.size(); ++i) selector->addItem(displayOptions.at(i), values.at(i));
                 if (nes && action == QStringLiteral("a")) selector->addItem("A + B (default)", "a,b");
                 if (nes && action == QStringLiteral("b")) selector->addItem("X + Y (default)", "x,y");
-                if (genesis && (action == QStringLiteral("a") || action == QStringLiteral("c") ||
-                                action == QStringLiteral("spindash") || action == QStringLiteral("roll"))) {
-                    selector->addItem("None (unbound)", "none");
-                }
                 if (action == QStringLiteral("fastforward")) {
                     // The analog triggers are the natural hold-to-speed-up input;
                     // they are only offered here so a seat input keeps its own list.
-                    if (genesis) {
-                        selector->addItem("R2 (trigger)", "righttrigger");
-                        selector->addItem("L2 (trigger)", "lefttrigger");
-                    } else {
-                        selector->addItem("R2 (trigger)", "R2");
-                        selector->addItem("L2 (trigger)", "L2");
-                    }
+                    selector->addItem("R2 (trigger)", "R2");
+                    selector->addItem("L2 (trigger)", "L2");
                     selector->addItem("None", "none");
                 }
             }
-            const QString key = QStringLiteral("controller/") + consolePrefix.toLower() + QStringLiteral("/") + action;
-            const QString current = QSettings().value(key, controllerMappingValue(consolePrefix, action)).toString();
+            const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
+            const QString current = QSettings().value(key, controllerMappingValue(console, action)).toString();
             const int index = selector->findData(current);
             selector->setCurrentIndex(index >= 0 ? index : 0);
             selectors.insert(action, selector);
-            form->addRow(consolePrefix + QLatin1Char(' ') + labels.value(action), selector);
+            form->addRow((nes ? QStringLiteral("NES ") : QStringLiteral("SNES ")) + labels.value(action), selector);
         }
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         auto* reset = buttons->addButton("Restore defaults", QDialogButtonBox::ResetRole);
-        connect(reset, &QPushButton::clicked, &dialog, [selectors, actions, consolePrefix] {
+        connect(reset, &QPushButton::clicked, &dialog, [selectors, actions, nes] {
+            const QString consoleName = nes ? QStringLiteral("NES") : QStringLiteral("SNES");
             for (const QString& action : actions) {
-                const int index = selectors.value(action)->findData(defaultControllerMappingValue(consolePrefix, action));
+                const int index = selectors.value(action)->findData(defaultControllerMappingValue(consoleName, action));
                 if (index >= 0) selectors.value(action)->setCurrentIndex(index);
             }
         });
@@ -7283,7 +7210,7 @@ private:
         if (dialog.exec() != QDialog::Accepted) return;
         QSettings settings;
         for (const QString& action : actions) {
-            const QString key = QStringLiteral("controller/") + consolePrefix.toLower() + QStringLiteral("/") + action;
+            const QString key = QStringLiteral("controller/") + (nes ? QStringLiteral("nes/") : QStringLiteral("snes/")) + action;
             settings.setValue(key, selectors.value(action)->currentData().toString());
         }
         settings.sync();
@@ -7570,17 +7497,6 @@ private:
         snesRow->addWidget(snesRemap);
         connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
         snesCard->addLayout(snesRow);
-
-        auto* genesisCard = makeCard(controlsPage, "GENESIS / SONIC CONTROLLER",
-            "Single Jump button (A / X key), Spin Dash wind-up (B / Z key), Roll / Crouch (X / C key), plus L2 Rewind and R2 Fast Forward.");
-        auto* genesisRow = new QHBoxLayout;
-        genesisRow->setSpacing(12);
-        genesisRow->addWidget(makeHint("Changes apply the next time a Genesis game starts (extra Genesis A/C jump buttons default to unbound)."), 1);
-        auto* genesisRemap = new QPushButton("GENESIS BUTTON REMAPPING…");
-        genesisRemap->setObjectName("secondary");
-        genesisRow->addWidget(genesisRemap);
-        connect(genesisRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("Genesis")); });
-        genesisCard->addLayout(genesisRow);
         controlsPage->addStretch();
 
         // ── 4. Twitch ─────────────────────────────────────────────────────────
@@ -7962,11 +7878,26 @@ private:
         updateOutdatedButton_->setMinimumHeight(36);
         updateOutdatedButton_->setToolTip("Rebuild all installed games whose existing executable has an outdated runner version.");
         connect(updateOutdatedButton_, &QPushButton::clicked, this, [this] { startUpdateOutdated(); });
-        buildAllNativeButton_ = new QPushButton("BUILD ALL");
+        buildAllNativeButton_ = new QToolButton;
         buildAllNativeButton_->setObjectName("secondary");
+        buildAllNativeButton_->setText("BUILD ALL");
+        buildAllNativeButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        buildAllNativeButton_->setPopupMode(QToolButton::MenuButtonPopup);
         buildAllNativeButton_->setMinimumHeight(36);
-        buildAllNativeButton_->setToolTip("Build or rebuild all installed games in the library.");
-        connect(buildAllNativeButton_, &QPushButton::clicked, this, [this] { startBuildAllNative(); });
+        buildAllNativeButton_->setToolTip("Build or rebuild all installed games, or open the dropdown to build only missing executables.");
+        buildAllNativeButton_->setStyleSheet(
+            "QToolButton{background:#344960;color:#c5f36b;border:0;padding:8px 26px 8px 14px;font-size:12px;font-weight:700;min-height:36px;}"
+            " QToolButton:hover{background:#405c73;}"
+            " QToolButton:disabled{color:#6d7d8f;background:#263647;}"
+            " QToolButton::menu-button{background:#2b3d52;border-left:1px solid #415973;width:20px;}"
+            " QToolButton::menu-button:hover{background:#405c73;}");
+        connect(buildAllNativeButton_, &QToolButton::clicked, this, [this] { startBuildAllNative(); });
+        auto* buildMenu = new QMenu(buildAllNativeButton_);
+        buildAllAction_ = buildMenu->addAction("Build All");
+        buildMissingAction_ = buildMenu->addAction("Build Missing");
+        buildAllNativeButton_->setMenu(buildMenu);
+        connect(buildAllAction_, &QAction::triggered, this, [this] { startBuildAllNative(); });
+        connect(buildMissingAction_, &QAction::triggered, this, [this] { startBuildMissingNative(); });
         auto* import = new QToolButton;
         import->setText("＋  ADD ROMS");
         import->setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -9698,10 +9629,20 @@ private:
         return outdated;
     }
 
+    int countMissingBuilds() const {
+        int missing = 0;
+        for (const auto& game : games_) {
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            if (!hasExecutable) ++missing;
+        }
+        return missing;
+    }
+
     void updateBuildButtonsState() {
         if (shuttingDown_ || updatingBuildButtons_) return;
         updatingBuildButtons_ = true;
         const int outdated = countOutdatedBuilds();
+        const int missing = countMissingBuilds();
         const int active = compileManager_ ? compileManager_->activeCount() : static_cast<int>(buildAllActive_);
         const int queued = static_cast<int>(buildQueue_.size());
         const int totalBusy = active + queued;
@@ -9719,6 +9660,15 @@ private:
         }
         if (buildAllNativeButton_) {
             buildAllNativeButton_->setEnabled(!games_.empty());
+        }
+        if (buildAllAction_) {
+            buildAllAction_->setEnabled(!games_.empty());
+        }
+        if (buildMissingAction_) {
+            buildMissingAction_->setText(missing > 0
+                ? QString("Build Missing (%1)").arg(missing)
+                : QStringLiteral("Build Missing"));
+            buildMissingAction_->setEnabled(missing > 0);
         }
         updatingBuildButtons_ = false;
     }
@@ -10462,6 +10412,54 @@ private:
         if (answer != QMessageBox::Yes) return;
         batchSummaryPending_ = true;
         for (const auto& id : outdatedIds) {
+            if (compileManager_ && compileManager_->isGameBuilding(id)) continue;
+            if (isGameQueuedForBuild(id)) continue;
+            buildQueue_.push_back({id, false});
+        }
+        ensureCompileManager()->showAndRaise();
+        pumpBuildQueue();
+    }
+    void startBuildMissingNative() {
+        std::vector<std::string> missingIds;
+        bool includesSnes = false;
+        bool includesGenesis = false;
+        for (const auto& game : games_) {
+            const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
+            if (!hasExecutable) {
+                missingIds.push_back(game.id);
+                if (game.console == "SNES") includesSnes = true;
+                else if (game.console == "Genesis") includesGenesis = true;
+            }
+        }
+        if (missingIds.empty()) return;
+#ifdef Q_OS_WIN
+        const QStringList missingTools = missingWindowsBuildToolLinks(includesSnes, includesGenesis);
+        if (!missingTools.isEmpty()) {
+            if (!nativeBuildWorkerMode_) {
+                launchWindowsNativeBuildSetup(QString(), true, includesSnes, false, includesGenesis);
+                return;
+            }
+            showWindowsBuildToolsDialog(missingTools);
+            return;
+        }
+#else
+        Q_UNUSED(includesSnes);
+        Q_UNUSED(includesGenesis);
+        if (findCMakeExecutable().isEmpty()) {
+            QMessageBox::warning(this, "CMake is required",
+                "Build Missing cannot start because CMake was not found on PATH. Install CMake and a C++ toolchain, then retry.");
+            return;
+        }
+#endif
+        const auto answer = QMessageBox::question(this, "Build missing native games",
+            QString("Build %1 missing native game%2 (up to %3 simultaneously)? Each build can take several minutes.")
+                .arg(missingIds.size())
+                .arg(missingIds.size() == 1 ? QStringLiteral("") : QStringLiteral("s"))
+                .arg(maxSimultaneousBuilds_),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) return;
+        batchSummaryPending_ = true;
+        for (const auto& id : missingIds) {
             if (compileManager_ && compileManager_->isGameBuilding(id)) continue;
             if (isGameQueuedForBuild(id)) continue;
             buildQueue_.push_back({id, false});
@@ -12218,7 +12216,9 @@ private:
     QToolButton* presetsButton_ = nullptr;
     QPushButton* compileWindowButton_ = nullptr;
     QPushButton* updateOutdatedButton_ = nullptr;
-    QPushButton* buildAllNativeButton_ = nullptr;
+    QToolButton* buildAllNativeButton_ = nullptr;
+    QAction* buildAllAction_ = nullptr;
+    QAction* buildMissingAction_ = nullptr;
     QPointer<CompileManagerWindow> compileManager_;
     std::deque<QueuedBuild> buildQueue_;
     QStringList buildAllFailures_;
