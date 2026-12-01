@@ -85,4 +85,13 @@ bool isSonicTitle(std::string_view title);
 int sonicStageCount(std::string_view title);
 const SonicStageSpec* sonicStageFor(std::string_view title, int gameLevel);
 
+struct SuperBombermanStageSpec {
+    std::uint8_t stageId = 0;
+    const char* name = "";
+};
+
+bool isSuperBombermanTitle(std::string_view title);
+int superBombermanStageCount(std::string_view title);
+const SuperBombermanStageSpec* superBombermanStageFor(std::string_view title, int gameLevel);
+
 } // namespace rr

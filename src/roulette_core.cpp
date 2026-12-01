@@ -224,6 +224,8 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             gameLevel = chooseBiasedLevel(119, 12.0, rampProgress, rng);
         } else if (const int count = sonicStageCount(games[gameIndex].title); count > 0) {
             gameLevel = chooseBiasedLevel(count - 1, std::max(2.0, count * 0.2), rampProgress, rng);
+        } else if (const int count = superBombermanStageCount(games[gameIndex].title); count > 0) {
+            gameLevel = chooseBiasedLevel(count - 1, std::max(4.0, count * 0.16), rampProgress, rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});
@@ -346,6 +348,123 @@ std::pair<const SonicStageSpec*, int> sonicTableFor(std::string_view title) {
     if (title == "Sonic 3 & Knuckles") return {kSonic3AndKnucklesStages, static_cast<int>(std::size(kSonic3AndKnucklesStages))};
     return {nullptr, 0};
 }
+
+constexpr SuperBombermanStageSpec kSb1Stages[] = {
+    {0x00, "World 1-1"}, {0x01, "World 1-2"}, {0x02, "World 1-3"}, {0x03, "World 1-4"},
+    {0x04, "World 1-5"}, {0x05, "World 1-6"}, {0x06, "World 1-7"}, {0x07, "World 1-8 (Boss)"},
+    {0x08, "World 2-1"}, {0x09, "World 2-2"}, {0x0A, "World 2-3"}, {0x0B, "World 2-4"},
+    {0x0C, "World 2-5"}, {0x0D, "World 2-6"}, {0x0E, "World 2-7"}, {0x0F, "World 2-8 (Boss)"},
+    {0x10, "World 3-1"}, {0x11, "World 3-2"}, {0x12, "World 3-3"}, {0x13, "World 3-4"},
+    {0x14, "World 3-5"}, {0x15, "World 3-6"}, {0x16, "World 3-7"}, {0x17, "World 3-8 (Boss)"},
+    {0x18, "World 4-1"}, {0x19, "World 4-2"}, {0x1A, "World 4-3"}, {0x1B, "World 4-4"},
+    {0x1C, "World 4-5"}, {0x1D, "World 4-6"}, {0x1E, "World 4-7"}, {0x1F, "World 4-8 (Boss)"},
+    {0x20, "World 5-1"}, {0x21, "World 5-2"}, {0x22, "World 5-3"}, {0x23, "World 5-4"},
+    {0x24, "World 5-5"}, {0x25, "World 5-6"}, {0x26, "World 5-7"}, {0x27, "World 5-8 (Boss)"},
+    {0x28, "World 6-1"}, {0x29, "World 6-2"}, {0x2A, "World 6-3"}, {0x2B, "World 6-4"},
+    {0x2C, "World 6-5"}, {0x2D, "World 6-6"}, {0x2E, "World 6-7"}, {0x2F, "World 6-8 (Final Boss)"},
+};
+
+constexpr SuperBombermanStageSpec kSb2Stages[] = {
+    {0x10, "World 1-1"}, {0x11, "World 1-2"}, {0x12, "World 1-3"}, {0x13, "World 1-4"},
+    {0x14, "World 1-5"}, {0x15, "World 1-6"}, {0x16, "World 1-7"}, {0x17, "World 1-8 (Boss)"},
+    {0x20, "World 2-1"}, {0x21, "World 2-2"}, {0x22, "World 2-3"}, {0x23, "World 2-4"},
+    {0x24, "World 2-5"}, {0x25, "World 2-6"}, {0x26, "World 2-7"}, {0x27, "World 2-8 (Boss)"},
+    {0x30, "World 3-1"}, {0x31, "World 3-2"}, {0x32, "World 3-3"}, {0x33, "World 3-4"},
+    {0x34, "World 3-5"}, {0x35, "World 3-6"}, {0x36, "World 3-7"}, {0x37, "World 3-8 (Boss)"},
+    {0x40, "World 4-1"}, {0x41, "World 4-2"}, {0x42, "World 4-3"}, {0x43, "World 4-4"},
+    {0x44, "World 4-5"}, {0x45, "World 4-6"}, {0x46, "World 4-7"}, {0x47, "World 4-8 (Boss)"},
+    {0x50, "World 5-1"}, {0x51, "World 5-2"}, {0x52, "World 5-3"}, {0x53, "World 5-4"},
+    {0x54, "World 5-5"}, {0x55, "World 5-6"}, {0x56, "World 5-7"}, {0x57, "World 5-8 (Final Boss)"},
+};
+
+constexpr SuperBombermanStageSpec kSb3Stages[] = {
+    // World 1 (0x0B..0x11)
+    {0x0B, "World 1-1"}, {0x0C, "World 1-2"}, {0x0D, "World 1-3"}, {0x0E, "World 1-4"},
+    {0x0F, "World 1-5"}, {0x10, "World 1-6"}, {0x11, "World 1-7 (Boss)"},
+    // World 2 (0x12..0x1A)
+    {0x12, "World 2-1"}, {0x13, "World 2-2"}, {0x14, "World 2-3"}, {0x15, "World 2-4"},
+    {0x16, "World 2-5"}, {0x17, "World 2-6"}, {0x18, "World 2-7"}, {0x19, "World 2-8"},
+    {0x1A, "World 2-9 (Boss)"},
+    // World 3 (0x1B..0x24)
+    {0x1B, "World 3-1"}, {0x1C, "World 3-2"}, {0x1D, "World 3-3"}, {0x1E, "World 3-4"},
+    {0x1F, "World 3-5"}, {0x20, "World 3-6"}, {0x21, "World 3-7"}, {0x22, "World 3-8"},
+    {0x23, "World 3-9"}, {0x24, "World 3-10 (Boss)"},
+    // World 4 (0x25..0x30)
+    {0x25, "World 4-1"}, {0x26, "World 4-2"}, {0x27, "World 4-3"}, {0x28, "World 4-4"},
+    {0x29, "World 4-5"}, {0x2A, "World 4-6"}, {0x2B, "World 4-7"}, {0x2C, "World 4-8"},
+    {0x2D, "World 4-9"}, {0x2E, "World 4-10"}, {0x2F, "World 4-11"}, {0x30, "World 4-12 (Boss)"},
+    // World 5 (0x31..0x3E)
+    {0x31, "World 5-1"}, {0x32, "World 5-2"}, {0x33, "World 5-3"}, {0x34, "World 5-4"},
+    {0x35, "World 5-5"}, {0x36, "World 5-6"}, {0x37, "World 5-7"}, {0x38, "World 5-8"},
+    {0x39, "World 5-9"}, {0x3A, "World 5-10"}, {0x3B, "World 5-11"}, {0x3C, "World 5-12"},
+    {0x3D, "World 5-13"}, {0x3E, "World 5-14 (Boss)"},
+    // World 6 (0x3F..0x46)
+    {0x3F, "World 6-1"}, {0x40, "World 6-2"}, {0x41, "World 6-3"}, {0x42, "World 6-4"},
+    {0x43, "World 6-5"}, {0x44, "World 6-6"}, {0x45, "World 6-7"}, {0x46, "World 6-8 (Final Boss)"},
+};
+
+constexpr SuperBombermanStageSpec kSb4Stages[] = {
+    // World 1 (0x00..0x07)
+    {0x00, "World 1-1"}, {0x01, "World 1-2"}, {0x02, "World 1-3"}, {0x03, "World 1-4"},
+    {0x04, "World 1-5"}, {0x05, "World 1-6"}, {0x06, "World 1-7 (Mid-Boss)"}, {0x07, "World 1-8 (Boss)"},
+    // World 2 (0x08..0x0F)
+    {0x08, "World 2-1"}, {0x09, "World 2-2"}, {0x0A, "World 2-3"}, {0x0B, "World 2-4"},
+    {0x0C, "World 2-5"}, {0x0D, "World 2-6"}, {0x0E, "World 2-7 (Mid-Boss)"}, {0x0F, "World 2-8 (Boss)"},
+    // World 3 (0x10..0x17)
+    {0x10, "World 3-1"}, {0x11, "World 3-2"}, {0x12, "World 3-3"}, {0x13, "World 3-4"},
+    {0x14, "World 3-5"}, {0x15, "World 3-6"}, {0x16, "World 3-7 (Mid-Boss)"}, {0x17, "World 3-8 (Boss)"},
+    // World 4 (0x18..0x1F)
+    {0x18, "World 4-1"}, {0x19, "World 4-2"}, {0x1A, "World 4-3"}, {0x1B, "World 4-4"},
+    {0x1C, "World 4-5"}, {0x1D, "World 4-6"}, {0x1E, "World 4-7 (Mid-Boss)"}, {0x1F, "World 4-8 (Boss)"},
+    // World 5 (0x20..0x25)
+    {0x20, "World 5-1"}, {0x21, "World 5-2"}, {0x22, "World 5-3"}, {0x23, "World 5-4"},
+    {0x24, "World 5-5 (Mid-Boss)"}, {0x25, "World 5-6 (Final Boss)"},
+};
+
+constexpr SuperBombermanStageSpec kSb5Stages[] = {
+    // Zone 1 (16 stages: 0x0D..0x1B, 0x67)
+    {0x0D, "Zone 1-01"}, {0x0E, "Zone 1-02"}, {0x0F, "Zone 1-03"}, {0x10, "Zone 1-04"},
+    {0x11, "Zone 1-05"}, {0x12, "Zone 1-06"}, {0x13, "Zone 1-07"}, {0x14, "Zone 1-08"},
+    {0x15, "Zone 1-09"}, {0x16, "Zone 1-10"}, {0x17, "Zone 1-11"}, {0x18, "Zone 1-12"},
+    {0x19, "Zone 1-13"}, {0x1A, "Zone 1-14"}, {0x1B, "Zone 1-15"}, {0x67, "Zone 1-Boss"},
+    // Zone 2 (17 stages: 0x1C..0x2A, 0x68..0x69)
+    {0x1C, "Zone 2-01"}, {0x1D, "Zone 2-02"}, {0x1E, "Zone 2-03"}, {0x1F, "Zone 2-04"},
+    {0x20, "Zone 2-05"}, {0x21, "Zone 2-06"}, {0x22, "Zone 2-07"}, {0x23, "Zone 2-08"},
+    {0x24, "Zone 2-09"}, {0x25, "Zone 2-10"}, {0x26, "Zone 2-11"}, {0x27, "Zone 2-12"},
+    {0x28, "Zone 2-13"}, {0x29, "Zone 2-14"}, {0x2A, "Zone 2-15"},
+    {0x68, "Zone 2-Boss A"}, {0x69, "Zone 2-Boss B"},
+    // Zone 3 (17 stages: 0x2B..0x39, 0x6A..0x6B)
+    {0x2B, "Zone 3-01"}, {0x2C, "Zone 3-02"}, {0x2D, "Zone 3-03"}, {0x2E, "Zone 3-04"},
+    {0x2F, "Zone 3-05"}, {0x30, "Zone 3-06"}, {0x31, "Zone 3-07"}, {0x32, "Zone 3-08"},
+    {0x33, "Zone 3-09"}, {0x34, "Zone 3-10"}, {0x35, "Zone 3-11"}, {0x36, "Zone 3-12"},
+    {0x37, "Zone 3-13"}, {0x38, "Zone 3-14"}, {0x39, "Zone 3-15"},
+    {0x6A, "Zone 3-Boss A"}, {0x6B, "Zone 3-Boss B"},
+    // Zone 4 (18 stages: 0x3A..0x48, 0x6C..0x6E)
+    {0x3A, "Zone 4-01"}, {0x3B, "Zone 4-02"}, {0x3C, "Zone 4-03"}, {0x3D, "Zone 4-04"},
+    {0x3E, "Zone 4-05"}, {0x3F, "Zone 4-06"}, {0x40, "Zone 4-07"}, {0x41, "Zone 4-08"},
+    {0x42, "Zone 4-09"}, {0x43, "Zone 4-10"}, {0x44, "Zone 4-11"}, {0x45, "Zone 4-12"},
+    {0x46, "Zone 4-13"}, {0x47, "Zone 4-14"}, {0x48, "Zone 4-15"},
+    {0x6C, "Zone 4-Boss A"}, {0x6D, "Zone 4-Boss B"}, {0x6E, "Zone 4-Boss C"},
+    // Zone 5 (32 stages: 0x49..0x66, 0x6F..0x70)
+    {0x49, "Zone 5-01"}, {0x4A, "Zone 5-02"}, {0x4B, "Zone 5-03"}, {0x4C, "Zone 5-04"},
+    {0x4D, "Zone 5-05"}, {0x4E, "Zone 5-06"}, {0x4F, "Zone 5-07"}, {0x50, "Zone 5-08"},
+    {0x51, "Zone 5-09"}, {0x52, "Zone 5-10"}, {0x53, "Zone 5-11"}, {0x54, "Zone 5-12"},
+    {0x55, "Zone 5-13"}, {0x56, "Zone 5-14"}, {0x57, "Zone 5-15"}, {0x58, "Zone 5-16"},
+    {0x59, "Zone 5-17"}, {0x5A, "Zone 5-18"}, {0x5B, "Zone 5-19"}, {0x5C, "Zone 5-20"},
+    {0x5D, "Zone 5-21"}, {0x5E, "Zone 5-22"}, {0x5F, "Zone 5-23"}, {0x60, "Zone 5-24"},
+    {0x61, "Zone 5-25"}, {0x62, "Zone 5-26"}, {0x63, "Zone 5-27"}, {0x64, "Zone 5-28"},
+    {0x65, "Zone 5-29"}, {0x66, "Zone 5-30"},
+    {0x6F, "Zone 5-Boss A"}, {0x70, "Zone 5-Boss B"},
+};
+
+std::pair<const SuperBombermanStageSpec*, int> superBombermanTableFor(std::string_view title) {
+    if (title == "Super Bomberman") return {kSb1Stages, static_cast<int>(std::size(kSb1Stages))};
+    if (title == "Super Bomberman 2") return {kSb2Stages, static_cast<int>(std::size(kSb2Stages))};
+    if (title == "Super Bomberman 3") return {kSb3Stages, static_cast<int>(std::size(kSb3Stages))};
+    if (title == "Super Bomberman 4") return {kSb4Stages, static_cast<int>(std::size(kSb4Stages))};
+    if (title == "Super Bomberman 5") return {kSb5Stages, static_cast<int>(std::size(kSb5Stages))};
+    return {nullptr, 0};
+}
 } // namespace
 
 bool isSonicTitle(std::string_view title) {
@@ -358,6 +477,20 @@ int sonicStageCount(std::string_view title) {
 
 const SonicStageSpec* sonicStageFor(std::string_view title, int gameLevel) {
     const auto [table, count] = sonicTableFor(title);
+    if (!table || gameLevel < 0 || gameLevel >= count) return nullptr;
+    return &table[gameLevel];
+}
+
+bool isSuperBombermanTitle(std::string_view title) {
+    return superBombermanTableFor(title).first != nullptr;
+}
+
+int superBombermanStageCount(std::string_view title) {
+    return superBombermanTableFor(title).second;
+}
+
+const SuperBombermanStageSpec* superBombermanStageFor(std::string_view title, int gameLevel) {
+    const auto [table, count] = superBombermanTableFor(title);
     if (!table || gameLevel < 0 || gameLevel >= count) return nullptr;
     return &table[gameLevel];
 }

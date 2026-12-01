@@ -161,9 +161,14 @@ std::optional<std::string> rr::patchRunnerBackgroundControllerInput(std::string_
         "     * input for an unfocused application unless told otherwise. */\n"
         "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
     constexpr std::string_view replacement =
-        "    /* The launcher run panel can stay above this window. Force SDL to keep\n"
-        "     * gamepad events available even while the native game is unfocused. */\n"
-        "    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);";
+        "    /* Retro Roulette defaults to keeping gamepad input active behind the\n"
+        "     * run panel, while allowing Settings -> Controls to disable background\n"
+        "     * controller input via RR_ALLOW_BACKGROUND_INPUT=0. */\n"
+        "    {\n"
+        "        const char *bg_env = getenv(\"RR_ALLOW_BACKGROUND_INPUT\");\n"
+        "        const char *bg_val = (bg_env && bg_env[0] == '0' && bg_env[1] == '\\0') ? \"0\" : \"1\";\n"
+        "        SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, bg_val, SDL_HINT_OVERRIDE);\n"
+        "    }";
     const std::size_t at = source.find(original);
     if (at == std::string_view::npos || source.find(original, at + original.size()) != std::string_view::npos)
         return std::nullopt;

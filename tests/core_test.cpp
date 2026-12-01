@@ -431,7 +431,8 @@ int main() {
         "    if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\");";
     const auto patchedController = rr::patchRunnerBackgroundControllerInput(runnerControllerFixture);
     check(patchedController.has_value());
-    check(patchedController->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, \"1\", SDL_HINT_OVERRIDE);") != std::string::npos);
+    check(patchedController->find("RR_ALLOW_BACKGROUND_INPUT") != std::string::npos);
+    check(patchedController->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, bg_val, SDL_HINT_OVERRIDE);") != std::string::npos);
     check(patchedController->find("if (s_hidden)") == std::string::npos);
     check(!rr::patchRunnerBackgroundControllerInput("different upstream source"));
     const std::string windowInputFixture =
@@ -682,9 +683,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 26);
-    check(catalogTitles.size() == 26);
-    check(snesCatalogEntries == 4);
+    check(rr::supportedRoms().size() == 31);
+    check(catalogTitles.size() == 31);
+    check(snesCatalogEntries == 9);
     check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
@@ -1521,6 +1522,48 @@ int main() {
                     const auto* match = rr::findSupportedRom(bytes.size(), "", crc);
                     check(match && match->gameTitle == item.title);
                 }
+            }
+        }
+
+        // Super Bomberman 1-5 (SNES): catalog lookup, stage tables, and deterministic sampling.
+        {
+            struct SbExpectation {
+                const char* title;
+                std::size_t fileSize;
+                const char* sha1;
+                std::uint32_t crc32;
+                int expectedCount;
+                std::uint8_t firstId;
+                std::uint8_t lastId;
+            };
+            const SbExpectation expected[] = {
+                {"Super Bomberman", 524288, "5b99127cb3c60c5ebce11d9b91bd09914ebc53f2", 0x63A8E2C6u, 48, 0x00, 0x2F},
+                {"Super Bomberman 2", 1048576, "14e4d0b3d00fd04f996eea86daa485a35e501853", 0x9C1F11E4u, 40, 0x10, 0x57},
+                {"Super Bomberman 3", 1572864, "cf2d907848a4619b4aea0ef61526a4c44a82f905", 0x9ECB0FE6u, 60, 0x0B, 0x46},
+                {"Super Bomberman 4", 2097152, "ff580e5a990b1eb4026fdc3669ec6f4a750b6309", 0x3BBAEB19u, 38, 0x00, 0x25},
+                {"Super Bomberman 5", 2097152, "e2dd2f062d3b41f7550fdbc5f7e2b7d0c8ac684c", 0x06B1F0F5u, 100, 0x0D, 0x70},
+            };
+            std::vector<rr::Game> sbGames;
+            for (const auto& item : expected) {
+                check(rr::isSuperBombermanTitle(item.title));
+                check(rr::superBombermanStageCount(item.title) == item.expectedCount);
+                const auto* first = rr::superBombermanStageFor(item.title, 0);
+                const auto* last = rr::superBombermanStageFor(item.title, item.expectedCount - 1);
+                check(first && first->stageId == item.firstId);
+                check(last && last->stageId == item.lastId);
+                check(rr::superBombermanStageFor(item.title, -1) == nullptr);
+                check(rr::superBombermanStageFor(item.title, item.expectedCount) == nullptr);
+                const auto* rom = rr::findSupportedRom(item.fileSize, item.sha1, item.crc32);
+                check(rom && rom->gameTitle == item.title && rom->console == "SNES");
+                sbGames.push_back({item.title, item.title, "SNES", 3, "", "", ""});
+            }
+            check(!rr::isSuperBombermanTitle("Super Mario World"));
+            const auto sbRun = rr::makeRun(sbGames, {0, 1, 2, 3, 4}, 25, "sb-seed");
+            check(sbRun.size() == 25);
+            for (const auto& st : sbRun) {
+                const auto& title = sbGames[st.gameIndex].title;
+                check(st.gameLevel >= 0 && st.gameLevel < rr::superBombermanStageCount(title));
+                check(rr::superBombermanStageFor(title, st.gameLevel) != nullptr);
             }
         }
     }
