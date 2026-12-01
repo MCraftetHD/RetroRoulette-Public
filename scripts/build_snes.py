@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-57"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-58"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7748,11 +7748,11 @@ static void rr_tmnt4_step(void) {
   if (!s_rr_tmnt4.enabled && !rr_tmnt4_diag()) return;
   if (!g_snes || !g_snes->ram) return;
   s_rr_tmnt4.field++;
-  if (!s_rr_tmnt4.filter_set) {
+  if (s_rr_tmnt4.enabled && !s_rr_tmnt4.filter_set) {
     s_rr_tmnt4.filter_set = true;
     g_rr_host_store_filter = rr_tmnt4_store_filter;
   }
-  if (!s_rr_tmnt4.load_set) {
+  if (s_rr_tmnt4.enabled && !s_rr_tmnt4.load_set) {
     s_rr_tmnt4.load_set = true;
     g_rr_host_load_filter = rr_tmnt4_load_filter;
   }
@@ -8182,7 +8182,7 @@ static void rr_sb1_load(void) {
 uint32 rr_sb1_boot_press(void) {
   rr_sb1_load();
   if (!s_rr_sb1.enabled || s_rr_sb1.warped || s_rr_sb1.stage_entered) return 0u;
-  if (s_rr_sb1.field < 120ull) return 0u;
+  if (s_rr_sb1.field < 120ull || s_rr_sb1.field >= 2400ull) return 0u;
   return ((s_rr_sb1.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
@@ -8193,6 +8193,10 @@ static void rr_sb1_step(void) {
   if (!s_rr_sb1.warped &&
       g_snes->ram[0x00A4] == 0x31u && g_snes->ram[0x0D10] == 0x31u) {
     s_rr_sb1.saw_title = true;
+  }
+  if (!s_rr_sb1.warped && s_rr_sb1.saw_title &&
+      g_snes->ram[0x00A4] <= 0x2Fu && g_snes->ram[0x0D10] <= 0x2Fu) {
+    s_rr_sb1.stage_entered = true;
   }
   if (s_rr_sb1.warped && !s_rr_sb1.completed) {
     uint8 stg = g_snes->ram[0x00A4];
@@ -8262,7 +8266,7 @@ static void rr_sb2_load(void) {
 uint32 rr_sb2_boot_press(void) {
   rr_sb2_load();
   if (!s_rr_sb2.enabled || s_rr_sb2.warped || s_rr_sb2.stage_entered) return 0u;
-  if (s_rr_sb2.field < 120ull) return 0u;
+  if (s_rr_sb2.field < 120ull || s_rr_sb2.field >= 2400ull) return 0u;
   return ((s_rr_sb2.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
@@ -8336,7 +8340,7 @@ static void rr_sb3_load(void) {
 uint32 rr_sb3_boot_press(void) {
   rr_sb3_load();
   if (!s_rr_sb3.enabled || s_rr_sb3.warped || s_rr_sb3.stage_entered) return 0u;
-  if (s_rr_sb3.field < 120ull) return 0u;
+  if (s_rr_sb3.field < 120ull || s_rr_sb3.field >= 2400ull) return 0u;
   return ((s_rr_sb3.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
@@ -8413,7 +8417,7 @@ static void rr_sb4_load(void) {
 uint32 rr_sb4_boot_press(void) {
   rr_sb4_load();
   if (!s_rr_sb4.enabled || s_rr_sb4.warped || s_rr_sb4.stage_entered) return 0u;
-  if (s_rr_sb4.field < 120ull) return 0u;
+  if (s_rr_sb4.field < 120ull || s_rr_sb4.field >= 2400ull) return 0u;
   return ((s_rr_sb4.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
