@@ -969,6 +969,7 @@ WindowPlacementStore& windowPlacementStore() {
     return store;
 }
 
+#ifdef Q_OS_WIN
 QString normalizeConsoleWindowKey(const QString& console) {
     const QString lower = console.trimmed().toLower();
     if (lower == QLatin1String("nes") ||
@@ -978,6 +979,7 @@ QString normalizeConsoleWindowKey(const QString& console) {
     }
     return QStringLiteral("nes");
 }
+#endif
 
 WindowPositionMemory configuredWindowPositionMemory() {
     const int raw = QSettings().value("graphics/windowPositionMemory",
@@ -1034,6 +1036,7 @@ void saveRememberedWindowPos(const char* settingsKey, std::optional<QPoint>& ses
     }
 }
 
+#ifdef Q_OS_WIN
 ConsoleWindowPlacement loadRememberedConsoleWindowPlacement(const QString& console) {
     ConsoleWindowPlacement out;
     const auto mode = configuredWindowPositionMemory();
@@ -1073,6 +1076,7 @@ void saveRememberedConsoleWindowMaximized(const QString& console, bool maximized
         QSettings().setValue(QStringLiteral("windows/gameMax_%1").arg(key), maximized);
     }
 }
+#endif
 
 void clearRememberedWindowPositions(bool clearPersistent) {
     auto& store = windowPlacementStore();
@@ -3997,7 +4001,7 @@ private:
         megaManReadPending_ = true;
         megaManReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", addr}, {"len", len}});
     }
-    void armSonicCompletionMonitoring(const rr::Game& game, const StageEntry& stage, bool updateStatus) {
+    void armSonicCompletionMonitoring(const rr::Game& game, const rr::Stage& stage, bool updateStatus) {
         if (!rr::isSonicTitle(game.title) || stage.gameLevel < 0) return;
         if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
             sonicActiveTitle_ = qs(game.title);
