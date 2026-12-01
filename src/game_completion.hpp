@@ -759,7 +759,12 @@ public:
         prevMode_ = 0;
     }
 
-    bool observe(std::uint8_t rawGameMode, std::uint8_t zone, std::uint8_t act) {
+    bool isSonic1() const { return isSonic1_; }
+
+    bool observe(std::uint8_t rawGameMode,
+                 std::uint8_t zone,
+                 std::uint8_t act,
+                 bool sonic1ActClearActive = false) {
         if (completed_) return false;
         const std::uint8_t mode = static_cast<std::uint8_t>(rawGameMode & 0x7Fu);
         const std::uint16_t zoneAct =
@@ -804,6 +809,11 @@ public:
             if ((mode == 0x0Cu || mode == 0x10u) &&
                 (prevMode_ == 0x0Cu || prevMode_ == 0x10u) &&
                 zoneAct != startZoneAct_ && !isContinuationBoss) {
+                clearSignal = true;
+            } else if (!isFinalStage_ && sonic1ActClearActive &&
+                       mode == 0x0Cu && prevMode_ == 0x0Cu && zoneAct == startZoneAct_) {
+                // Sonic 1 GotThroughAct (Obj3A at $FFFFD5C0) runs the ~10 s bonus tally
+                // and post-tally wait before updating v_zone/v_act ($FFFE10/$FFFE11).
                 clearSignal = true;
             }
         } else {

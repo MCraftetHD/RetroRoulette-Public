@@ -19,4 +19,6 @@ std::optional<std::string> patchWindowInputControllerPassthrough(std::string_vie
 // Dump CPU RAM ($0000-$07FF) and cart/WRAM ($6000-$7FFF) to RR_MEM_DUMP_DIR/last-game-ram.txt
 // when the NES runner exits cleanly.
 std::optional<std::string> patchRunnerExitRamDump(std::string_view source);
+// Stretch the NES picture to fill its entire window (disable logical-size letterboxing and integer-scale borders).
+std::optional<std::string> patchRunnerFillWindow(std::string_view source);
 } // namespace rr

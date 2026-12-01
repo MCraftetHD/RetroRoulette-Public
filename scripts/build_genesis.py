@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v6"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v7"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -630,6 +630,86 @@ def stage_game_source(
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
 
+def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
+    text = main_c_path.read_text(encoding="utf-8")
+    if "/* retro-roulette-fill-window */" in text:
+        return
+
+    patched = text
+    # Stretch the Genesis frame across the entire game window instead of
+    # letterboxing via SDL_RenderSetLogicalSize / integer scaling.
+    min_size_re = re.compile(
+        r"SDL_SetWindowMinimumSize\s*\(\s*window\s*,\s*integer\s*\?\s*w\s*:\s*1\s*,\s*integer\s*\?\s*h\s*:\s*1\s*\)"
+    )
+    int_scale_re = re.compile(
+        r"SDL_RenderSetIntegerScale\s*\(\s*renderer\s*,\s*integer\s*\?\s*SDL_TRUE\s*:\s*SDL_FALSE\s*\)"
+    )
+    logical_re = re.compile(
+        r"SDL_RenderSetLogicalSize\s*\(\s*renderer\s*,\s*w\s*,\s*h\s*\)"
+    )
+
+    if not min_size_re.search(patched):
+        raise RuntimeError(f"Could not locate SDL_SetWindowMinimumSize in {main_c_path}")
+    if not int_scale_re.search(patched):
+        raise RuntimeError(f"Could not locate SDL_RenderSetIntegerScale in {main_c_path}")
+    if not logical_re.search(patched):
+        raise RuntimeError(f"Could not locate SDL_RenderSetLogicalSize(renderer, w, h) in {main_c_path}")
+
+    patched = min_size_re.sub("SDL_SetWindowMinimumSize(window, 1, 1)", patched, count=1)
+    patched = int_scale_re.sub("SDL_RenderSetIntegerScale(renderer, SDL_FALSE)", patched, count=1)
+    patched = logical_re.sub(
+        "/* retro-roulette-fill-window */ SDL_RenderSetLogicalSize(renderer, 0, 0)",
+        patched,
+        count=1,
+    )
+
+    overlay_re = re.compile(
+        r"logical_w\s*=\s*display_logical_width\s*\(\s*\)\s*;\s*logical_h\s*=\s*display_logical_height\s*\(\s*\)\s*;"
+    )
+    if overlay_re.search(patched):
+        patched = overlay_re.sub(
+            "SDL_GetRendererOutputSize(renderer, &logical_w, &logical_h);",
+            patched,
+            count=1,
+        )
+
+    main_c_path.write_text(patched, encoding="utf-8")
+
+
+def stage_engine_source(
+    engine_root: pathlib.Path,
+    staged_engine_root: pathlib.Path,
+    engine_ref: str,
+) -> None:
+    stamp_file = staged_engine_root / ".retro-roulette-genesis-engine-stamp"
+    expected_stamp = "\n".join([
+        _GENESIS_PATCH_REVISION,
+        engine_ref,
+        "fill-window-v1",
+    ]) + "\n"
+    if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
+        return
+
+    if staged_engine_root.exists():
+        rmtree_safe(staged_engine_root)
+
+    skip_dirs = {".git", "tests", "build"}
+
+    def ignore_entries(cur_dir: str, entries: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        cur_path = pathlib.Path(cur_dir)
+        for entry in entries:
+            lower = entry.lower()
+            is_dir = (cur_path / entry).is_dir()
+            if is_dir and (entry in skip_dirs or lower.startswith("build-")):
+                ignored.add(entry)
+        return ignored
+
+    shutil.copytree(engine_root, staged_engine_root, ignore=ignore_entries, symlinks=False)
+    patch_engine_main_c(staged_engine_root / "runner" / "main.c")
+    stamp_file.write_text(expected_stamp, encoding="utf-8")
+
+
 def main() -> int:
     configure_console_encoding()
     parser = argparse.ArgumentParser()
@@ -668,10 +748,12 @@ def main() -> int:
 
     projects_root.mkdir(parents=True, exist_ok=True)
     staged_root = projects_root / "src"
+    staged_engine_root = projects_root / "engine"
     build_root = projects_root / "b"
     rom_digest = sha256(rom)
 
     stage_game_source(game_source_root, staged_root, rom, rom_digest, args.engine_ref, config)
+    stage_engine_source(engine_root, staged_engine_root, args.engine_ref)
 
     cmake_cmd = [
         cmake,
@@ -679,7 +761,7 @@ def main() -> int:
         "-B", tool_path(build_root),
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_TESTING=OFF",
-        f"-DGENESIS_RECOMP_ROOT={tool_path(engine_root)}",
+        f"-DGENESIS_RECOMP_ROOT={tool_path(staged_engine_root)}",
         *config["cmake_args"],
     ]
     if config["pass_rom_path"]:
