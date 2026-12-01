@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v9"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v10"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -183,7 +183,7 @@ static void rr_genesis_apply_target_stage(void)
     {
         uint16_t demo_timer;
         if (mode != 0x04u ||
-            g_ram[0xB04A] == 0u ||
+            g_ram[0xB040] != 0x0Eu ||
             (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u ||
             (g_ram[0xF6F8] | g_ram[0xF6F9]) != 0u) {
             rr_genesis_prev_demo_timer = 0;
@@ -630,118 +630,10 @@ def stage_game_source(
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
 
-def patch_engine_gamepad_c(gamepad_c_path: pathlib.Path) -> None:
-    text = gamepad_c_path.read_text(encoding="utf-8")
-    if "/* retro-roulette-genesis-binds */" in text:
-        return
-
-    if "#include <stdio.h>" not in text:
-        raise RuntimeError(f"Could not locate #include <stdio.h> in {gamepad_c_path}")
-    include_additions = "#include <stdio.h>"
-    if "#include <stdlib.h>" not in text:
-        include_additions += "\n#include <stdlib.h>"
-    if "#include <string.h>" not in text:
-        include_additions += "\n#include <string.h>"
-    patched = text.replace("#include <stdio.h>", include_additions, 1)
-
-    shoulder_guard = (
-        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) &&\n"
-        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))"
-    )
-    shoulder_anchor_v1 = (
-        "        case SDL_CONTROLLERBUTTONDOWN:\n"
-        "            /* Quicksave / quickload taps from player 1's shoulders — only when\n"
-        "             * P1 is a 3-button pad (6-button uses LB/RB for Y/Z). */\n"
-        "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
-        "                g_input_map.p[0].pad_type != PAD_6BUTTON) {"
-    )
-    shoulder_anchor_v2 = (
-        "        case SDL_CONTROLLERBUTTONDOWN:\n"
-        "            /* Quicksave / quickload taps from player 1's shoulders — only when\n"
-        "             * P1 is a 3-button pad (6-button uses LB/RB for Y/Z). */\n"
-        "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0]) {"
-    )
-    if shoulder_anchor_v1 in patched:
-        patched = patched.replace(
-            shoulder_anchor_v1,
-            "        case SDL_CONTROLLERBUTTONDOWN:\n"
-            "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
-            "                g_input_map.p[0].pad_type != PAD_6BUTTON &&\n"
-            f"{shoulder_guard}) {{",
-            1,
-        )
-    elif shoulder_anchor_v2 in patched:
-        patched = patched.replace(
-            shoulder_anchor_v2,
-            "        case SDL_CONTROLLERBUTTONDOWN:\n"
-            "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
-            f"{shoulder_guard}) {{",
-            1,
-        )
-    else:
-        raise RuntimeError(f"Could not locate shoulder quicksave block in {gamepad_c_path}")
-
-    helper_prelude = """/* retro-roulette-genesis-binds */
-static int rr_genesis_bind_matches_btn(const char *spec, SDL_GameControllerButton target)
-{
-    if (!spec || !*spec || !strcmp(spec, "none")) return 0;
-    if (target == SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
-        return !strcmp(spec, "leftshoulder") || !strcmp(spec, "L1");
-    if (target == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)
-        return !strcmp(spec, "rightshoulder") || !strcmp(spec, "R1");
-    return 0;
-}
-
-static int rr_genesis_shoulder_claimed(SDL_GameControllerButton btn)
-{
-    const PlayerInput *pi = &g_input_map.p[0];
-    for (int b = 0; b < GB_X; b++) {
-        if (pi->pad[b].kind == GP_BIND_BUTTON && pi->pad[b].code == (int)btn)
-            return 1;
-    }
-    return rr_genesis_bind_matches_btn(getenv("RR_GENESIS_SPINDASH_PAD"), btn) ||
-           rr_genesis_bind_matches_btn(getenv("RR_GENESIS_ROLL_PAD"), btn) ||
-           rr_genesis_bind_matches_btn(getenv("RR_GENESIS_TURBO_PAD"), btn) ||
-           rr_genesis_bind_matches_btn(getenv("RR_GENESIS_REWIND_PAD"), btn);
-}
-
-int rr_genesis_pad_bind_held(const char *spec)
-{
-    SDL_GameController *c = s_pad[0];
-    if (!c || !spec || !*spec || !strcmp(spec, "none")) return 0;
-    if (!strcmp(spec, "lefttrigger") || !strcmp(spec, "L2"))
-        return SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 10000;
-    if (!strcmp(spec, "righttrigger") || !strcmp(spec, "R2"))
-        return SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 10000;
-    SDL_GameControllerButton btn = SDL_CONTROLLER_BUTTON_INVALID;
-    if      (!strcmp(spec, "a")) btn = SDL_CONTROLLER_BUTTON_A;
-    else if (!strcmp(spec, "b")) btn = SDL_CONTROLLER_BUTTON_B;
-    else if (!strcmp(spec, "x")) btn = SDL_CONTROLLER_BUTTON_X;
-    else if (!strcmp(spec, "y")) btn = SDL_CONTROLLER_BUTTON_Y;
-    else if (!strcmp(spec, "back")) btn = SDL_CONTROLLER_BUTTON_BACK;
-    else if (!strcmp(spec, "start")) btn = SDL_CONTROLLER_BUTTON_START;
-    else if (!strcmp(spec, "leftshoulder") || !strcmp(spec, "L1")) btn = SDL_CONTROLLER_BUTTON_LEFTSHOULDER;
-    else if (!strcmp(spec, "rightshoulder") || !strcmp(spec, "R1")) btn = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER;
-    else if (!strcmp(spec, "dpup")) btn = SDL_CONTROLLER_BUTTON_DPAD_UP;
-    else if (!strcmp(spec, "dpdown")) btn = SDL_CONTROLLER_BUTTON_DPAD_DOWN;
-    else if (!strcmp(spec, "dpleft")) btn = SDL_CONTROLLER_BUTTON_DPAD_LEFT;
-    else if (!strcmp(spec, "dpright")) btn = SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
-    return btn != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(c, btn);
-}
-"""
-    handle_anchor = "void gamepad_handle_event(const SDL_Event *ev)"
-    if handle_anchor not in patched:
-        raise RuntimeError(f"Could not locate gamepad_handle_event in {gamepad_c_path}")
-    patched = patched.replace(handle_anchor, helper_prelude + "\n" + handle_anchor, 1)
-    gamepad_c_path.write_text(patched, encoding="utf-8")
-
-
 def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
     text = main_c_path.read_text(encoding="utf-8")
-    if "/* retro-roulette-sonic-controls */" in text:
-        return
-
     patched = text
+
     if "/* retro-roulette-fill-window */" not in patched:
         # Stretch the Genesis frame across the entire game window instead of
         # letterboxing via SDL_RenderSetLogicalSize / integer scaling.
@@ -778,103 +670,22 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
                 count=1,
             )
 
-    collect_anchor = "static void collect_sim_input(GenesisSimInput *in)"
-    if collect_anchor not in patched:
-        raise RuntimeError(f"Could not locate collect_sim_input in {main_c_path}")
-
-    extra_helpers = """/* retro-roulette-sonic-controls */
-extern int rr_genesis_pad_bind_held(const char *spec);
-
-static const char *rr_genesis_env(const char *name, const char *fallback)
-{
-    const char *v = getenv(name);
-    return (v && *v) ? v : fallback;
-}
-
-static int rr_genesis_scancode_env(const char *name, int fallback)
-{
-    const char *v = getenv(name);
-    if (!v || !*v) return fallback;
-    return atoi(v);
-}
-
-static void rr_genesis_apply_extra_inputs(uint16_t *pad0)
-{
-    static int s_spindash_frames = 0;
-    if (!pad0 || input_gameplay_blocked()) {
-        s_spindash_frames = 0;
-        return;
-    }
-    const Uint8 *ks = SDL_GetKeyboardState(NULL);
-    const char *roll_pad = rr_genesis_env("RR_GENESIS_ROLL_PAD", "x");
-    const int roll_key = rr_genesis_scancode_env("RR_GENESIS_ROLL_KEY", SDL_SCANCODE_C);
-    if (rr_genesis_pad_bind_held(roll_pad) ||
-        (ks && roll_key > 0 && roll_key < SDL_NUM_SCANCODES && ks[roll_key])) {
-        *pad0 |= GPAD_DOWN;
-    }
-
-    const char *spin_pad = rr_genesis_env("RR_GENESIS_SPINDASH_PAD", "b");
-    const int spin_key = rr_genesis_scancode_env("RR_GENESIS_SPINDASH_KEY", SDL_SCANCODE_Z);
-    const int spin_macro = atoi(rr_genesis_env("RR_GENESIS_SPINDASH_MACRO", "1")) != 0;
-    const int spin_held = rr_genesis_pad_bind_held(spin_pad) ||
-        (ks && spin_key > 0 && spin_key < SDL_NUM_SCANCODES && ks[spin_key]);
-    if (spin_held) {
-        *pad0 |= GPAD_DOWN;
-        if (spin_macro) {
-            s_spindash_frames++;
-            /* Hold Down for 2 frames to ensure Duck state, then pulse Jump
-             * every 4 frames to wind up Spin Dash until released. */
-            if (s_spindash_frames >= 3 && ((s_spindash_frames - 3) % 4) == 0)
-                *pad0 |= GPAD_B;
-        }
-    } else {
-        s_spindash_frames = 0;
-    }
-}
-
-"""
-    patched = patched.replace(collect_anchor, extra_helpers + collect_anchor, 1)
-
-    sim_pad_anchor = "        in->pad[port] = pad_mask;\n    }"
-    if sim_pad_anchor not in patched:
-        raise RuntimeError(f"Could not locate in->pad[port] = pad_mask in {main_c_path}")
-    patched = patched.replace(
-        sim_pad_anchor,
-        "        if (port == 0) rr_genesis_apply_extra_inputs(&pad_mask);\n"
-        "        in->pad[port] = pad_mask;\n    }",
-        1,
-    )
-
-    rewind_pad_anchor = "            prev_overlay_pad = pad;"
-    if patched.count(rewind_pad_anchor) != 1:
-        raise RuntimeError(f"Could not locate rewind pad check in {main_c_path}")
-    patched = patched.replace(
-        rewind_pad_anchor,
-        "            prev_overlay_pad = pad;\n"
-        "            {\n"
-        "                static int s_rr_prev_rewind_pad = 0;\n"
-        "                int rr_rewind_now = !input_gameplay_blocked() &&\n"
-        "                    rr_genesis_pad_bind_held(rr_genesis_env(\"RR_GENESIS_REWIND_PAD\", \"lefttrigger\"));\n"
-        "                if (!overlay_request && rr_rewind_now && !s_rr_prev_rewind_pad)\n"
-        "                    overlay_request = 1;\n"
-        "                s_rr_prev_rewind_pad = rr_rewind_now;\n"
-        "            }",
-        1,
-    )
-
-    turbo_anchor = (
-        "          int held = !input_gameplay_blocked() &&\n"
-        "                     (ks[SDL_SCANCODE_TAB] || gamepad_turbo_held());"
-    )
-    if turbo_anchor not in patched:
-        raise RuntimeError(f"Could not locate turbo held check in {main_c_path}")
-    patched = patched.replace(
-        turbo_anchor,
-        "          int held = !input_gameplay_blocked() &&\n"
-        "                     (ks[SDL_SCANCODE_TAB] || gamepad_turbo_held() ||\n"
-        "                      rr_genesis_pad_bind_held(rr_genesis_env(\"RR_GENESIS_TURBO_PAD\", \"righttrigger\")));",
-        1,
-    )
+    if "/* retro-roulette-port-debug */" not in patched:
+        debug_server_anchor = (
+            "    if (s_debug_enabled)\n"
+            "        cmd_server_init(debug_port);"
+        )
+        if debug_server_anchor not in patched:
+            raise RuntimeError(f"Could not locate cmd_server_init(debug_port) in {main_c_path}")
+        patched = patched.replace(
+            debug_server_anchor,
+            "    /* retro-roulette-port-debug */\n"
+            "    if (debug_port_cli > 0)\n"
+            "        s_debug_enabled = 1;\n"
+            "    if (s_debug_enabled)\n"
+            "        cmd_server_init(debug_port);",
+            1,
+        )
 
     main_c_path.write_text(patched, encoding="utf-8")
 
@@ -888,7 +699,7 @@ def stage_engine_source(
     expected_stamp = "\n".join([
         _GENESIS_PATCH_REVISION,
         engine_ref,
-        "fill-window-v2",
+        "fill-window-v1",
     ]) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return
@@ -909,7 +720,6 @@ def stage_engine_source(
         return ignored
 
     shutil.copytree(engine_root, staged_engine_root, ignore=ignore_entries, symlinks=False)
-    patch_engine_gamepad_c(staged_engine_root / "runner" / "gamepad.c")
     patch_engine_main_c(staged_engine_root / "runner" / "main.c")
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
