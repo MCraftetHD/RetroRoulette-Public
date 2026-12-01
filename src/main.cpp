@@ -1211,7 +1211,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 25;
+inline constexpr int kNesRunnerBuildVersion = 26;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -3355,7 +3355,8 @@ public:
                     const bool hosted = game.title == "Super Mario World" ||
                         game.title == "Donkey Kong Country" ||
                         game.title == "Super Mario World 2: Yoshi’s Island" ||
-                        game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time";
+                        game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" ||
+                        rr::isSuperBombermanTitle(game.title);
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
@@ -3384,7 +3385,13 @@ public:
             const bool dkcCleared = completeLines.contains("[rr_dkc] level_complete");
             const bool tmntCleared = completeLines.contains("[rr_tmnt4] level_complete");
             const bool yiCleared = completeLines.contains("[rr_yi] level_complete");
-            if ((smwCleared || dkcCleared || tmntCleared || yiCleared) &&
+            const bool sb1Cleared = completeLines.contains("[rr_sb1] level_complete");
+            const bool sb2Cleared = completeLines.contains("[rr_sb2] level_complete");
+            const bool sb3Cleared = completeLines.contains("[rr_sb3] level_complete");
+            const bool sb4Cleared = completeLines.contains("[rr_sb4] level_complete");
+            const bool sb5Cleared = completeLines.contains("[rr_sb5] level_complete");
+            if ((smwCleared || dkcCleared || tmntCleared || yiCleared ||
+                 sb1Cleared || sb2Cleared || sb3Cleared || sb4Cleared || sb5Cleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -3396,7 +3403,13 @@ public:
                 const std::string expectedTitle = tmntCleared
                     ? "Teenage Mutant Ninja Turtles IV: Turtles in Time"
                     : yiCleared ? "Super Mario World 2: Yoshi’s Island"
-                    : dkcCleared ? "Donkey Kong Country" : "Super Mario World";
+                    : dkcCleared ? "Donkey Kong Country"
+                    : sb1Cleared ? "Super Bomberman"
+                    : sb2Cleared ? "Super Bomberman 2"
+                    : sb3Cleared ? "Super Bomberman 3"
+                    : sb4Cleared ? "Super Bomberman 4"
+                    : sb5Cleared ? "Super Bomberman 5"
+                    : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
                     // ended here and the run moves on to the next drawn stage,
@@ -3460,7 +3473,8 @@ public:
                     const auto& snesGame = games_.at(stage.gameIndex);
                     const bool hosted = snesGame.title == "Super Mario World" ||
                         snesGame.title == "Donkey Kong Country" ||
-                        snesGame.title == "Super Mario World 2: Yoshi’s Island";
+                        snesGame.title == "Super Mario World 2: Yoshi’s Island" ||
+                        rr::isSuperBombermanTitle(snesGame.title);
                     statusLabel_->setText(hosted
                         ? QString("%1 · hosted level; the launcher advances when the game reports the clear")
                               .arg(QString::fromStdString(snesGame.title))
@@ -5356,6 +5370,12 @@ private:
             const QString label = QStringLiteral("Scene %1/10 · %2").arg(stage.gameLevel + 1).arg(name);
             return {QStringLiteral("TARGET: ") + label, label};
         }
+        if (rr::isSuperBombermanTitle(game.title) && stage.gameLevel >= 0) {
+            if (const auto* spec = rr::superBombermanStageFor(game.title, stage.gameLevel)) {
+                const QString label = QString::fromLatin1(spec->name);
+                return {QStringLiteral("TARGET: ") + label, label};
+            }
+        }
         if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
             if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
                 const QString label = QString::fromLatin1(spec->name);
@@ -5633,6 +5653,10 @@ private:
             QFile::remove(stale.absoluteFilePath());
         QFile::remove(dumpDir + QStringLiteral("/request"));
         gameEnvironment.insert(QStringLiteral("RR_MEM_DUMP_DIR"), dumpDir);
+        gameEnvironment.insert(QStringLiteral("RR_ALLOW_BACKGROUND_INPUT"),
+                               allowBackgroundControllerInput_ ? QStringLiteral("1") : QStringLiteral("0"));
+        gameEnvironment.insert(QStringLiteral("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"),
+                               allowBackgroundControllerInput_ ? QStringLiteral("1") : QStringLiteral("0"));
         if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
             // The runtime traces stop after RR_FRAME_TRACE frames, default 240
@@ -5804,6 +5828,26 @@ private:
                                            .arg(targetDifficulty)
                                            .arg(levelDifficultyRamp(stage_, stages_.size(), runSettings_.rampStyle).target,
                                                 0, 'f', 1));
+            } else if (rr::isSuperBombermanTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::superBombermanStageFor(game.title, stage.gameLevel)) {
+                    const QString slug = game.title == "Super Bomberman" ? QStringLiteral("SB1")
+                        : game.title == "Super Bomberman 2" ? QStringLiteral("SB2")
+                        : game.title == "Super Bomberman 3" ? QStringLiteral("SB3")
+                        : game.title == "Super Bomberman 4" ? QStringLiteral("SB4")
+                        : QStringLiteral("SB5");
+                    const QString targetHex = QStringLiteral("%1").arg(spec->stageId, 2, 16, QChar('0'));
+                    gameEnvironment.insert(QStringLiteral("RR_%1_TARGET_STAGE").arg(slug), targetHex);
+                    if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                        gameEnvironment.insert(QStringLiteral("RR_%1_AUTO_ADVANCE").arg(slug),
+                                               QStringLiteral("1"));
+                    }
+                    writeDiagnosticMessage(QStringLiteral(
+                        "%1 target stage: 0x%2 %3 (gauntlet %4/%5)")
+                                               .arg(qs(game.title), targetHex,
+                                                    QString::fromLatin1(spec->name))
+                                               .arg(stage_ + 1)
+                                               .arg(stages_.size()));
+                }
             }
         } else if (game.console == "Genesis") {
             if (debugConnectionEnabled_) {
@@ -7491,12 +7535,20 @@ private:
             "Standard SDL gamepad buttons and hold-to-fast-forward trigger (R2 by default).");
         auto* snesRow = new QHBoxLayout;
         snesRow->setSpacing(12);
-        snesRow->addWidget(makeHint("Background gamepad input stays active behind the run panel where supported."), 1);
+        snesRow->addWidget(makeHint("Applies to SNES native builds on the next game launch."), 1);
         auto* snesRemap = new QPushButton("SNES BUTTON REMAPPING…");
         snesRemap->setObjectName("secondary");
         snesRow->addWidget(snesRemap);
         connect(snesRemap, &QPushButton::clicked, this, [this] { editControllerMapping(QStringLiteral("SNES")); });
         snesCard->addLayout(snesRow);
+
+        auto* bgInputCard = makeCard(controlsPage, "BACKGROUND CONTROLLER INPUT",
+            "Control whether gamepads keep working while the launcher run panel or another window is focused.");
+        auto* allowBgInputCheck = new QCheckBox("Allow controller input while the game window is unfocused");
+        allowBgInputCheck->setChecked(allowBackgroundControllerInput_);
+        allowBgInputCheck->setStyleSheet("font-weight:600;");
+        bgInputCard->addWidget(allowBgInputCheck);
+        bgInputCard->addWidget(makeHint("Uncheck so gamepads only respond when the game window itself has focus. Applies to the next launched game across NES, SNES, and Genesis."));
         controlsPage->addStretch();
 
         // ── 4. Twitch ─────────────────────────────────────────────────────────
@@ -7649,6 +7701,7 @@ private:
         const int newPosModeInt = windowPositionMemory->currentData().toInt();
         const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
         runPanelOnTop_ = alwaysOnTop->isChecked();
+        allowBackgroundControllerInput_ = allowBgInputCheck->isChecked();
         maxSimultaneousBuilds_ = std::clamp(maxBuildsSpin->value(), 1, kMaxSimultaneousBuilds);
         hideMissingGames_ = hideMissingCheck->isChecked();
         QSettings settings;
@@ -7667,6 +7720,7 @@ private:
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("controller/allowBackgroundInput", allowBackgroundControllerInput_);
         settings.setValue("library/nativeBuildEnabled", true);
         settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
         settings.setValue("library/hideMissingGames", hideMissingGames_);
@@ -7709,6 +7763,7 @@ private:
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
+        allowBackgroundControllerInput_ = settings.value("controller/allowBackgroundInput", true).toBool();
         if (settings.contains("library/maxSimultaneousBuilds")) {
             maxSimultaneousBuilds_ = std::clamp(settings.value("library/maxSimultaneousBuilds", 1).toInt(), 1, kMaxSimultaneousBuilds);
         } else {
@@ -7782,6 +7837,7 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("controller/allowBackgroundInput", allowBackgroundControllerInput_);
         settings.setValue("library/nativeBuildEnabled", true); // Retain compatibility with older settings.
         settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
         settings.setValue("library/weightsEnabled", true); // Legacy migration marker: weights are always honored now.
@@ -11295,6 +11351,11 @@ private:
             if (game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" && stage.gameLevel >= 0) {
                 return QStringLiteral("Scene %1/10 · %2").arg(stage.gameLevel + 1).arg(tmnt4StageName(stage.gameLevel));
             }
+            if (rr::isSuperBombermanTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::superBombermanStageFor(game.title, stage.gameLevel)) {
+                    return QString::fromLatin1(spec->name);
+                }
+            }
             if (game.title == "Donkey Kong Country" || game.title == "Super Mario World" ||
                 game.title == "Super Mario World 2: Yoshi’s Island") {
                 return QStringLiteral("Weighted SNES stage (pressure %1/5)").arg(stage.pressure);
@@ -12243,6 +12304,7 @@ private:
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
+    bool allowBackgroundControllerInput_ = true;
     int maxSimultaneousBuilds_ = 1;
     bool hideMissingGames_ = false;
     bool positionTrackingReady_ = false;

@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-56"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-57"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6971,6 +6971,8 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_yi_host(temporary)
     patch_framework_windows_stack(temporary)
     patch_framework_exit_ram_dump(temporary)
+    patch_framework_background_controller_input(temporary)
+    patch_framework_super_bomberman_host(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
@@ -8076,6 +8078,525 @@ static void rr_yi_step(void) {
         """  rr_tmnt4_step();
   rr_yi_step();
 """,
+    )
+
+
+def patch_framework_background_controller_input(framework: pathlib.Path) -> None:
+    """Honor RR_ALLOW_BACKGROUND_INPUT=0 when the user disables background controller input."""
+    path = framework / "runner/src/desktop/host_main.c"
+    source = path.read_text(encoding="utf-8")
+    original = '  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");'
+    replacement = (
+        '  {\n'
+        '    const char *rr_bg = getenv("RR_ALLOW_BACKGROUND_INPUT");\n'
+        '    const char *rr_bg_val = (rr_bg && rr_bg[0] == \'0\' && rr_bg[1] == \'\\0\') ? "0" : "1";\n'
+        '    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, rr_bg_val, SDL_HINT_OVERRIDE);\n'
+        '  }'
+    )
+    count = source.count(original)
+    if count != 1:
+        raise RuntimeError(
+            f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+        )
+    path.write_text(source.replace(original, replacement), encoding="utf-8")
+
+
+def patch_framework_super_bomberman_host(framework: pathlib.Path) -> None:
+    """Hosted Super Bomberman 1-5: stage select and clear signals.
+
+    Each title is strictly gated on its own RR_SB*_TARGET_STAGE environment
+    variable and registers g_rr_host_store_filter only when active:
+      - SB1: 48 stages (0x00..0x2F = 1-1..6-8) via $7E:00A4 after $0D10==0x31
+      - SB2: 40 stages (0x10..0x57 = 1-1..5-8) via $7E:001A ($CC:142C 0->0x10)
+      - SB3: 60 stages (0x0B..0x46) via $7E:0361 after $0361==0x02
+      - SB4: 38 stages (0x00..0x25) via $7E:0092 after $01A4==0x30
+      - SB5: 100 stages (0x0D..0x70) via $7E:1046 and $7E:1036 zone index
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    module = r'''/* ── Retro Roulette: hosted Super Bomberman 1–5 ───────────────────────── */
+
+#define RR_SB_PAD_START 0x0008u
+#define RR_SB_PAD_A     0x0100u
+
+static int rr_sb_env_flag(const char *name) {
+  const char *v = getenv(name);
+  if (!v || !*v) return 0;
+  return strcmp(v, "0") != 0 && strcmp(v, "false") != 0 &&
+         strcmp(v, "no") != 0 && strcmp(v, "off") != 0;
+}
+
+/* ── Super Bomberman (USA) ──────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool saw_title;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_sb1 = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_sb1_store_filter(int off, uint8 value) {
+  if (!s_rr_sb1.warped && s_rr_sb1.saw_title && off == 0x00A4 && value == 0x00u) {
+    s_rr_sb1.warped = true;
+    s_rr_sb1.stage_entered = true;
+    fprintf(stderr, "[rr_sb1] warped to 0x%02X at field=%llu\n",
+            s_rr_sb1.target, (unsigned long long)s_rr_sb1.field);
+    fflush(stderr);
+    return (uint8)s_rr_sb1.target;
+  }
+  return value;
+}
+
+static void rr_sb1_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_sb1.loaded) return;
+  s_rr_sb1.loaded = 1;
+  env = getenv("RR_SB1_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0 || parsed > 0x2FL) return;
+  s_rr_sb1.target = (int)parsed;
+  s_rr_sb1.enabled = true;
+  s_rr_sb1.auto_advance = rr_sb_env_flag("RR_SB1_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_sb1_store_filter;
+  fprintf(stderr, "[rr_sb1] target=0x%02X auto_advance=%d\n",
+          s_rr_sb1.target, s_rr_sb1.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_sb1_boot_press(void) {
+  rr_sb1_load();
+  if (!s_rr_sb1.enabled || s_rr_sb1.warped || s_rr_sb1.stage_entered) return 0u;
+  if (s_rr_sb1.field < 120ull) return 0u;
+  return ((s_rr_sb1.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sb1_step(void) {
+  rr_sb1_load();
+  if (!s_rr_sb1.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sb1.field++;
+  if (!s_rr_sb1.warped &&
+      g_snes->ram[0x00A4] == 0x31u && g_snes->ram[0x0D10] == 0x31u) {
+    s_rr_sb1.saw_title = true;
+  }
+  if (s_rr_sb1.warped && !s_rr_sb1.completed) {
+    uint8 stg = g_snes->ram[0x00A4];
+    uint8 mode = g_snes->ram[0x0D10];
+    if (stg == (uint8)s_rr_sb1.target && mode != 0x31u) {
+      if (s_rr_sb1.gameplay_fields < 1000u) s_rr_sb1.gameplay_fields++;
+    }
+    if (s_rr_sb1.gameplay_fields >= 30u && s_rr_sb1.auto_advance &&
+        (stg == (uint8)(s_rr_sb1.target + 1) ||
+         (s_rr_sb1.target == 0x2F && g_snes->ram[0x0D10] == 0x34u))) {
+      s_rr_sb1.completed = true;
+      printf("[rr_sb1] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Super Bomberman 2 (USA) ────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_sb2 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static bool rr_sb2_valid_target(long v) {
+  long w = v >> 4, a = v & 0x0FL;
+  return w >= 1 && w <= 5 && a >= 0 && a <= 7;
+}
+
+static uint8 rr_sb2_store_filter(int off, uint8 value) {
+  if (!s_rr_sb2.warped && off == 0x001A && value == 0x10u) {
+    s_rr_sb2.warped = true;
+    s_rr_sb2.stage_entered = true;
+    fprintf(stderr, "[rr_sb2] warped to 0x%02X at field=%llu\n",
+            s_rr_sb2.target, (unsigned long long)s_rr_sb2.field);
+    fflush(stderr);
+    return (uint8)s_rr_sb2.target;
+  }
+  return value;
+}
+
+static void rr_sb2_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_sb2.loaded) return;
+  s_rr_sb2.loaded = 1;
+  env = getenv("RR_SB2_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || !rr_sb2_valid_target(parsed)) return;
+  s_rr_sb2.target = (int)parsed;
+  s_rr_sb2.enabled = true;
+  s_rr_sb2.auto_advance = rr_sb_env_flag("RR_SB2_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_sb2_store_filter;
+  fprintf(stderr, "[rr_sb2] target=0x%02X auto_advance=%d\n",
+          s_rr_sb2.target, s_rr_sb2.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_sb2_boot_press(void) {
+  rr_sb2_load();
+  if (!s_rr_sb2.enabled || s_rr_sb2.warped || s_rr_sb2.stage_entered) return 0u;
+  if (s_rr_sb2.field < 120ull) return 0u;
+  return ((s_rr_sb2.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sb2_step(void) {
+  rr_sb2_load();
+  if (!s_rr_sb2.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sb2.field++;
+  if (s_rr_sb2.warped && !s_rr_sb2.completed) {
+    uint8 stg = g_snes->ram[0x001A];
+    uint8 flg_lo = g_snes->ram[0x00B9];
+    uint8 flg_hi = g_snes->ram[0x00BA];
+    if (stg == (uint8)s_rr_sb2.target && (flg_lo & 0x01u) != 0u) {
+      if (s_rr_sb2.gameplay_fields < 1000u) s_rr_sb2.gameplay_fields++;
+    }
+    if (s_rr_sb2.gameplay_fields >= 30u && s_rr_sb2.auto_advance &&
+        ((flg_hi & 0x08u) != 0u ||
+         (stg != (uint8)s_rr_sb2.target && stg != 0u && (flg_hi & 0x10u) == 0u))) {
+      s_rr_sb2.completed = true;
+      printf("[rr_sb2] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Super Bomberman 3 (Japan) ──────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool saw_title;
+  bool warped;
+  bool stage_entered;
+  bool saw_enemies;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_sb3 = { 0, false, false, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_sb3_store_filter(int off, uint8 value) {
+  if (!s_rr_sb3.warped && s_rr_sb3.saw_title && off == 0x0361 && value == 0x0Bu) {
+    s_rr_sb3.warped = true;
+    s_rr_sb3.stage_entered = true;
+    fprintf(stderr, "[rr_sb3] warped to 0x%02X at field=%llu\n",
+            s_rr_sb3.target, (unsigned long long)s_rr_sb3.field);
+    fflush(stderr);
+    return (uint8)s_rr_sb3.target;
+  }
+  return value;
+}
+
+static void rr_sb3_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_sb3.loaded) return;
+  s_rr_sb3.loaded = 1;
+  env = getenv("RR_SB3_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0x0BL || parsed > 0x46L) return;
+  s_rr_sb3.target = (int)parsed;
+  s_rr_sb3.enabled = true;
+  s_rr_sb3.auto_advance = rr_sb_env_flag("RR_SB3_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_sb3_store_filter;
+  fprintf(stderr, "[rr_sb3] target=0x%02X auto_advance=%d\n",
+          s_rr_sb3.target, s_rr_sb3.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_sb3_boot_press(void) {
+  rr_sb3_load();
+  if (!s_rr_sb3.enabled || s_rr_sb3.warped || s_rr_sb3.stage_entered) return 0u;
+  if (s_rr_sb3.field < 120ull) return 0u;
+  return ((s_rr_sb3.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sb3_step(void) {
+  rr_sb3_load();
+  if (!s_rr_sb3.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sb3.field++;
+  if (!s_rr_sb3.warped && g_snes->ram[0x0361] == 0x02u) {
+    s_rr_sb3.saw_title = true;
+  }
+  if (s_rr_sb3.warped && !s_rr_sb3.completed) {
+    uint8 stg = g_snes->ram[0x0361];
+    uint8 cur = g_snes->ram[0x035F];
+    if (stg == (uint8)s_rr_sb3.target && cur == (uint8)s_rr_sb3.target) {
+      if (s_rr_sb3.gameplay_fields < 1000u) s_rr_sb3.gameplay_fields++;
+      if (g_snes->ram[0x034D] > 0u) s_rr_sb3.saw_enemies = true;
+    }
+    if (s_rr_sb3.gameplay_fields >= 30u && s_rr_sb3.auto_advance &&
+        (stg == (uint8)(s_rr_sb3.target + 1) ||
+         (s_rr_sb3.target == 0x46 && s_rr_sb3.saw_enemies &&
+          g_snes->ram[0x034D] == 0u && stg != 0x46u && stg != 0x02u))) {
+      s_rr_sb3.completed = true;
+      printf("[rr_sb3] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Super Bomberman 4 (Japan) ──────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool saw_title;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_sb4 = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_sb4_store_filter(int off, uint8 value) {
+  if (!s_rr_sb4.warped && s_rr_sb4.saw_title && off == 0x0092 && value == 0x00u) {
+    s_rr_sb4.warped = true;
+    s_rr_sb4.stage_entered = true;
+    fprintf(stderr, "[rr_sb4] warped to 0x%02X at field=%llu\n",
+            s_rr_sb4.target, (unsigned long long)s_rr_sb4.field);
+    fflush(stderr);
+    return (uint8)s_rr_sb4.target;
+  }
+  return value;
+}
+
+static void rr_sb4_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_sb4.loaded) return;
+  s_rr_sb4.loaded = 1;
+  env = getenv("RR_SB4_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0 || parsed > 0x25L) return;
+  s_rr_sb4.target = (int)parsed;
+  s_rr_sb4.enabled = true;
+  s_rr_sb4.auto_advance = rr_sb_env_flag("RR_SB4_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_sb4_store_filter;
+  fprintf(stderr, "[rr_sb4] target=0x%02X auto_advance=%d\n",
+          s_rr_sb4.target, s_rr_sb4.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_sb4_boot_press(void) {
+  rr_sb4_load();
+  if (!s_rr_sb4.enabled || s_rr_sb4.warped || s_rr_sb4.stage_entered) return 0u;
+  if (s_rr_sb4.field < 120ull) return 0u;
+  return ((s_rr_sb4.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sb4_step(void) {
+  rr_sb4_load();
+  if (!s_rr_sb4.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sb4.field++;
+  if (!s_rr_sb4.warped && g_snes->ram[0x01A4] == 0x30u) {
+    s_rr_sb4.saw_title = true;
+  }
+  if (s_rr_sb4.warped && !s_rr_sb4.completed) {
+    uint8 stg = g_snes->ram[0x0092];
+    uint8 sub = g_snes->ram[0x021A];
+    if (stg == (uint8)s_rr_sb4.target && sub != 0x05u) {
+      if (s_rr_sb4.gameplay_fields < 1000u) s_rr_sb4.gameplay_fields++;
+    }
+    if (s_rr_sb4.gameplay_fields >= 30u && s_rr_sb4.auto_advance &&
+        (stg == (uint8)(s_rr_sb4.target + 1) ||
+         (s_rr_sb4.target == 0x25 && sub == 0x05u))) {
+      s_rr_sb4.completed = true;
+      printf("[rr_sb4] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Super Bomberman 5 (Japan) ──────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool zone_set;
+  bool stage_entered;
+  bool completed;
+  int target;
+  int target_zone;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_sb5 = { 0, false, false, false, false, false, false, -1, 0, 0, 0 };
+
+static int rr_sb5_zone_for_stage(int stg) {
+  if ((stg >= 0x0D && stg <= 0x1B) || stg == 0x67) return 0;
+  if ((stg >= 0x1C && stg <= 0x2A) || stg == 0x68 || stg == 0x69) return 1;
+  if ((stg >= 0x2B && stg <= 0x39) || stg == 0x6A || stg == 0x6B) return 2;
+  if ((stg >= 0x3A && stg <= 0x48) || (stg >= 0x6C && stg <= 0x6E)) return 3;
+  if ((stg >= 0x4C && stg <= 0x50) || (stg >= 0x54 && stg <= 0x57) ||
+      (stg >= 0x5B && stg <= 0x5F) || (stg >= 0x63 && stg <= 0x66) ||
+      stg == 0x70) {
+    return 5;
+  }
+  return 4;
+}
+
+static uint8 rr_sb5_store_filter(int off, uint8 value) {
+  if (!s_rr_sb5.warped && s_rr_sb5.field >= 900ull &&
+      off == 0x1046 && value == 0x0Du) {
+    s_rr_sb5.warped = true;
+    fprintf(stderr, "[rr_sb5] warped to 0x%02X (zone %d) at field=%llu\n",
+            s_rr_sb5.target, s_rr_sb5.target_zone,
+            (unsigned long long)s_rr_sb5.field);
+    fflush(stderr);
+    return (uint8)s_rr_sb5.target;
+  }
+  if (s_rr_sb5.warped && !s_rr_sb5.zone_set && off == 0x1036 && value == 0x00u) {
+    s_rr_sb5.zone_set = true;
+    return (uint8)s_rr_sb5.target_zone;
+  }
+  return value;
+}
+
+static void rr_sb5_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_sb5.loaded) return;
+  s_rr_sb5.loaded = 1;
+  env = getenv("RR_SB5_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0x0DL || parsed > 0x70L) return;
+  s_rr_sb5.target = (int)parsed;
+  s_rr_sb5.target_zone = rr_sb5_zone_for_stage(s_rr_sb5.target);
+  s_rr_sb5.enabled = true;
+  s_rr_sb5.auto_advance = rr_sb_env_flag("RR_SB5_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_sb5_store_filter;
+  fprintf(stderr, "[rr_sb5] target=0x%02X zone=%d auto_advance=%d\n",
+          s_rr_sb5.target, s_rr_sb5.target_zone, s_rr_sb5.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_sb5_boot_press(void) {
+  rr_sb5_load();
+  if (!s_rr_sb5.enabled || s_rr_sb5.stage_entered) return 0u;
+  if (s_rr_sb5.warped && g_snes && g_snes->ram &&
+      (g_snes->ram[0x1031] == (uint8)s_rr_sb5.target ||
+       g_snes->ram[0x1032] == 0x01u)) {
+    s_rr_sb5.stage_entered = true;
+    return 0u;
+  }
+  if (s_rr_sb5.field < 120ull) return 0u;
+  if ((s_rr_sb5.field - 120ull) % 45ull >= 6ull) return 0u;
+  return ((s_rr_sb5.field - 120ull) % 90ull < 45ull) ? RR_SB_PAD_START : RR_SB_PAD_A;
+}
+
+static void rr_sb5_step(void) {
+  rr_sb5_load();
+  if (!s_rr_sb5.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sb5.field++;
+  if (s_rr_sb5.warped && !s_rr_sb5.stage_entered &&
+      (g_snes->ram[0x1031] == (uint8)s_rr_sb5.target ||
+       g_snes->ram[0x1032] == 0x01u)) {
+    s_rr_sb5.stage_entered = true;
+  }
+  if (s_rr_sb5.stage_entered && !s_rr_sb5.completed) {
+    uint8 stg = g_snes->ram[0x1046];
+    uint8 d1a = g_snes->ram[0x1D1A];
+    if (stg == (uint8)s_rr_sb5.target && (d1a & 0x40u) == 0u &&
+        g_snes->ram[0x1032] == 0x01u) {
+      if (s_rr_sb5.gameplay_fields < 1000u) s_rr_sb5.gameplay_fields++;
+    }
+    if (s_rr_sb5.gameplay_fields >= 30u && s_rr_sb5.auto_advance &&
+        ((stg != (uint8)s_rr_sb5.target && stg >= 0x0Du && stg <= 0x70u) ||
+         ((d1a & 0x40u) != 0u && g_snes->ram[0x1D50] == 0u) ||
+         (s_rr_sb5.target >= 0x67 && g_snes->ram[0x1031] == 0x08u))) {
+      s_rr_sb5.completed = true;
+      printf("[rr_sb5] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_yi_step();
+""",
+        """  rr_yi_step();
+  rr_sb1_step();
+  rr_sb2_step();
+  rr_sb3_step();
+  rr_sb4_step();
+  rr_sb5_step();
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """uint32 rr_yi_boot_press(void);
+uint32 rr_boot_press(void) {
+  unsigned tap;
+  const uint32 tmnt = rr_tmnt4_boot_press();
+  if (tmnt) return tmnt;
+  const uint32 yi = rr_yi_boot_press();
+  if (yi) return yi;""",
+        """uint32 rr_yi_boot_press(void);
+uint32 rr_sb1_boot_press(void);
+uint32 rr_sb2_boot_press(void);
+uint32 rr_sb3_boot_press(void);
+uint32 rr_sb4_boot_press(void);
+uint32 rr_sb5_boot_press(void);
+uint32 rr_boot_press(void) {
+  unsigned tap;
+  const uint32 tmnt = rr_tmnt4_boot_press();
+  if (tmnt) return tmnt;
+  const uint32 yi = rr_yi_boot_press();
+  if (yi) return yi;
+  const uint32 sb1 = rr_sb1_boot_press();
+  if (sb1) return sb1;
+  const uint32 sb2 = rr_sb2_boot_press();
+  if (sb2) return sb2;
+  const uint32 sb3 = rr_sb3_boot_press();
+  if (sb3) return sb3;
+  const uint32 sb4 = rr_sb4_boot_press();
+  if (sb4) return sb4;
+  const uint32 sb5 = rr_sb5_boot_press();
+  if (sb5) return sb5;""",
     )
 
 
