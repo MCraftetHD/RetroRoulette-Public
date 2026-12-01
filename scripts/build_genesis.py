@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v8"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v9"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -637,30 +637,49 @@ def patch_engine_gamepad_c(gamepad_c_path: pathlib.Path) -> None:
 
     if "#include <stdio.h>" not in text:
         raise RuntimeError(f"Could not locate #include <stdio.h> in {gamepad_c_path}")
-    patched = text.replace(
-        "#include <stdio.h>",
-        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>",
-        1,
-    )
+    include_additions = "#include <stdio.h>"
+    if "#include <stdlib.h>" not in text:
+        include_additions += "\n#include <stdlib.h>"
+    if "#include <string.h>" not in text:
+        include_additions += "\n#include <string.h>"
+    patched = text.replace("#include <stdio.h>", include_additions, 1)
 
-    shoulder_anchor = (
+    shoulder_guard = (
+        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) &&\n"
+        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))"
+    )
+    shoulder_anchor_v1 = (
         "        case SDL_CONTROLLERBUTTONDOWN:\n"
         "            /* Quicksave / quickload taps from player 1's shoulders — only when\n"
         "             * P1 is a 3-button pad (6-button uses LB/RB for Y/Z). */\n"
         "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
         "                g_input_map.p[0].pad_type != PAD_6BUTTON) {"
     )
-    if shoulder_anchor not in patched:
-        raise RuntimeError(f"Could not locate shoulder quicksave block in {gamepad_c_path}")
-    patched = patched.replace(
-        shoulder_anchor,
+    shoulder_anchor_v2 = (
         "        case SDL_CONTROLLERBUTTONDOWN:\n"
-        "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
-        "                g_input_map.p[0].pad_type != PAD_6BUTTON &&\n"
-        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) &&\n"
-        "                !(ev->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER && rr_genesis_shoulder_claimed(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))) {",
-        1,
+        "            /* Quicksave / quickload taps from player 1's shoulders — only when\n"
+        "             * P1 is a 3-button pad (6-button uses LB/RB for Y/Z). */\n"
+        "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0]) {"
     )
+    if shoulder_anchor_v1 in patched:
+        patched = patched.replace(
+            shoulder_anchor_v1,
+            "        case SDL_CONTROLLERBUTTONDOWN:\n"
+            "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
+            "                g_input_map.p[0].pad_type != PAD_6BUTTON &&\n"
+            f"{shoulder_guard}) {{",
+            1,
+        )
+    elif shoulder_anchor_v2 in patched:
+        patched = patched.replace(
+            shoulder_anchor_v2,
+            "        case SDL_CONTROLLERBUTTONDOWN:\n"
+            "            if (s_pad[0] && ev->cbutton.which == s_pad_jid[0] &&\n"
+            f"{shoulder_guard}) {{",
+            1,
+        )
+    else:
+        raise RuntimeError(f"Could not locate shoulder quicksave block in {gamepad_c_path}")
 
     helper_prelude = """/* retro-roulette-genesis-binds */
 static int rr_genesis_bind_matches_btn(const char *spec, SDL_GameControllerButton target)
@@ -736,15 +755,13 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
             r"SDL_RenderSetLogicalSize\s*\(\s*renderer\s*,\s*w\s*,\s*h\s*\)"
         )
 
-        if not min_size_re.search(patched):
-            raise RuntimeError(f"Could not locate SDL_SetWindowMinimumSize in {main_c_path}")
-        if not int_scale_re.search(patched):
-            raise RuntimeError(f"Could not locate SDL_RenderSetIntegerScale in {main_c_path}")
         if not logical_re.search(patched):
             raise RuntimeError(f"Could not locate SDL_RenderSetLogicalSize(renderer, w, h) in {main_c_path}")
 
-        patched = min_size_re.sub("SDL_SetWindowMinimumSize(window, 1, 1)", patched, count=1)
-        patched = int_scale_re.sub("SDL_RenderSetIntegerScale(renderer, SDL_FALSE)", patched, count=1)
+        if min_size_re.search(patched):
+            patched = min_size_re.sub("SDL_SetWindowMinimumSize(window, 1, 1)", patched, count=1)
+        if int_scale_re.search(patched):
+            patched = int_scale_re.sub("SDL_RenderSetIntegerScale(renderer, SDL_FALSE)", patched, count=1)
         patched = logical_re.sub(
             "/* retro-roulette-fill-window */ SDL_RenderSetLogicalSize(renderer, 0, 0)",
             patched,
@@ -828,27 +845,20 @@ static void rr_genesis_apply_extra_inputs(uint16_t *pad0)
         1,
     )
 
-    rewind_pad_anchor = (
-        "            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)\n"
-        "                overlay_request = 1;\n"
-        "            else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu)\n"
-        "                overlay_request = 2;\n"
-        "            prev_overlay_pad = pad;"
-    )
-    if rewind_pad_anchor not in patched:
+    rewind_pad_anchor = "            prev_overlay_pad = pad;"
+    if patched.count(rewind_pad_anchor) != 1:
         raise RuntimeError(f"Could not locate rewind pad check in {main_c_path}")
     patched = patched.replace(
         rewind_pad_anchor,
-        "            static int s_rr_prev_rewind_pad = 0;\n"
-        "            int rr_rewind_now = !input_gameplay_blocked() &&\n"
-        "                rr_genesis_pad_bind_held(rr_genesis_env(\"RR_GENESIS_REWIND_PAD\", \"lefttrigger\"));\n"
-        "            if (((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind) ||\n"
-        "                (rr_rewind_now && !s_rr_prev_rewind_pad))\n"
-        "                overlay_request = 1;\n"
-        "            else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu)\n"
-        "                overlay_request = 2;\n"
-        "            s_rr_prev_rewind_pad = rr_rewind_now;\n"
-        "            prev_overlay_pad = pad;",
+        "            prev_overlay_pad = pad;\n"
+        "            {\n"
+        "                static int s_rr_prev_rewind_pad = 0;\n"
+        "                int rr_rewind_now = !input_gameplay_blocked() &&\n"
+        "                    rr_genesis_pad_bind_held(rr_genesis_env(\"RR_GENESIS_REWIND_PAD\", \"lefttrigger\"));\n"
+        "                if (!overlay_request && rr_rewind_now && !s_rr_prev_rewind_pad)\n"
+        "                    overlay_request = 1;\n"
+        "                s_rr_prev_rewind_pad = rr_rewind_now;\n"
+        "            }",
         1,
     )
 

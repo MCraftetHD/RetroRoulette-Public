@@ -38,10 +38,5 @@ The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM
 
 ## Sega Genesis catalog
 
-| Game / catalog revision | Bytes | CRC-32 checked by launcher | Target |
-| --- | ---: | --- | --- |
-| Sonic the Hedgehog (World, S&K Lock-On) | 2621440 | `0xE01F6ED5` | `SonicTheHedgehogRecomp` (uses embedded REV00 slice) |
-| Knuckles in Sonic 2 (World) | 3407872 | `0x2AC1E7C6` | `SonicTheHedgehog2Recomp` (Knuckles solo) |
-| Sonic the Hedgehog 3 (USA) | 2097152 | `0x9BC192CE` | `Sonic3Recomp` |
-| Sonic 3 & Knuckles (World) | 4194304 | `0x63522553` | `Sonic3KRecomp` |
+No Sega Genesis ROMs are currently included in the built-in catalog.
 

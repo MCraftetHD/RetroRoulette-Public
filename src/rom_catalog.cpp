@@ -55,14 +55,6 @@ const std::vector<SupportedRom>& supportedRoms() {
         {"Teenage Mutant Ninja Turtles IV: Turtles in Time", "USA", 1048576,
          "4f8fc0f45023e0339e501054b253c33f479a001a", 3,
          "Konami", "Teenage Mutant Ninja Turtles", 1992, {"Action", "Beat 'em up"}, "SNES"},
-        {"Sonic the Hedgehog", "World (S&K Lock-On)", 2621440, "", 2,
-         "Sega", "Sonic the Hedgehog", 1991, {"Action", "Platformer"}, "Genesis", 0xE01F6ED5u},
-        {"Knuckles in Sonic 2", "World", 3407872, "", 3,
-         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x2AC1E7C6u},
-        {"Sonic 3 & Knuckles", "World", 4194304, "", 4,
-         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x63522553u},
-        {"Sonic the Hedgehog 3", "USA", 2097152, "", 3,
-         "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x9BC192CEu},
     };
     return catalog;
 }
