@@ -23,7 +23,8 @@ cmake --install "$build_dir" --config Release --prefix "$package"
 cp -f "$repo_root/README.md" "$package/README.md"
 cp -f "$repo_root/docs/BUILDING.md" "$package/BUILDING.md"
 
-if find "$package" -type f \( -iname '*.nes' -o -iname '*.sfc' -o -iname '*.smc' -o -iname '*.bin' -o -iname '*.gen' -o -iname '*.smd' \) -print -quit | grep -q .; then
+if find "$package" -type f \( -iname '*.nes' -o -iname '*.sfc' -o -iname '*.smc' -o -iname '*.bin' -o -iname '*.gen' -o -iname '*.smd' \) -print -quit | grep -q . || \
+   find "$package" -type f -iname '*.md' -exec grep -lUa $'\x00' {} + | grep -q .; then
     echo "Refusing to package: a ROM file was found in the release folder." >&2
     exit 1
 fi

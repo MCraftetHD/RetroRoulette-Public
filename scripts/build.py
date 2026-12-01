@@ -604,6 +604,17 @@ def deploy_windows_native(
     return exe_path
 
 
+def _is_leaked_rom(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    if suffix in {".nes", ".sfc", ".smc", ".bin", ".gen", ".smd"}:
+        return True
+    if suffix == ".md":
+        with path.open("rb") as stream:
+            head = stream.read(512)
+        return b"\x00" in head or head[0x100:0x104] in {b"SEGA", b"sega"}
+    return False
+
+
 def package_windows_native(dist_dir: Path, output_zip: Path) -> None:
     bin_dir = dist_dir / "bin"
     exe_path = bin_dir / "retro-roulette.exe"
@@ -619,7 +630,7 @@ def package_windows_native(dist_dir: Path, output_zip: Path) -> None:
         shutil.copy2(ROOT / "README.md", package_root / "README.md")
         shutil.copy2(ROOT / "docs" / "WINDOWS_GUIDE.md", package_root / "WINDOWS_GUIDE.md")
         for leaked in package_root.rglob("*"):
-            if leaked.is_file() and leaked.suffix.lower() in {".nes", ".sfc", ".smc"}:
+            if leaked.is_file() and _is_leaked_rom(leaked):
                 fail(f"Refusing to package: ROM file found in release staging folder: {leaked}")
         output_zip.parent.mkdir(parents=True, exist_ok=True)
         if output_zip.exists():

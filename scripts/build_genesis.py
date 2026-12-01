@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v5"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v6"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -114,7 +114,9 @@ static int rr_genesis_stage_parsed = 0;
 static int rr_genesis_stage_enabled = 0;
 static uint16_t rr_genesis_target_stage = 0;
 static int rr_genesis_stage_applied = 0;
-#if RR_SONIC_GAME_FAMILY == 2 || RR_SONIC_GAME_FAMILY == 3
+#if RR_SONIC_GAME_FAMILY == 1
+static uint16_t rr_genesis_prev_title_x = 0;
+#elif RR_SONIC_GAME_FAMILY == 2 || RR_SONIC_GAME_FAMILY == 3
 static uint16_t rr_genesis_prev_demo_timer = 0;
 #endif
 
@@ -153,16 +155,29 @@ static void rr_genesis_apply_target_stage(void)
     mode = (uint8_t)(g_ram[0xF600] & 0x7Fu);
 
 #if RR_SONIC_GAME_FAMILY == 1
-    /* Wait until GM_Title has finished setting v_zone_act = 0x0000, queued
-     * and drained PLC_Main (rings/HUD/lives/points; both queue head $FFF680
-     * and remaining-tile counter $FFF6F8 must be zero), spawned v_titlesonic,
-     * and entered Tit_MainLoop (which increments v_player+obX at $FFD008). */
-    if (mode != 0x04u ||
-        g_ram[0xD040] != 0x0Eu ||
-        (g_ram[0xD008] | g_ram[0xD009]) == 0u ||
-        (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u ||
-        (g_ram[0xF6F8] | g_ram[0xF6F9]) != 0u) {
-        return;
+    /* LevelDataLoad ($003068) initializes v_player+obX ($FFD008) to $0050
+     * before $FFD040=$0E ($003122) and NewPLC(0) ($00315A). If a wall-frame
+     * cycle-budget yield lands inside the ~23.6k-cycle window between $003122
+     * and $00315A, $FFD008 is already non-zero while PLC_Main has not even
+     * been queued yet. Require Tit_MainLoop ($00319A) to be actively
+     * advancing $FFD008 past $0050 after both the PLC queue head ($FFF680)
+     * and remaining-tile counter ($FFF6F8) are zero. */
+    {
+        uint16_t title_x;
+        if (mode != 0x04u ||
+            g_ram[0xD040] != 0x0Eu ||
+            (g_ram[0xF680] | g_ram[0xF681] | g_ram[0xF682] | g_ram[0xF683]) != 0u ||
+            (g_ram[0xF6F8] | g_ram[0xF6F9]) != 0u) {
+            rr_genesis_prev_title_x = 0;
+            return;
+        }
+        title_x = (uint16_t)(((uint16_t)g_ram[0xD008] << 8) | g_ram[0xD009]);
+        if (title_x <= 0x0050u ||
+            rr_genesis_prev_title_x == 0u ||
+            title_x <= rr_genesis_prev_title_x) {
+            rr_genesis_prev_title_x = title_x;
+            return;
+        }
     }
 #elif RR_SONIC_GAME_FAMILY == 2
     {
