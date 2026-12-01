@@ -8499,6 +8499,12 @@ private:
         if (!hideMissingGames_) {
             for (const auto& catalog : rr::supportedRoms()) {
                 const bool installed = std::any_of(games_.begin(), games_.end(), [&](const rr::Game& game) {
+                    if (catalog.crc32 != 0 && catalog.sha1.empty()) {
+                        if (game.console != catalog.console) return false;
+                        const auto hashes = hashRomFile(qs(game.romPath));
+                        if (hashes) return hashes->bytes == catalog.fileSize && hashes->crc32 == catalog.crc32;
+                        return game.title == catalog.gameTitle;
+                    }
                     if (!game.romSha1.empty()) return game.romSha1 == catalog.sha1;
                     const auto hashes = hashRomFile(qs(game.romPath));
                     return hashes && hashes->bytes == catalog.fileSize && ss(hashes->sha1) == catalog.sha1;
@@ -8589,10 +8595,18 @@ private:
             const auto& entry = order[static_cast<std::size_t>(row)];
             if (!entry.game) {
                 const auto& catalog = *entry.missing;
-                const QString rowId = QStringLiteral("catalog:") + qs(catalog.sha1);
-                const QString tip = QString("Import the exact supported %1 ROM (%2) to enable this game.\nExpected size: %3 bytes\nSHA-1: %4")
+                const QString catalogKey = !catalog.sha1.empty()
+                    ? qs(catalog.sha1)
+                    : QString("crc32:%1:%2")
+                          .arg(static_cast<qulonglong>(catalog.fileSize))
+                          .arg(catalog.crc32, 8, 16, QChar('0'));
+                const QString rowId = QStringLiteral("catalog:") + catalogKey;
+                const QString hashLine = !catalog.sha1.empty()
+                    ? QString("SHA-1: %1").arg(qs(catalog.sha1))
+                    : QString("CRC-32: %1").arg(QString("%1").arg(catalog.crc32, 8, 16, QChar('0')).toUpper());
+                const QString tip = QString("Import the exact supported %1 ROM (%2) to enable this game.\nExpected size: %3 bytes\n%4")
                     .arg(qs(catalog.gameTitle), qs(catalog.revision))
-                    .arg(static_cast<qulonglong>(catalog.fileSize)).arg(qs(catalog.sha1));
+                    .arg(static_cast<qulonglong>(catalog.fileSize)).arg(hashLine);
                 auto disabledItem = [&](const QString& text) {
                     auto* item = new QTableWidgetItem(text);
                     item->setFlags(Qt::NoItemFlags);
@@ -8918,10 +8932,14 @@ private:
     }
     const rr::SupportedRom* findCatalogRom(const QString& rowId) const {
         if (!rowId.startsWith(QStringLiteral("catalog:"))) return nullptr;
-        const QString sha1 = rowId.mid(8);
+        const QString key = rowId.mid(8);
         const auto& catalog = rr::supportedRoms();
         const auto it = std::find_if(catalog.begin(), catalog.end(), [&](const rr::SupportedRom& rom) {
-            return qs(rom.sha1) == sha1;
+            if (!rom.sha1.empty()) return qs(rom.sha1) == key;
+            const QString crcKey = QString("crc32:%1:%2")
+                .arg(static_cast<qulonglong>(rom.fileSize))
+                .arg(rom.crc32, 8, 16, QChar('0'));
+            return crcKey == key;
         });
         return it == catalog.end() ? nullptr : &*it;
     }
