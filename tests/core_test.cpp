@@ -1606,6 +1606,7 @@ int main() {
             const std::string buildGenesis = readSource("scripts/build_genesis.py");
             check(buildGenesis.find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
             check(buildGenesis.find("RR_REWIND_UNLOCKED") != std::string::npos);
+            check(buildGenesis.find("pad_overlay_anchor_shortcuts") != std::string::npos);
             check(mainCpp.find("420 UNHOLD 006D") != std::string::npos);
             check(mainCpp.find("NinjaGaidenClearDetector") != std::string::npos);
             check(mainCpp.find("audio/globalVolume") != std::string::npos);

@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v11"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v12"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -776,15 +776,59 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
             "            else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu)\n"
             "                overlay_request = 2;"
         )
-        if pad_overlay_anchor not in patched:
+        pad_overlay_anchor_shortcuts = (
+            "            if (shortcuts && g_input_map.shortcuts.rewind_button==INPUT_SHORTCUT_ORIGINAL &&\n"
+            "                (pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)\n"
+            "                overlay_request = 1;\n"
+            "            else if (shortcuts && g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL &&\n"
+            "                     (pad & menu) == menu && (prev_overlay_pad & menu) != menu)\n"
+            "                overlay_request = 2;"
+        )
+        if pad_overlay_anchor in patched:
+            patched = patched.replace(
+                pad_overlay_anchor,
+                "            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind) {\n"
+                "                if (rr_genesis_rewind_unlocked()) overlay_request = 1;\n"
+                "            } else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu) {\n"
+                "                if (rr_genesis_savestates_unlocked()) overlay_request = 2;\n"
+                "            }",
+                1,
+            )
+        elif pad_overlay_anchor_shortcuts in patched:
+            patched = patched.replace(
+                pad_overlay_anchor_shortcuts,
+                "            if (shortcuts && g_input_map.shortcuts.rewind_button==INPUT_SHORTCUT_ORIGINAL &&\n"
+                "                (pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind) {\n"
+                "                if (rr_genesis_rewind_unlocked()) overlay_request = 1;\n"
+                "            } else if (shortcuts && g_input_map.shortcuts.load_button==INPUT_SHORTCUT_ORIGINAL &&\n"
+                "                     (pad & menu) == menu && (prev_overlay_pad & menu) != menu) {\n"
+                "                if (rr_genesis_savestates_unlocked()) overlay_request = 2;\n"
+                "            }",
+                1,
+            )
+        else:
             raise RuntimeError(f"Could not locate gamepad overlay checks in {main_c_path}")
+
+        shortcut_press_anchor = (
+            "                if(rewind_press)overlay_request=1;\n"
+            "                else if(state_press)overlay_request=2;"
+        )
+        if shortcut_press_anchor in patched:
+            patched = patched.replace(
+                shortcut_press_anchor,
+                "                if(rewind_press){if(rr_genesis_rewind_unlocked())overlay_request=1;}\n"
+                "                else if(state_press){if(rr_genesis_savestates_unlocked())overlay_request=2;}",
+                1,
+            )
+
+        overlay_dispatch_anchor = "        if (overlay_request) {\n#if GENESIS_HAS_RECOMP_NET"
+        if overlay_dispatch_anchor not in patched:
+            raise RuntimeError(f"Could not locate overlay_request dispatch in {main_c_path}")
         patched = patched.replace(
-            pad_overlay_anchor,
-            "            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind) {\n"
-            "                if (rr_genesis_rewind_unlocked()) overlay_request = 1;\n"
-            "            } else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu) {\n"
-            "                if (rr_genesis_savestates_unlocked()) overlay_request = 2;\n"
-            "            }",
+            overlay_dispatch_anchor,
+            "        if (overlay_request == 1 && !rr_genesis_rewind_unlocked()) overlay_request = 0;\n"
+            "        if (overlay_request == 2 && !rr_genesis_savestates_unlocked()) overlay_request = 0;\n"
+            + overlay_dispatch_anchor,
             1,
         )
 
