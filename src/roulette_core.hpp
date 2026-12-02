@@ -94,4 +94,9 @@ bool isSuperBombermanTitle(std::string_view title);
 int superBombermanStageCount(std::string_view title);
 const SuperBombermanStageSpec* superBombermanStageFor(std::string_view title, int gameLevel);
 
+inline constexpr int kArkanoidStageCount = 99;
+inline constexpr int kBustAMoveStageCount = 100;
+inline constexpr int kContra3StageCount = 6;
+const char* contra3StageName(int gameLevel);
+
 } // namespace rr

@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-60"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-62"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6974,6 +6974,117 @@ void rr_snes_dump_ram_on_exit(void);""",
     )
 
 
+def patch_framework_rewind_and_savestates(framework: pathlib.Path) -> None:
+    """Fix SNES rewind re-open loop / button latching and gate savestates behind 1337."""
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    # 1. Seed RunRewindLoop's edge detector from currently held pad buttons so a
+    # held A/B press at the moment rewind opens does not exit on pump 0.
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """static void RunRewindLoop(bool *running) {
+  uint32 prev_pad = 0;""",
+        """static bool SnesSavestatesUnlocked(void) {
+  const char *v = HostGetenv("RR_SAVESTATES_UNLOCKED");
+  return v && v[0] == '1';
+}
+
+static void RunRewindLoop(bool *running) {
+  uint32 prev_pad = OverlayNavInputs();""",
+    )
+
+    # 2. Clear g_rewind_hotkey BEFORE RunRewindLoop; previously `continue;`
+    # skipped `g_rewind_hotkey = 0`, causing rewind to reopen on the very next
+    # frame whenever the player tried to close or commit it.
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """    if ((g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
+        !snes_savestate_menu_is_open()) {
+      /* Refused during netplay by snes_rewind_open() itself: one machine
+       * cannot move its own clock backwards while a peer is watching. */
+      if (snes_rewind_open()) {
+        RunRewindLoop(&running);
+        continue;   /* guest was frozen: no frame to run or present */
+      }
+    }
+    g_rewind_hotkey = 0;
+    /* Exactly ONE poll_open per frame: it latches the previous word to edge
+     * detect on, so a second call in the same frame eats the edge. */
+    (void)snes_savestate_menu_poll_open(human);
+    if (g_savestate_menu_hotkey) {
+      g_savestate_menu_hotkey = 0;
+      if (!snes_savestate_menu_is_open())
+        (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
+    }""",
+        """    if ((g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
+        !snes_savestate_menu_is_open()) {
+      g_rewind_hotkey = 0;
+      /* Refused during netplay by snes_rewind_open() itself: one machine
+       * cannot move its own clock backwards while a peer is watching. */
+      if (snes_rewind_open()) {
+        RunRewindLoop(&running);
+        continue;   /* guest was frozen: no frame to run or present */
+      }
+    }
+    g_rewind_hotkey = 0;
+    /* Exactly ONE poll_open per frame: it latches the previous word to edge
+     * detect on, so a second call in the same frame eats the edge. */
+    if (SnesSavestatesUnlocked()) {
+      (void)snes_savestate_menu_poll_open(human);
+      if (g_savestate_menu_hotkey) {
+        g_savestate_menu_hotkey = 0;
+        if (!snes_savestate_menu_is_open())
+          (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
+      }
+    } else {
+      g_savestate_menu_hotkey = 0;
+    }""",
+    )
+
+    # 3. Gate autosave load and keyboard/hotkey savestate commands behind 1337.
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """  if (g_config.autosave && !g_netplay_session)
+    HandleCommand(kKeys_Load + 0, true);""",
+        """  if (g_config.autosave && !g_netplay_session && SnesSavestatesUnlocked())
+    HandleCommand(kKeys_Load + 0, true);""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """  if (!pressed)
+    return;
+  if (j <= kKeys_Load_Last) {
+    RtlSaveLoad(kSaveLoad_Load, j - kKeys_Load);
+    GameReset();
+  } else if (j <= kKeys_Save_Last) {
+    RtlSaveLoad(kSaveLoad_Save, j - kKeys_Save);""",
+        """  if (!pressed)
+    return;
+  if (j <= kKeys_Load_Last) {
+    if (!SnesSavestatesUnlocked()) return;
+    RtlSaveLoad(kSaveLoad_Load, j - kKeys_Load);
+    GameReset();
+  } else if (j <= kKeys_Save_Last) {
+    if (!SnesSavestatesUnlocked()) return;
+    RtlSaveLoad(kSaveLoad_Save, j - kKeys_Save);""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """    case kKeys_SaveStateMenu: g_savestate_menu_hotkey = 1; break;""",
+        """    case kKeys_SaveStateMenu:
+      if (SnesSavestatesUnlocked()) g_savestate_menu_hotkey = 1;
+      break;""",
+    )
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
     marker = cache / ".retro-roulette-framework-ref"
@@ -7016,8 +7127,10 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_yi_host(temporary)
     patch_framework_windows_stack(temporary)
     patch_framework_exit_ram_dump(temporary)
+    patch_framework_rewind_and_savestates(temporary)
     patch_framework_background_controller_input(temporary)
     patch_framework_super_bomberman_host(temporary)
+    patch_framework_new_snes_host(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
     temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
@@ -8689,6 +8802,308 @@ uint32 rr_boot_press(void) {
   if (sb4) return sb4;
   const uint32 sb5 = rr_sb5_boot_press();
   if (sb5) return sb5;""",
+    )
+
+
+def patch_framework_new_snes_host(framework: pathlib.Path) -> None:
+    """Hosted Arkanoid: Doh It Again, Bust-A-Move, and Contra III: The Alien Wars.
+
+    Each title is strictly gated on its own RR_*_TARGET_STAGE environment
+    variable and registers g_rr_host_store_filter only when active:
+      - Arkanoid: 99 rounds (0x00..0x62 = Round 1..99) via $7E:0154 after $0A83==0
+      - Bust-A-Move: 100 rounds (0x01..0x64 = Round 1..100) via $7E:0992 ($0A6E==0 && $0A46==4)
+      - Contra III: 6 stages (1..6) via $7E:0086 ($0032==0x06) and clear on $0032 transition
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    module = r'''/* ── Retro Roulette: hosted Arkanoid / Bust-A-Move / Contra III ─────────── */
+
+/* ── Arkanoid: Doh It Again (USA) ───────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool saw_title;
+  bool warped;
+  bool stage_entered;
+  bool saw_bricks;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_ark = { 0, false, false, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_ark_store_filter(int off, uint8 value) {
+  if (!s_rr_ark.warped && s_rr_ark.saw_title &&
+      off == 0x0154 && value == 0x00u &&
+      g_snes->ram[0x0116] == 0u && g_snes->ram[0x0158] == 0u &&
+      g_snes->ram[0x015A] == 1u) {
+    s_rr_ark.warped = true;
+    s_rr_ark.stage_entered = true;
+    fprintf(stderr, "[rr_ark] warped to 0x%02X at field=%llu\n",
+            s_rr_ark.target, (unsigned long long)s_rr_ark.field);
+    fflush(stderr);
+    return (uint8)s_rr_ark.target;
+  }
+  return value;
+}
+
+static void rr_ark_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_ark.loaded) return;
+  s_rr_ark.loaded = 1;
+  env = getenv("RR_ARKANOID_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0 || parsed > 0x62L) return;
+  s_rr_ark.target = (int)parsed;
+  s_rr_ark.enabled = true;
+  s_rr_ark.auto_advance = rr_sb_env_flag("RR_ARKANOID_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_ark_store_filter;
+  fprintf(stderr, "[rr_ark] target=0x%02X auto_advance=%d\n",
+          s_rr_ark.target, s_rr_ark.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_ark_boot_press(void) {
+  rr_ark_load();
+  if (!s_rr_ark.enabled || s_rr_ark.warped || s_rr_ark.stage_entered) return 0u;
+  if (s_rr_ark.field < 120ull || s_rr_ark.field >= 2400ull) return 0u;
+  return ((s_rr_ark.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_ark_step(void) {
+  rr_ark_load();
+  if (!s_rr_ark.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_ark.field++;
+  if (!s_rr_ark.warped &&
+      g_snes->ram[0x0116] == 0u && g_snes->ram[0x0A83] == 0u &&
+      g_snes->ram[0x1808] == 1u) {
+    s_rr_ark.saw_title = true;
+  }
+  if (s_rr_ark.warped && !s_rr_ark.completed) {
+    uint8 stg = g_snes->ram[0x0154];
+    uint8 demo = g_snes->ram[0x0116];
+    uint8 bricks = g_snes->ram[0x0164];
+    if (demo == 0u && stg == (uint8)s_rr_ark.target && bricks > 0u) {
+      s_rr_ark.saw_bricks = true;
+      if (s_rr_ark.gameplay_fields < 1000u) s_rr_ark.gameplay_fields++;
+    }
+    if (s_rr_ark.gameplay_fields >= 30u && s_rr_ark.saw_bricks &&
+        s_rr_ark.auto_advance && demo == 0u &&
+        stg == (uint8)(s_rr_ark.target + 1)) {
+      s_rr_ark.completed = true;
+      printf("[rr_ark] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Bust-A-Move (USA) ──────────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool saw_active;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_bam = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_bam_store_filter(int off, uint8 value) {
+  if (!s_rr_bam.warped && off == 0x0992 && value == 0x01u &&
+      g_snes->ram[0x0A6E] == 0u && g_snes->ram[0x0A46] == 4u &&
+      g_snes->ram[0x0824] == 0u) {
+    s_rr_bam.warped = true;
+    s_rr_bam.stage_entered = true;
+    g_snes->ram[0x08CE] = (uint8)s_rr_bam.target;
+    g_snes->ram[0x08D0] = (uint8)s_rr_bam.target;
+    fprintf(stderr, "[rr_bam] warped to 0x%02X at field=%llu\n",
+            s_rr_bam.target, (unsigned long long)s_rr_bam.field);
+    fflush(stderr);
+    return (uint8)s_rr_bam.target;
+  }
+  return value;
+}
+
+static void rr_bam_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_bam.loaded) return;
+  s_rr_bam.loaded = 1;
+  env = getenv("RR_BAM_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 1L || parsed > 0x64L) return;
+  s_rr_bam.target = (int)parsed;
+  s_rr_bam.enabled = true;
+  s_rr_bam.auto_advance = rr_sb_env_flag("RR_BAM_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_bam_store_filter;
+  fprintf(stderr, "[rr_bam] target=0x%02X auto_advance=%d\n",
+          s_rr_bam.target, s_rr_bam.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_bam_boot_press(void) {
+  rr_bam_load();
+  if (!s_rr_bam.enabled || s_rr_bam.warped || s_rr_bam.stage_entered) return 0u;
+  if (s_rr_bam.field < 90ull || s_rr_bam.field >= 2400ull) return 0u;
+  return ((s_rr_bam.field - 90ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_bam_step(void) {
+  rr_bam_load();
+  if (!s_rr_bam.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_bam.field++;
+  if (s_rr_bam.warped && !s_rr_bam.completed) {
+    uint8 demo = g_snes->ram[0x0A6E];
+    uint8 mode = g_snes->ram[0x0824];
+    uint8 stg = g_snes->ram[0x0992];
+    uint8 res_hi = g_snes->ram[0x0839];
+    if (demo == 0u && mode == 0u && stg == (uint8)s_rr_bam.target &&
+        (res_hi & 0xE0u) == 0u) {
+      s_rr_bam.saw_active = true;
+      if (s_rr_bam.gameplay_fields < 1000u) s_rr_bam.gameplay_fields++;
+    }
+    if (s_rr_bam.gameplay_fields >= 30u && s_rr_bam.saw_active &&
+        s_rr_bam.auto_advance && demo == 0u && mode == 0u &&
+        ((res_hi & 0x80u) != 0u || stg == (uint8)(s_rr_bam.target + 1))) {
+      s_rr_bam.completed = true;
+      printf("[rr_bam] level_complete\n");
+      fflush(stdout);
+    }
+  }
+}
+
+/* ── Contra III: The Alien Wars (USA) ───────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  uint8 prev_state;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_c3 = { 0, false, false, false, false, false, -1, 0, 0, 0 };
+
+static uint8 rr_c3_store_filter(int off, uint8 value) {
+  if (!s_rr_c3.warped && off == 0x0086 && value == 0x01u &&
+      g_snes->ram[0x0032] == 0x06u) {
+    s_rr_c3.warped = true;
+    s_rr_c3.stage_entered = true;
+    fprintf(stderr, "[rr_c3] warped to stage %d at field=%llu\n",
+            s_rr_c3.target, (unsigned long long)s_rr_c3.field);
+    fflush(stderr);
+    return (uint8)s_rr_c3.target;
+  }
+  return value;
+}
+
+static void rr_c3_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_c3.loaded) return;
+  s_rr_c3.loaded = 1;
+  env = getenv("RR_C3_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 10);
+  if (end == env || *end != '\0' || parsed < 1L || parsed > 6L) return;
+  s_rr_c3.target = (int)parsed;
+  s_rr_c3.enabled = true;
+  s_rr_c3.auto_advance = rr_sb_env_flag("RR_C3_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_c3_store_filter;
+  fprintf(stderr, "[rr_c3] target=%d auto_advance=%d\n",
+          s_rr_c3.target, s_rr_c3.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_c3_boot_press(void) {
+  rr_c3_load();
+  if (!s_rr_c3.enabled || s_rr_c3.warped || s_rr_c3.stage_entered) return 0u;
+  if (s_rr_c3.field < 60ull || s_rr_c3.field >= 2400ull) return 0u;
+  return ((s_rr_c3.field - 60ull) % 35ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_c3_step(void) {
+  rr_c3_load();
+  if (!s_rr_c3.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_c3.field++;
+  uint8 st = g_snes->ram[0x0032];
+  uint8 stg = g_snes->ram[0x0086];
+  if (s_rr_c3.warped && !s_rr_c3.completed) {
+    if (st == 0x09u && stg == (uint8)s_rr_c3.target) {
+      if (s_rr_c3.gameplay_fields < 1000u) s_rr_c3.gameplay_fields++;
+    }
+    if (s_rr_c3.gameplay_fields >= 30u && s_rr_c3.auto_advance &&
+        s_rr_c3.prev_state == 0x09u &&
+        (st == 0x0Au || st == 0x0Eu ||
+         (st == 0x08u && s_rr_c3.target == 6 && stg == 1u))) {
+      s_rr_c3.completed = true;
+      printf("[rr_c3] level_complete\n");
+      fflush(stdout);
+    }
+  }
+  s_rr_c3.prev_state = st;
+}
+
+'''
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """static void rr_beat_frame(void) {
+""",
+        module + """static void rr_beat_frame(void) {
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_sb5_step();
+""",
+        """  rr_sb5_step();
+  rr_ark_step();
+  rr_bam_step();
+  rr_c3_step();
+""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """uint32 rr_sb5_boot_press(void);
+uint32 rr_boot_press(void) {""",
+        """uint32 rr_sb5_boot_press(void);
+uint32 rr_ark_boot_press(void);
+uint32 rr_bam_boot_press(void);
+uint32 rr_c3_boot_press(void);
+uint32 rr_boot_press(void) {""",
+    )
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  const uint32 sb5 = rr_sb5_boot_press();
+  if (sb5) return sb5;""",
+        """  const uint32 sb5 = rr_sb5_boot_press();
+  if (sb5) return sb5;
+  const uint32 ark = rr_ark_boot_press();
+  if (ark) return ark;
+  const uint32 bam = rr_bam_boot_press();
+  if (bam) return bam;
+  const uint32 c3 = rr_c3_boot_press();
+  if (c3) return c3;""",
     )
 
 

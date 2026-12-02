@@ -72,7 +72,17 @@ std::optional<std::string> patchRunnerRewindStateUi(std::string_view source) {
         "    announce(\"Rewound by Twitch redemption\");\n"
         "    return true;\n"
         "}\n\n";
-    return insertAtUnique(source, anchor, implementation, true);
+    auto withTwitch = insertAtUnique(source, anchor, implementation, true);
+    if (!withTwitch) return std::nullopt;
+    constexpr std::string_view openAnchor = "extern \"C\" bool cyc_state_ui_open(int rewind) {";
+    constexpr std::string_view openGate =
+        "extern \"C\" bool cyc_state_ui_open(int rewind) {\n"
+        "    if (rewind && !enabled) { announce(\"Rewind is locked (enable in 1337 menu)\"); return false; }\n"
+        "    if (!rewind) {\n"
+        "        const char *rr_u = std::getenv(\"RR_SAVESTATES_UNLOCKED\");\n"
+        "        if (!rr_u || rr_u[0] != '1') { announce(\"Save states are locked (unlock in 1337 menu)\"); return false; }\n"
+        "    }";
+    return replaceUnique(*withTwitch, openAnchor, openGate);
 }
 
 std::optional<std::string> patchRunnerTetrisOverlayUiHeader(std::string_view source) {
@@ -463,5 +473,32 @@ std::optional<std::string> patchRunnerIgnoreSigpipe(std::string_view source) {
     auto withInclude = insertAtUnique(source, includeAnchor, includeInsertion, false);
     if (!withInclude) return std::nullopt;
     return insertAtUnique(*withInclude, mainAnchor, mainInsertion, false);
+}
+
+std::optional<std::string> patchRunnerSavestateGate(std::string_view source) {
+    constexpr std::string_view saveAnchor = "static bool save_state_slot(void)\n{";
+    constexpr std::string_view saveReplacement =
+        "static bool rr_savestates_unlocked(void)\n"
+        "{\n"
+        "    const char *v = getenv(\"RR_SAVESTATES_UNLOCKED\");\n"
+        "    return v && v[0] == '1';\n"
+        "}\n\n"
+        "static bool save_state_slot(void)\n"
+        "{\n"
+        "    if (!rr_savestates_unlocked()) {\n"
+        "        note(\"SAVE STATES LOCKED\", \"Unlock in 1337 menu\");\n"
+        "        return false;\n"
+        "    }";
+    constexpr std::string_view loadAnchor = "static bool load_state_slot(void)\n{";
+    constexpr std::string_view loadReplacement =
+        "static bool load_state_slot(void)\n"
+        "{\n"
+        "    if (!rr_savestates_unlocked()) {\n"
+        "        note(\"SAVE STATES LOCKED\", \"Unlock in 1337 menu\");\n"
+        "        return false;\n"
+        "    }";
+    auto withSave = replaceUnique(source, saveAnchor, saveReplacement);
+    if (!withSave) return std::nullopt;
+    return replaceUnique(*withSave, loadAnchor, loadReplacement);
 }
 } // namespace rr

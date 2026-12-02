@@ -454,6 +454,14 @@ int main() {
         "extern \"C\" bool cyc_state_ui_open(int rewind) {\n    return true;\n}\n");
     check(rewindUi && rewindUi->find("history[chosen].frame") != std::string::npos);
     check(rewindUi && rewindUi->find("rbe_snap_ring_drop_after(ring, tick)") != std::string::npos);
+    check(rewindUi && rewindUi->find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
+    check(rewindUi && rewindUi->find("if (rewind && !enabled)") != std::string::npos);
+
+    const auto savestateGate = rr::patchRunnerSavestateGate(
+        "static bool save_state_slot(void)\n{\n    return true;\n}\n"
+        "static bool load_state_slot(void)\n{\n    return true;\n}\n");
+    check(savestateGate && savestateGate->find("rr_savestates_unlocked()") != std::string::npos);
+    check(savestateGate && savestateGate->find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
     const auto rewindTcp = rr::patchRunnerRewindTcp(
         "static void tcp_setup(void)\n{\n}\n"
         "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);\n");
@@ -530,8 +538,11 @@ int main() {
         ? rr::patchRunnerExitRamDump(*actualSigpipePatch) : std::nullopt;
     const auto actualFillWindowPatch = actualExitDumpPatch
         ? rr::patchRunnerFillWindow(*actualExitDumpPatch) : std::nullopt;
+    const auto actualSavestateGatePatch = actualFillWindowPatch
+        ? rr::patchRunnerSavestateGate(*actualFillWindowPatch) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
+    check(actualRewindUi->find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
     check(actualTetrisUi.has_value() && actualTetrisHeader.has_value() &&
           actualTetrisImgui.has_value() && actualTetrisTcp.has_value());
     check(actualStageUi.has_value() && actualStageHeader.has_value() &&
@@ -546,6 +557,9 @@ int main() {
     check(actualFillWindowPatch->find("SDL_RenderSetLogicalSize(s_ren, 0, 0)") != std::string::npos);
     check(actualFillWindowPatch->find("SDL_GetRendererOutputSize(s_ren, &rr_ow, &rr_oh)") != std::string::npos);
     check(!rr::patchRunnerFillWindow("different upstream source").has_value());
+    check(actualSavestateGatePatch.has_value());
+    check(actualSavestateGatePatch->find("rr_savestates_unlocked()") != std::string::npos);
+    check(!rr::patchRunnerSavestateGate("different upstream source").has_value());
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
@@ -630,7 +644,6 @@ int main() {
     const auto* zelda2 = rr::findSupportedRom(262160, "354577d85f6cdaf105b708013b20ac936dc32fa1");
     check(zelda2 && zelda2->gameTitle == "Zelda II: The Adventure of Link" && zelda2->revision == "Europe (PRG 2)");
     const std::vector<std::pair<std::uint64_t, std::string>> remainingRepositoryRoms{
-        {262160, "7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1"},  // The Adventures of Bayou Billy
         {786448, "f324e7c8c3ad102ecdcca011ecc494f6f345d768"},  // Kirby's Adventure
         {262288, "82e8d9e63a2f7cdaefc89ca3a8946b793b15db76"},  // Ninja Gaiden
         {49168, "a99f922e9da20b2a27e4398348505d2e9d15271b"},   // Tetris
@@ -648,6 +661,7 @@ int main() {
         {131088, "166a5b1344b17f98b6b18794094f745f8a7435b8"},  // Metroid (USA)
         {262160, "62e587ce49ff641fac3be1e6268d21038212d0fa"},  // Lemmings
         {262160, "6e4cd6fa5c1b2df9ea78f85b95599bc4585ce9bb"},  // Teenage Mutant Ninja Turtles (USA)
+        {262160, "7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1"},  // The Adventures of Bayou Billy
         {3145728, "754bfab196c40799a74a79d2bf51dbb850163334"}, // Super Metroid
     };
     for (const auto& fingerprint : removedRoms)
@@ -684,9 +698,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 31);
-    check(catalogTitles.size() == 31);
-    check(snesCatalogEntries == 9);
+    check(rr::supportedRoms().size() == 33);
+    check(catalogTitles.size() == 33);
+    check(snesCatalogEntries == 12);
     check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
@@ -1286,7 +1300,7 @@ int main() {
         check(hardSet.count("Mega Man 4") == 1);
         check(hardSet.count("Mega Man 5") == 1);
         check(hardSet.count("Mega Man 6") == 1);
-        check(hardSet.count("The Adventures of Bayou Billy") == 1);
+        check(hardSet.count("The Adventures of Bayou Billy") == 0);
         check(hardSet.count("Kirby’s Adventure") == 0);
         check(hardSet.count("Super Mario Bros.") == 0);
 
@@ -1582,7 +1596,97 @@ int main() {
             check(mainCpp.find("openGameOptionsDialog") != std::string::npos);
             check(mainCpp.find("openGameOptionsDialog(gameId)") != std::string::npos);
             check(mainCpp.find("GAME OPTIONS") != std::string::npos);
+
+            // Six-fix regression checks: Ninja Gaiden detector + UNHOLD, SNES rewind
+            // lockup fix, 1337 gating for rewind & savestates across NES/SNES/Genesis,
+            // global 70% default volume, and Bayou Billy removed from catalog.
+            check(buildSnes.find("def patch_framework_rewind_and_savestates(") != std::string::npos);
+            check(buildSnes.find("uint32 prev_pad = OverlayNavInputs();") != std::string::npos);
+            check(buildSnes.find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
+            const std::string buildGenesis = readSource("scripts/build_genesis.py");
+            check(buildGenesis.find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
+            check(buildGenesis.find("RR_REWIND_UNLOCKED") != std::string::npos);
+            check(mainCpp.find("420 UNHOLD 006D") != std::string::npos);
+            check(mainCpp.find("NinjaGaidenClearDetector") != std::string::npos);
+            check(mainCpp.find("audio/globalVolume") != std::string::npos);
+            check(mainCpp.find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
+            check(mainCpp.find("savestatesUnlocked_") != std::string::npos);
+            check(mainCpp.find("REWIND HISTORY (NES & SNES)") == std::string::npos);
+
+            // Dr. Mario pill fall speed option & 3 new SNES titles regression checks.
+            check(mainCpp.find("drMario/pillSpeed") != std::string::npos);
+            check(mainCpp.find("0 HOLD 030B") != std::string::npos);
+            check(mainCpp.find("RR_ARKANOID_TARGET_STAGE") != std::string::npos);
+            check(mainCpp.find("RR_BAM_TARGET_STAGE") != std::string::npos);
+            check(mainCpp.find("RR_C3_TARGET_STAGE") != std::string::npos);
+            check(buildSnes.find("def patch_framework_new_snes_host(") != std::string::npos);
+            check(buildSnes.find("[rr_ark] level_complete") != std::string::npos);
+            check(buildSnes.find("[rr_bam] level_complete") != std::string::npos);
+            check(buildSnes.find("[rr_c3] level_complete") != std::string::npos);
 #endif
+        }
+
+        // Arkanoid: Doh It Again, Bust-A-Move, and Contra III: The Alien Wars (SNES).
+        {
+            struct NewSnesExpectation {
+                const char* title;
+                std::size_t fileSize;
+                const char* sha1;
+                std::uint32_t crc32;
+                int maxLevel;
+            };
+            const NewSnesExpectation expected[] = {
+                {"Arkanoid: Doh It Again", 524288, "6b08e8fa5c17aa3b435bf611aae7db0abb0a878e", 0xB50503A0u, rr::kArkanoidStageCount - 1},
+                {"Bust-A-Move", 524288, "43b8da73ee83c82b3a70092503f26c73e2333eee", 0x3266FD23u, rr::kBustAMoveStageCount - 1},
+                {"Contra III: The Alien Wars", 1048576, "265886e3f665adf2507e7b2f08b6b2ed9d0018b2", 0x84DA7CFEu, rr::kContra3StageCount - 1},
+            };
+            std::vector<rr::Game> newSnesGames;
+            for (const auto& item : expected) {
+                const auto* rom = rr::findSupportedRom(item.fileSize, item.sha1, item.crc32);
+                check(rom && rom->gameTitle == item.title && rom->console == "SNES");
+                newSnesGames.push_back({item.title, item.title, "SNES", 3, "", "", ""});
+            }
+            const auto run = rr::makeRun(newSnesGames, {0, 1, 2}, 15, "new-snes-seed");
+            check(run.size() == 15);
+            for (const auto& st : run) {
+                check(st.gameLevel >= 0 && st.gameLevel <= expected[st.gameIndex].maxLevel);
+            }
+            check(std::string(rr::contra3StageName(0)).find("Neo City") != std::string::npos);
+            check(std::string(rr::contra3StageName(5)).find("Alien Fortress") != std::string::npos);
+        }
+
+        // Ninja Gaiden (NES): RAM-based stage-clear detector tests.
+        {
+            rr::NinjaGaidenClearDetector ng;
+            ng.reset(3); // Act 2-2 (stage index 3)
+            // Title/intro/cutscene: HP == 0 must not arm.
+            check(!ng.observe(3, 0, 0x00));
+            check(!ng.isArmed());
+            // Active gameplay with clear bit already high must not arm.
+            check(!ng.observe(3, 0x10, 0x80));
+            check(!ng.isArmed());
+            // Active gameplay on stage 3 arms.
+            check(!ng.observe(3, 0x10, 0x00));
+            check(ng.isArmed());
+            // Still in stage 3, no clear signal.
+            check(!ng.observe(3, 0x08, 0x00));
+            // Single-sample advance does not trigger yet; regressing disarms.
+            check(!ng.observe(4, 0x10, 0x00));
+            check(!ng.observe(0, 0x00, 0x00)); // Game Over -> stage 0 disarms
+            check(!ng.isArmed());
+            check(!ng.observe(4, 0x10, 0x00)); // Disarmed -> stage 4 ignored
+
+            // Re-arm and confirm stage advance across two consecutive polls.
+            check(!ng.observe(3, 0x10, 0x00));
+            check(ng.isArmed());
+            check(!ng.observe(4, 0x10, 0x00));
+            check(ng.observe(4, 0x10, 0x00));
+
+            // Boss / stage-exit flag ($00BE bit 7) triggers immediately when armed.
+            ng.reset(5); // Act 3-2 (stage index 5)
+            check(!ng.observe(5, 0x10, 0x00));
+            check(ng.isArmed());
+            check(ng.observe(5, 0x0A, 0x80));
         }
     }
 }

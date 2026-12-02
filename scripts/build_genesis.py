@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v10"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v11"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -687,6 +687,116 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
             1,
         )
 
+    if "/* retro-roulette-savestate-rewind-gate */" not in patched:
+        gate_helpers_anchor = "int runner_save_state_file(const char *path);"
+        if gate_helpers_anchor not in patched:
+            raise RuntimeError(f"Could not locate runner_save_state_file declaration in {main_c_path}")
+        patched = patched.replace(
+            gate_helpers_anchor,
+            "/* retro-roulette-savestate-rewind-gate */\n"
+            "static int rr_genesis_savestates_unlocked(void) {\n"
+            "    const char *v = getenv(\"RR_SAVESTATES_UNLOCKED\");\n"
+            "    return v && v[0] == '1';\n"
+            "}\n"
+            "static int rr_genesis_rewind_unlocked(void) {\n"
+            "    const char *v = getenv(\"RR_REWIND_UNLOCKED\");\n"
+            "    if (v && v[0]) return v[0] == '1';\n"
+            "    return g_app_config.rewind_enabled != 0;\n"
+            "}\n"
+            "int runner_save_state_file(const char *path);",
+            1,
+        )
+
+        runtime_ui_anchor = (
+            '    if (g_game_spec.state_size && (!strcmp(i->key,"states.save") || !strcmp(i->key,"states.load"))) {'
+        )
+        if runtime_ui_anchor not in patched:
+            raise RuntimeError(f"Could not locate runtime_ui_action state handler in {main_c_path}")
+        patched = patched.replace(
+            runtime_ui_anchor,
+            '    if (g_game_spec.state_size && (!strcmp(i->key,"states.save") || !strcmp(i->key,"states.load"))) {\n'
+            '        if (!rr_genesis_savestates_unlocked()) return 0;',
+            1,
+        )
+
+        rewind_cfg_anchor = (
+            "    genesis_local_states_configure(*s_data_dir?s_data_dir:s_exe_dir, g_app_config.rewind_enabled &&\n"
+            "                                   (!g_game_spec.state_unavailable_reason ||\n"
+            "                                    !g_game_spec.state_unavailable_reason()),"
+        )
+        if rewind_cfg_anchor not in patched:
+            raise RuntimeError(f"Could not locate genesis_local_states_configure call in {main_c_path}")
+        patched = patched.replace(
+            rewind_cfg_anchor,
+            "    genesis_local_states_configure(*s_data_dir?s_data_dir:s_exe_dir, rr_genesis_rewind_unlocked() && g_app_config.rewind_enabled &&\n"
+            "                                   (!g_game_spec.state_unavailable_reason ||\n"
+            "                                    !g_game_spec.state_unavailable_reason()),",
+            1,
+        )
+
+        fkey_anchor = (
+            "                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&\n"
+            "                    ev.key.keysym.sym == SDLK_F7) {\n"
+            "                    overlay_request = 2; continue;\n"
+            "                }\n"
+            "                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&\n"
+            "                    ev.key.keysym.sym == SDLK_F8) {\n"
+            "                    overlay_request = 1; continue;\n"
+            "                }"
+        )
+        if fkey_anchor not in patched:
+            raise RuntimeError(f"Could not locate F7/F8 overlay hotkeys in {main_c_path}")
+        patched = patched.replace(
+            fkey_anchor,
+            "                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&\n"
+            "                    ev.key.keysym.sym == SDLK_F7) {\n"
+            "                    if (rr_genesis_savestates_unlocked()) overlay_request = 2;\n"
+            "                    continue;\n"
+            "                }\n"
+            "                if (!ev.key.repeat && !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL)) &&\n"
+            "                    ev.key.keysym.sym == SDLK_F8) {\n"
+            "                    if (rr_genesis_rewind_unlocked()) overlay_request = 1;\n"
+            "                    continue;\n"
+            "                }",
+            1,
+        )
+
+        slot_anchor = "                    if (slot >= 1 && slot <= 9) {"
+        if slot_anchor not in patched:
+            raise RuntimeError(f"Could not locate F1..F9 savestate slot check in {main_c_path}")
+        patched = patched.replace(
+            slot_anchor,
+            "                    if (slot >= 1 && slot <= 9 && rr_genesis_savestates_unlocked()) {",
+            1,
+        )
+
+        pad_overlay_anchor = (
+            "            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind)\n"
+            "                overlay_request = 1;\n"
+            "            else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu)\n"
+            "                overlay_request = 2;"
+        )
+        if pad_overlay_anchor not in patched:
+            raise RuntimeError(f"Could not locate gamepad overlay checks in {main_c_path}")
+        patched = patched.replace(
+            pad_overlay_anchor,
+            "            if ((pad & rewind) == rewind && (prev_overlay_pad & rewind) != rewind) {\n"
+            "                if (rr_genesis_rewind_unlocked()) overlay_request = 1;\n"
+            "            } else if ((pad & menu) == menu && (prev_overlay_pad & menu) != menu) {\n"
+            "                if (rr_genesis_savestates_unlocked()) overlay_request = 2;\n"
+            "            }",
+            1,
+        )
+
+        quicksave_anchor = "            if ((save_slot || load_slot) && !input_gameplay_blocked()) {"
+        if quicksave_anchor not in patched:
+            raise RuntimeError(f"Could not locate controller quicksave/quickload check in {main_c_path}")
+        patched = patched.replace(
+            quicksave_anchor,
+            "            if ((save_slot || load_slot) && !input_gameplay_blocked() && rr_genesis_savestates_unlocked()) {",
+            1,
+        )
+
     main_c_path.write_text(patched, encoding="utf-8")
 
 
@@ -700,6 +810,7 @@ def stage_engine_source(
         _GENESIS_PATCH_REVISION,
         engine_ref,
         "fill-window-v1",
+        "savestate-rewind-gate-v1",
     ]) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return

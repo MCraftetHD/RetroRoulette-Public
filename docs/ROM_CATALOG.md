@@ -14,7 +14,6 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Mario & Yoshi (Europe) | 163856 | `9ca35258a3637b43c45ef7f17a75c7b32ea969a8` | 1 (MMC1) |
 | Mike Tyson’s Punch-Out!! (Europe PRG 1) | 262160 | `fad710ce737b489b35834aaf43d6660fc3a6b79f` | 9 (MMC2) |
 | Zelda II: The Adventure of Link (Europe PRG 2) | 262160 | `354577d85f6cdaf105b708013b20ac936dc32fa1` | 1 (MMC1) |
-| The Adventures of Bayou Billy (USA) | 262160 | `7ebcfdc5cebfcd64bb371ede1af42e1b36a7e3e1` | 1 (MMC1) |
 | Kirby’s Adventure (USA PRG 1) | 786448 | `f324e7c8c3ad102ecdcca011ecc494f6f345d768` | 4 (MMC3) |
 | Mega Man (USA) | 131088 | `f0cc04fbebb2552687309da9af94750f7161d722` | 2 (UxROM; private legacy-header cleanup) |
 | Mega Man 2 (USA) | 262160 | `6b5b9235c3f630486ed8f07a133b044eaa2e22b2` | 1 (MMC1) |
@@ -33,6 +32,9 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Super Mario World (USA) | 524288 | `6b47bb75d16514b6a476aa0c73a683a2a4c18765` | LoROM |
 | Super Mario World 2: Yoshi’s Island (USA Rev 1) | 2097152 | `34612a93741f156d6e497462ab7f253cb8a959a0` | LoROM (SuperFX) |
 | Teenage Mutant Ninja Turtles IV: Turtles in Time (USA) | 1048576 | `4f8fc0f45023e0339e501054b253c33f479a001a` | LoROM |
+| Arkanoid: Doh It Again (USA) | 524288 | `6b08e8fa5c17aa3b435bf611aae7db0abb0a878e` | LoROM |
+| Bust-A-Move (USA) | 524288 | `43b8da73ee83c82b3a70092503f26c73e2333eee` | LoROM |
+| Contra III: The Alien Wars (USA) | 1048576 | `265886e3f665adf2507e7b2f08b6b2ed9d0018b2` | LoROM |
 
 The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM probe.
 

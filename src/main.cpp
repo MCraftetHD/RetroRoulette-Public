@@ -1174,25 +1174,25 @@ QString buildFlavorFor(const rr::Game& game) {
         const QString engineRef = genesisEngineRefFor(QString::fromStdString(game.title));
         return QStringLiteral("genesisrecomp-%1-sonic-v1-%2").arg(engineRef, genesisPatchRevision());
     }
-    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
-    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Kirby’s Adventure") return QStringLiteral("kirby-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man") return QStringLiteral("megaman1-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 2") return QStringLiteral("megaman2-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 3") return QStringLiteral("megaman3-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 4") return QStringLiteral("megaman4-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 5") return QStringLiteral("megaman5-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1");
-    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1");
+    if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v1-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v1-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Excitebike") return QStringLiteral("excitebike-menu-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Donkey Kong Classics") return QStringLiteral("dk-classics-cnrom-mapper3-fix-v2-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mario & Yoshi") return QStringLiteral("mario-yoshi-mode-start-v1-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Ghosts’n Goblins (USA)") return QStringLiteral("gng-ram-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Metroid") return QStringLiteral("metroid-runtime-area-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mike Tyson’s Punch-Out!!") return QStringLiteral("punchout-runtime-opponent-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Teenage Mutant Hero Turtles") return QStringLiteral("tmht-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Zelda II: The Adventure of Link") return QStringLiteral("zelda2-stage-select-v3-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Kirby’s Adventure") return QStringLiteral("kirby-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man") return QStringLiteral("megaman1-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man 2") return QStringLiteral("megaman2-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man 3") return QStringLiteral("megaman3-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man 4") return QStringLiteral("megaman4-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man 5") return QStringLiteral("megaman5-stage-select-v1-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v2-audio-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
+    return QStringLiteral("runner-audio-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
  * does not name all of them. `buildFlavorFor` covers the ROM-specific
@@ -1211,7 +1211,7 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 26;
+inline constexpr int kNesRunnerBuildVersion = 27;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -1713,8 +1713,10 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
         // $006D is the ROM's current-stage index (0..21). Hold the chosen
         // value through reset/title setup, then use the normal two-step Start
         // route: title to Act intro, then Act intro into the selected stage.
+        // Release the hold at frame 420 (and again once active gameplay is
+        // observed) so clearing the stage can advance $006D naturally.
         QSaveFile output(destination);
-        const QByteArray schedule = QStringLiteral("0 HOLD 006D %1\n100 START\n101 -\n300 START\n301 -\n")
+        const QByteArray schedule = QStringLiteral("0 HOLD 006D %1\n100 START\n101 -\n300 START\n301 -\n420 UNHOLD 006D\n")
             .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Ninja Gaiden stage-selection schedule.";
@@ -1975,15 +1977,18 @@ bool prepareRuntimeInput(const rr::Game& game, const rr::Stage& stage, QString& 
             error = "The selected Dr. Mario level is outside the supported 0–20 range.";
             return false;
         }
+        const int pillSpeed = std::clamp(QSettings().value("drMario/pillSpeed", 1).toInt(), 0, 2);
         const QString destination = appDataRoot() + "/runtime-inputs/" + QString::fromStdString(game.id) +
-            QStringLiteral("-level-%1.input").arg(stage.gameLevel);
+            QStringLiteral("-level-%1-speed-%2.input").arg(stage.gameLevel).arg(pillSpeed);
         if (!QDir().mkpath(QFileInfo(destination).absolutePath())) {
             error = "Could not create the private Dr. Mario startup schedule.";
             return false;
         }
         QSaveFile output(destination);
-        const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n100 UNHOLD 0316\n")
-            .arg(stage.gameLevel, 2, 16, QChar('0')).toUpper().toLatin1();
+        const QByteArray schedule = QStringLiteral("0 HOLD 0316 %1\n0 HOLD 030B %2\n100 UNHOLD 0316\n100 UNHOLD 030B\n")
+            .arg(stage.gameLevel, 2, 16, QChar('0'))
+            .arg(pillSpeed, 2, 16, QChar('0'))
+            .toUpper().toLatin1();
         if (!output.open(QIODevice::WriteOnly) || output.write(schedule) != schedule.size() || !output.commit()) {
             error = "Could not write the private Dr. Mario RAM startup schedule.";
             return false;
@@ -2062,8 +2067,9 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     const auto sigpipePatched = stageTcpPatched ? rr::patchRunnerIgnoreSigpipe(*stageTcpPatched) : std::nullopt;
     const auto exitDumpPatched = sigpipePatched ? rr::patchRunnerExitRamDump(*sigpipePatched) : std::nullopt;
     const auto fillWindowPatched = exitDumpPatched ? rr::patchRunnerFillWindow(*exitDumpPatched) : std::nullopt;
-    if (!fillWindowPatched) {
-        error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, exit RAM-dump, or fill-window hook did not match the expected source; no upstream file was modified.";
+    const auto savestateGatePatched = fillWindowPatched ? rr::patchRunnerSavestateGate(*fillWindowPatched) : std::nullopt;
+    if (!savestateGatePatched) {
+        error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, exit RAM-dump, fill-window, or savestate-gate hook did not match the expected source; no upstream file was modified.";
         return false;
     }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
@@ -2076,7 +2082,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(fillWindowPatched->data(), static_cast<qint64>(fillWindowPatched->size())) != static_cast<qint64>(fillWindowPatched->size()) ||
+        output.write(savestateGatePatched->data(), static_cast<qint64>(savestateGatePatched->size())) != static_cast<qint64>(savestateGatePatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -2203,7 +2209,13 @@ QString controllerMappingValue(const QString& console, const QString& action) {
     return QSettings().value(key, defaultControllerMappingValue(console, action)).toString();
 }
 bool configuredRewindEnabled() {
-    return QSettings().value(QStringLiteral("rewind/enabled"), true).toBool();
+    QSettings settings;
+    if (!settings.contains(QStringLiteral("rewind/secretMenuDefaultOffMigrated"))) {
+        settings.setValue(QStringLiteral("rewind/enabled"), false);
+        settings.setValue(QStringLiteral("rewind/secretMenuDefaultOffMigrated"), true);
+        settings.sync();
+    }
+    return settings.value(QStringLiteral("rewind/enabled"), false).toBool();
 }
 bool configuredAutoAdvanceEnabled() {
     QSettings settings;
@@ -2473,13 +2485,18 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
     };
     QList<QPair<QString, QString>> nesPadValues;
     QList<QPair<QString, QString>> nesShortcutPadValues;
+    QList<QPair<QString, QString>> nesPadValues;
+    QList<QPair<QString, QString>> nesShortcutPadValues;
     QList<QPair<QString, QString>> nesDisplayValues;
+    QList<QPair<QString, QString>> nesAudioValues;
+    const int globalVolume = configuredCueVolumePercent();
     if (game.console == "NES") {
         for (const QString action : {"a", "b", "select", "start", "up", "down", "left", "right"})
             nesPadValues.append({action, controllerMappingValue(QStringLiteral("NES"), action)});
         nesShortcutPadValues.append({QStringLiteral("rewind"), gamepadRewindValue(QStringLiteral("NES"))});
         nesDisplayValues.append({QStringLiteral("IntegerScale"), QStringLiteral("0")});
         nesDisplayValues.append({QStringLiteral("Fullscreen"), QStringLiteral("0")});
+        nesAudioValues.append({QStringLiteral("Volume"), QString::number(globalVolume)});
     }
     auto applyConfigUpdates = [&]() {
         QString writeErr;
@@ -2493,6 +2510,9 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
             return false;
         if (!nesDisplayValues.isEmpty() &&
             !writeIniMappingSection(configPath, QStringLiteral("Display"), nesDisplayValues, writeErr))
+            return false;
+        if (!nesAudioValues.isEmpty() &&
+            !writeIniMappingSection(configPath, QStringLiteral("Audio"), nesAudioValues, writeErr))
             return false;
         return true;
     };
@@ -2511,6 +2531,47 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
                                .arg(configPath),
                            "launcher", true);
     return true;
+}
+
+void prepareConsoleAudioAndRewindConfig(const rr::Game& game, const QString& executableDirectory,
+                                        bool rewindEnabled, int rewindSeconds) {
+    const int globalVolume = configuredCueVolumePercent();
+    const int depth = rr::rewindDepthForSeconds(rewindSeconds);
+    const int interval = rr::kRewindCaptureIntervalFrames;
+    QString writeErr;
+    if (game.console == "SNES") {
+        const QString snesConfigPath = executableDirectory + "/config.ini";
+        const QList<QPair<QString, QString>> soundValues{
+            {QStringLiteral("Volume"), QString::number(globalVolume)},
+        };
+        const QList<QPair<QString, QString>> rewindValues{
+            {QStringLiteral("Enabled"), QString::number(rewindEnabled ? 1 : 0)},
+            {QStringLiteral("Depth"), QString::number(depth)},
+            {QStringLiteral("Interval"), QString::number(interval)},
+        };
+        if (!writeIniMappingSection(snesConfigPath, QStringLiteral("Sound"), soundValues, writeErr) ||
+            !writeIniMappingSection(snesConfigPath, QStringLiteral("Rewind"), rewindValues, writeErr)) {
+            writeDiagnosticMessage(QStringLiteral("SNES settings %1 could not be updated: %2")
+                                       .arg(snesConfigPath, writeErr),
+                                   "launcher", true);
+        }
+    } else if (game.console == "Genesis") {
+        const QString genesisConfigPath = executableDirectory + "/settings.ini";
+        const QList<QPair<QString, QString>> audioValues{
+            {QStringLiteral("volume"), QString::number(globalVolume)},
+        };
+        const QList<QPair<QString, QString>> rewindValues{
+            {QStringLiteral("enabled"), QString::number(rewindEnabled ? 1 : 0)},
+            {QStringLiteral("depth"), QString::number(depth)},
+            {QStringLiteral("interval"), QString::number(interval)},
+        };
+        if (!writeIniMappingSection(genesisConfigPath, QStringLiteral("audio"), audioValues, writeErr) ||
+            !writeIniMappingSection(genesisConfigPath, QStringLiteral("rewind"), rewindValues, writeErr)) {
+            writeDiagnosticMessage(QStringLiteral("Genesis settings %1 could not be updated: %2")
+                                       .arg(genesisConfigPath, writeErr),
+                                   "launcher", true);
+        }
+    }
 }
 
 QString gameCardStyle() {
@@ -2621,7 +2682,17 @@ int bestSoftcoreMedal(const QString& gameId) {
     return std::clamp(settings.value("softcore/medals/" + gameId, 0).toInt(), 0, 3);
 }
 int configuredCueVolumePercent() {
-    return std::clamp(QSettings().value("audio/cueVolume", 100).toInt(), 0, 100);
+    QSettings settings;
+    if (!settings.contains(QStringLiteral("audio/globalVolume"))) {
+        const int legacy = settings.value(QStringLiteral("audio/cueVolume"), 100).toInt();
+        const int migrated = (settings.contains(QStringLiteral("audio/cueVolume")) && legacy != 100)
+            ? std::clamp(legacy, 0, 100)
+            : 70;
+        settings.setValue(QStringLiteral("audio/globalVolume"), migrated);
+        settings.setValue(QStringLiteral("audio/cueVolume"), migrated);
+        settings.sync();
+    }
+    return std::clamp(settings.value(QStringLiteral("audio/globalVolume"), 70).toInt(), 0, 100);
 }
 
 QString checkpointMetadataPath() { return appDataRoot() + "/run-checkpoint.json"; }
@@ -3074,6 +3145,7 @@ public:
             pollDrMarioCompletion();
             pollZelda2Completion();
             pollKirbyCompletion();
+            pollNinjaGaidenCompletion();
             pollMegaManCompletion();
             pollSonicCompletion();
             pollYoshiMode();
@@ -3185,8 +3257,16 @@ public:
                 statusLabel_->setText(QString("Tetris · starting speed level %1 selected")
                     .arg(stage.gameLevel));
             } else if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
+                ninjaGaidenClearDetector_.reset(stage.gameLevel);
+                ninjaGaidenUnholdSent_ = false;
+                ninjaGaidenCompletionMonitoring_ = gameSpecificAutoAdvanceActive(stage, game);
                 statusLabel_->setText(QString("Ninja Gaiden · %1 (%2/22) selected; traverse to the stage exit")
                     .arg(ninjaGaidenStageName(stage.gameLevel)).arg(stage.gameLevel + 1));
+                if (ninjaGaidenCompletionMonitoring_) {
+                    levelPollTimer_.setInterval(100);
+                    levelPollTimer_.start();
+                    pollNinjaGaidenCompletion();
+                }
             } else if (game.title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
                 statusLabel_->setText(QString("Punch-Out!! · Bout %1/14 · %2")
                     .arg(stage.gameLevel + 1).arg(punchOutOpponentName(stage.gameLevel)));
@@ -3359,7 +3439,10 @@ public:
                         game.title == "Donkey Kong Country" ||
                         game.title == "Super Mario World 2: Yoshi’s Island" ||
                         game.title == "Teenage Mutant Ninja Turtles IV: Turtles in Time" ||
-                        rr::isSuperBombermanTitle(game.title);
+                        rr::isSuperBombermanTitle(game.title) ||
+                        game.title == "Arkanoid: Doh It Again" ||
+                        game.title == "Bust-A-Move" ||
+                        game.title == "Contra III: The Alien Wars";
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
@@ -3393,8 +3476,12 @@ public:
             const bool sb3Cleared = completeLines.contains("[rr_sb3] level_complete");
             const bool sb4Cleared = completeLines.contains("[rr_sb4] level_complete");
             const bool sb5Cleared = completeLines.contains("[rr_sb5] level_complete");
+            const bool arkCleared = completeLines.contains("[rr_ark] level_complete");
+            const bool bamCleared = completeLines.contains("[rr_bam] level_complete");
+            const bool c3Cleared = completeLines.contains("[rr_c3] level_complete");
             if ((smwCleared || dkcCleared || tmntCleared || yiCleared ||
-                 sb1Cleared || sb2Cleared || sb3Cleared || sb4Cleared || sb5Cleared) &&
+                 sb1Cleared || sb2Cleared || sb3Cleared || sb4Cleared || sb5Cleared ||
+                 arkCleared || bamCleared || c3Cleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -3412,6 +3499,9 @@ public:
                     : sb3Cleared ? "Super Bomberman 3"
                     : sb4Cleared ? "Super Bomberman 4"
                     : sb5Cleared ? "Super Bomberman 5"
+                    : arkCleared ? "Arkanoid: Doh It Again"
+                    : bamCleared ? "Bust-A-Move"
+                    : c3Cleared ? "Contra III: The Alien Wars"
                     : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
@@ -3477,7 +3567,10 @@ public:
                     const bool hosted = snesGame.title == "Super Mario World" ||
                         snesGame.title == "Donkey Kong Country" ||
                         snesGame.title == "Super Mario World 2: Yoshi’s Island" ||
-                        rr::isSuperBombermanTitle(snesGame.title);
+                        rr::isSuperBombermanTitle(snesGame.title) ||
+                        snesGame.title == "Arkanoid: Doh It Again" ||
+                        snesGame.title == "Bust-A-Move" ||
+                        snesGame.title == "Contra III: The Alien Wars";
                     statusLabel_->setText(hosted
                         ? QString("%1 · hosted level; the launcher advances when the game reports the clear")
                               .arg(QString::fromStdString(snesGame.title))
@@ -3613,6 +3706,15 @@ public:
         });
         statusLabel_->setText(QString("Twitch reward · rewinding up to %1 seconds…").arg(seconds));
         return true;
+    }
+    void setSavestatesUnlocked(bool unlocked) {
+        savestatesUnlocked_ = unlocked;
+    }
+    void setCueVolumePercent(int percent) {
+        const qreal vol = cuesMuted_ ? 0.0 : (std::clamp(percent, 0, 100) / 100.0);
+        clearSoundOutput_.setVolume(vol);
+        lostLifeSoundOutput_.setVolume(vol);
+        runWonSoundOutput_.setVolume(vol);
     }
     void setInvincibilityOverride(bool enabled, const QSet<QString>& titles) {
         invincibilityEnabled_ = enabled;
@@ -4039,6 +4141,14 @@ private:
         // (world, stage-in-world, and hub/level room high byte).
         kirbyReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0521}, {"len", 0x3F}});
     }
+    void pollNinjaGaidenCompletion() {
+        if (!ninjaGaidenCompletionMonitoring_ || ninjaGaidenReadPending_ || gameSignalTriggered_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) return;
+        ninjaGaidenReadPending_ = true;
+        // One contiguous read covers $0065 (HP), $006D (stage 0..21), and $00BE
+        // (stage-clear / boss-defeat flag bit 7).
+        ninjaGaidenReadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "read_ram"}, {"addr", 0x0065}, {"len", 0x5A}});
+    }
     void pollMegaManCompletion() {
         if (!megaManCompletionMonitoring_ || megaManReadPending_ || gameSignalTriggered_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState) return;
@@ -4252,8 +4362,8 @@ private:
             (game.title == "Pac-Man" || game.title == "Wario’s Woods" || game.title == "Yoshi’s Cookie" ||
              game.title == "Super Mario Bros." || game.title == "Contra" ||
              game.title == "Dr. Mario" || game.title == "Zelda II: The Adventure of Link" ||
-             game.title == "Kirby’s Adventure" || isMegaManTitle(qs(game.title)) ||
-             rr::isSonicTitle(game.title))) return true;
+             game.title == "Kirby’s Adventure" || game.title == "Ninja Gaiden" ||
+             isMegaManTitle(qs(game.title)) || rr::isSonicTitle(game.title))) return true;
         return game.title == "Castlevania";
     }
     void resetSceneAutoAdvance() {
@@ -4670,6 +4780,43 @@ private:
                     levelPollTimer_.stop();
                     sendStageOverlay(false);
                     statusLabel_->setText("Kirby’s Adventure · stage cleared · advancing");
+                    clearButton_->setEnabled(false);
+                    pauseButton_->setEnabled(false);
+                    playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
+                    const auto completedStage = stage_;
+                    QTimer::singleShot(1000, this, [this, completedStage] {
+                        if (stage_ == completedStage) completeClearStage();
+                    });
+                }
+                continue;
+            }
+            if (ninjaGaidenReadPending_ && responseId == ninjaGaidenReadRequestId_) {
+                ninjaGaidenReadPending_ = false;
+                if (!response.value("ok").toBool()) {
+                    ninjaGaidenCompletionMonitoring_ = false;
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Ninja Gaiden · RAM completion signal unavailable; clear manually");
+                    continue;
+                }
+                const QString memory = response.value("hex").toString().toUpper();
+                if (memory.size() < 0x5A * 2) continue;
+                bool hpOk = false, stageOk = false, flagOk = false;
+                const int hp = memory.mid(0, 2).toInt(&hpOk, 16);
+                const int currentStage = memory.mid((0x006D - 0x0065) * 2, 2).toInt(&stageOk, 16);
+                const int clearFlag = memory.mid((0x00BE - 0x0065) * 2, 2).toInt(&flagOk, 16);
+                if (!hpOk || !stageOk || !flagOk) continue;
+                const bool cleared = ninjaGaidenClearDetector_.observe(currentStage, hp, clearFlag);
+                if (!ninjaGaidenUnholdSent_ && ninjaGaidenClearDetector_.isArmed()) {
+                    sendCheat("UNHOLD 006D");
+                    ninjaGaidenUnholdSent_ = true;
+                }
+                if (ninjaGaidenCompletionMonitoring_ && saveCheckpointRequestId_ == 0 && cleared) {
+                    ninjaGaidenCompletionMonitoring_ = false;
+                    gameSignalTriggered_ = true;
+                    sceneAdvanceTriggered_ = true;
+                    sceneAutoAdvanceTimer_.stop();
+                    levelPollTimer_.stop();
+                    statusLabel_->setText("Ninja Gaiden · stage cleared · advancing");
                     clearButton_->setEnabled(false);
                     pauseButton_->setEnabled(false);
                     playCustomSound(clearSoundPlayer_, levelClearedSoundPath_);
@@ -5287,8 +5434,12 @@ private:
         }
         if (game.title == "Dr. Mario" && stage.gameLevel >= 0) {
             const int viruses = (stage.gameLevel + 1) * 4;
-            const QString label = QStringLiteral("Level %1 (%2 viruses)").arg(stage.gameLevel).arg(viruses);
-            return {QStringLiteral("TARGET: ") + label, QStringLiteral("level %1").arg(stage.gameLevel)};
+            const int pillSpeed = std::clamp(QSettings().value("drMario/pillSpeed", 1).toInt(), 0, 2);
+            const QString speedName = pillSpeed == 0 ? QStringLiteral("LOW")
+                : pillSpeed == 2 ? QStringLiteral("HI") : QStringLiteral("MED");
+            const QString label = QStringLiteral("Level %1 (%2 viruses · %3 speed)")
+                .arg(stage.gameLevel).arg(viruses).arg(speedName);
+            return {QStringLiteral("TARGET: ") + label, QStringLiteral("level %1 · %2").arg(stage.gameLevel).arg(speedName)};
         }
         if (game.title == "Super Mario Bros." && stage.gameLevel >= 0) {
             const QString label = QStringLiteral("World %1-%2")
@@ -5302,10 +5453,6 @@ private:
         if (game.title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
             const QString opponent = punchOutOpponentName(stage.gameLevel);
             const QString label = QStringLiteral("Bout %1/14 · %2").arg(stage.gameLevel + 1).arg(opponent);
-            return {QStringLiteral("TARGET: ") + label, label};
-        }
-        if (game.title == "The Adventures of Bayou Billy") {
-            const QString label = QStringLiteral("Stage 1 · Bourbon Street (Story Start)");
             return {QStringLiteral("TARGET: ") + label, label};
         }
         if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
@@ -5382,6 +5529,20 @@ private:
                 }
                 return {QStringLiteral("TARGET: ") + label, label};
             }
+        }
+        if (game.title == "Arkanoid: Doh It Again" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Round %1/%2")
+                .arg(stage.gameLevel + 1).arg(rr::kArkanoidStageCount);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Bust-A-Move" && stage.gameLevel >= 0) {
+            const QString label = QStringLiteral("Round %1/%2")
+                .arg(stage.gameLevel + 1).arg(rr::kBustAMoveStageCount);
+            return {QStringLiteral("TARGET: ") + label, label};
+        }
+        if (game.title == "Contra III: The Alien Wars" && stage.gameLevel >= 0) {
+            const QString label = QString::fromLatin1(rr::contra3StageName(stage.gameLevel));
+            return {QStringLiteral("TARGET: ") + label, label};
         }
         if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
             if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
@@ -5579,6 +5740,10 @@ private:
         kirbyReadPending_ = false;
         kirbyCompletionMonitoring_ = false;
         kirbyClearDetector_.reset(-1, -1);
+        ninjaGaidenReadPending_ = false;
+        ninjaGaidenCompletionMonitoring_ = false;
+        ninjaGaidenUnholdSent_ = false;
+        ninjaGaidenClearDetector_.reset(-1);
         megaManReadPending_ = false;
         megaManCompletionMonitoring_ = false;
         megaManActiveTitle_.clear();
@@ -5623,8 +5788,11 @@ private:
                 return;
             }
             arguments << "--config" << runnerConfig;
-        } else if (game.console == "Genesis") {
-            arguments << "--no-launcher";
+        } else {
+            prepareConsoleAudioAndRewindConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds);
+            if (game.console == "Genesis") {
+                arguments << "--no-launcher";
+            }
         }
         if ((game.title == "Donkey Kong Classics" || game.title == "Dr. Mario" || game.title == "Super Mario Bros." || game.title == "Excitebike" ||
              game.title == "Mario & Yoshi" || game.title == "Metroid" || game.title == "Ninja Gaiden" ||
@@ -5665,6 +5833,10 @@ private:
                                allowBackgroundInput ? QStringLiteral("1") : QStringLiteral("0"));
         gameEnvironment.insert(QStringLiteral("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"),
                                allowBackgroundInput ? QStringLiteral("1") : QStringLiteral("0"));
+        gameEnvironment.insert(QStringLiteral("RR_SAVESTATES_UNLOCKED"),
+                               savestatesUnlocked_ ? QStringLiteral("1") : QStringLiteral("0"));
+        gameEnvironment.insert(QStringLiteral("RR_REWIND_UNLOCKED"),
+                               rewindEnabled ? QStringLiteral("1") : QStringLiteral("0"));
         if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
             // The runtime traces stop after RR_FRAME_TRACE frames, default 240
@@ -5862,6 +6034,35 @@ private:
                                                .arg(stages_.size())
                                                .arg(sb3AllSubstages ? QStringLiteral(", all substages") : QString()));
                 }
+            } else if (game.title == "Arkanoid: Doh It Again" && stage.gameLevel >= 0) {
+                const int roundIdx = std::clamp(stage.gameLevel, 0, rr::kArkanoidStageCount - 1);
+                const QString targetHex = QStringLiteral("%1").arg(roundIdx, 2, 16, QChar('0'));
+                gameEnvironment.insert(QStringLiteral("RR_ARKANOID_TARGET_STAGE"), targetHex);
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_ARKANOID_AUTO_ADVANCE"), QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral("Arkanoid target round: 0x%1 (Round %2/%3, gauntlet %4/%5)")
+                    .arg(targetHex).arg(roundIdx + 1).arg(rr::kArkanoidStageCount)
+                    .arg(stage_ + 1).arg(stages_.size()));
+            } else if (game.title == "Bust-A-Move" && stage.gameLevel >= 0) {
+                const int roundNum = std::clamp(stage.gameLevel, 0, rr::kBustAMoveStageCount - 1) + 1;
+                const QString targetHex = QStringLiteral("%1").arg(roundNum, 2, 16, QChar('0'));
+                gameEnvironment.insert(QStringLiteral("RR_BAM_TARGET_STAGE"), targetHex);
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_BAM_AUTO_ADVANCE"), QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral("Bust-A-Move target round: 0x%1 (Round %2/%3, gauntlet %4/%5)")
+                    .arg(targetHex).arg(roundNum).arg(rr::kBustAMoveStageCount)
+                    .arg(stage_ + 1).arg(stages_.size()));
+            } else if (game.title == "Contra III: The Alien Wars" && stage.gameLevel >= 0) {
+                const int stageNum = std::clamp(stage.gameLevel, 0, rr::kContra3StageCount - 1) + 1;
+                gameEnvironment.insert(QStringLiteral("RR_C3_TARGET_STAGE"), QString::number(stageNum));
+                if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                    gameEnvironment.insert(QStringLiteral("RR_C3_AUTO_ADVANCE"), QStringLiteral("1"));
+                }
+                writeDiagnosticMessage(QStringLiteral("Contra III target stage: %1 (%2, gauntlet %3/%4)")
+                    .arg(stageNum).arg(QString::fromLatin1(rr::contra3StageName(stage.gameLevel)))
+                    .arg(stage_ + 1).arg(stages_.size()));
             }
         } else if (game.console == "Genesis") {
             if (debugConnectionEnabled_) {
@@ -5962,6 +6163,10 @@ private:
         kirbyReadPending_ = false;
         kirbyCompletionMonitoring_ = false;
         kirbyClearDetector_.reset(-1, -1);
+        ninjaGaidenReadPending_ = false;
+        ninjaGaidenCompletionMonitoring_ = false;
+        ninjaGaidenUnholdSent_ = false;
+        ninjaGaidenClearDetector_.reset(-1);
         megaManReadPending_ = false;
         megaManCompletionMonitoring_ = false;
         megaManActiveTitle_.clear();
@@ -6293,6 +6498,7 @@ private:
     int zelda2Enemy0Hp_ = 0;
     int zelda2Enemy5State_ = 0;
     rr::Zelda2ClearDetector zelda2ClearDetector_;
+    bool savestatesUnlocked_ = false;
     bool invincibilityEnabled_ = false;
     QSet<QString> invincibilityTitles_;
     std::vector<rr::InvincibilityHoldCheat> activeInvincibilityHolds_;
@@ -6300,6 +6506,11 @@ private:
     bool kirbyCompletionMonitoring_ = false;
     int kirbyReadRequestId_ = 0;
     rr::KirbyAdventureClearDetector kirbyClearDetector_;
+    bool ninjaGaidenReadPending_ = false;
+    bool ninjaGaidenCompletionMonitoring_ = false;
+    bool ninjaGaidenUnholdSent_ = false;
+    int ninjaGaidenReadRequestId_ = 0;
+    rr::NinjaGaidenClearDetector ninjaGaidenClearDetector_;
     bool megaManReadPending_ = false;
     bool megaManCompletionMonitoring_ = false;
     int megaManReadRequestId_ = 0;
@@ -7450,41 +7661,13 @@ private:
         sb3AllSubstagesCheck->setStyleSheet("font-weight:600;");
         sb3Card->addWidget(sb3AllSubstagesCheck);
         sb3Card->addWidget(makeHint("When off (default), advancing to the next substage completes the stage. When on, you must clear every remaining substage in that World up to its Boss."));
-
-        auto* rewindCard = makeCard(runPage, "REWIND HISTORY (NES & SNES)",
-            "Rolling snapshot buffer (4 snapshots/s, default 20s) · Press L2 (or F8 in NES) in-game, or use the \"1337\" cheat menu.");
-        auto* rewindEnabledCheck = new QCheckBox("Enable rewind history (last 20s by default)");
-        rewindEnabledCheck->setChecked(configuredRewindEnabled());
-        rewindEnabledCheck->setStyleSheet("font-weight:600;");
-        auto* rewindRow = new QHBoxLayout;
-        rewindRow->setSpacing(12);
-        auto* rewindSlider = new QSlider(Qt::Horizontal);
-        rewindSlider->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
-        rewindSlider->setValue(configuredRewindSeconds());
-        auto* rewindValue = new QSpinBox;
-        rewindValue->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
-        rewindValue->setSuffix(" s");
-        rewindValue->setValue(rewindSlider->value());
-        styleInput(rewindValue);
-        rewindRow->addWidget(new QLabel("Window"));
-        rewindRow->addWidget(rewindSlider, 1);
-        rewindRow->addWidget(rewindValue);
-        connect(rewindSlider, &QSlider::valueChanged, rewindValue, &QSpinBox::setValue);
-        connect(rewindValue, qOverload<int>(&QSpinBox::valueChanged), rewindSlider, &QSlider::setValue);
-        connect(rewindEnabledCheck, &QCheckBox::toggled, rewindSlider, &QSlider::setEnabled);
-        connect(rewindEnabledCheck, &QCheckBox::toggled, rewindValue, &QSpinBox::setEnabled);
-        rewindSlider->setEnabled(rewindEnabledCheck->isChecked());
-        rewindValue->setEnabled(rewindEnabledCheck->isChecked());
-        rewindCard->addWidget(rewindEnabledCheck);
-        rewindCard->addLayout(rewindRow);
-        rewindCard->addWidget(makeHint("Both NES and SNES capture the configured window (default 20s). Press L2 in-game to open rewind, or click Rewind in the run panel on NES."));
         runPage->addStretch();
 
         // ── 2. Audio & Display ────────────────────────────────────────────────
         auto* avPage = makePage();
 
         auto* audioCard = makeCard(avPage, "SOUND & CUES",
-            "Volume and custom sound files for level clears, lost lives, and run victories.");
+            "Global master volume (default 70%) for all consoles (NES, SNES, Genesis) and launcher sound cues.");
         auto* volumeRow = new QHBoxLayout;
         volumeRow->setSpacing(12);
         auto* volumeSlider = new QSlider(Qt::Horizontal);
@@ -7494,13 +7677,14 @@ private:
         volumeValue->setMinimumWidth(44);
         volumeValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         volumeValue->setStyleSheet("color:#c5f36b;font-weight:700;");
-        volumeRow->addWidget(new QLabel("Cue volume"));
+        volumeRow->addWidget(new QLabel("Global volume"));
         volumeRow->addWidget(volumeSlider, 1);
         volumeRow->addWidget(volumeValue);
         connect(volumeSlider, &QSlider::valueChanged, volumeValue, [volumeValue](int value) {
             volumeValue->setText(QString("%1%").arg(value));
         });
         audioCard->addLayout(volumeRow);
+        audioCard->addWidget(makeHint("Applies to NES, SNES, and Genesis games on launch as well as Retro Roulette soundboard cues."));
         auto* soundboardRow = new QHBoxLayout;
         soundboardRow->setSpacing(12);
         soundboardRow->addWidget(makeHint("Assign or preview custom WAV, MP3, OGG, or FLAC clips."), 1);
@@ -7730,16 +7914,15 @@ private:
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
         settings.setValue("rampStyle", rampStyle_);
-        settings.setValue("rewind/enabled", rewindEnabledCheck->isChecked());
-        settings.setValue("rewind/seconds", rewindValue->value());
-        settings.setValue("rewind/default20Migrated", true);
         settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
         settings.setValue("tetris/goalLines", tetrisGoalLines->value());
         settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
         settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
         settings.setValue("twitch/resetCost", resetCost->value());
         settings.setValue("twitch/rewindCost", rewindCost->value());
+        settings.setValue("audio/globalVolume", cueVolumePercent_);
         settings.setValue("audio/cueVolume", cueVolumePercent_);
+        if (activeRun_) activeRun_->setCueVolumePercent(cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
@@ -7793,11 +7976,12 @@ private:
             maxSimultaneousBuilds_ = settings.value("library/nativeBuildMode", 0).toInt() == 1 ? 2 : 1;
         }
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
-        // Invincibility is session-only and must never persist across launches.
-        // Purge any legacy QSettings keys from earlier builds on startup.
+        // Invincibility and save-state unlocks are session-only and must never
+        // persist across launches. Purge any legacy QSettings keys on startup.
         settings.remove("cheats/invincibilityEnabled");
         settings.remove("cheats/invincibilityCustomized");
         settings.remove("cheats/invincibilityGames");
+        savestatesUnlocked_ = false;
         invincibilityEnabled_ = false;
         invincibilityCustomized_ = false;
         invincibilityGames_.clear();
@@ -7857,6 +8041,7 @@ private:
         settings.setValue("rampStyle", rampStyle_);
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
+        settings.setValue("audio/globalVolume", cueVolumePercent_);
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
@@ -11179,6 +11364,7 @@ private:
         QSpinBox* tetrisTimeLimit = nullptr;
         QSpinBox* tetrisGoalLines = nullptr;
         QCheckBox* sb3AllSubstagesCheck = nullptr;
+        QComboBox* drMarioSpeedCombo = nullptr;
 
         if (targetGame->title == "Tetris") {
             auto* desc = new QLabel("Configure your Tetris stage time limit and line clear goal.");
@@ -11225,6 +11411,27 @@ private:
             hint->setWordWrap(true);
             hint->setStyleSheet("color:#8f9fb2;font-size:11px;");
             root->addWidget(hint);
+        } else if (targetGame->title == "Dr. Mario") {
+            auto* speedRow = new QHBoxLayout;
+            auto* speedLabel = new QLabel("PILL FALL SPEED");
+            speedLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
+            drMarioSpeedCombo = new QComboBox;
+            drMarioSpeedCombo->addItem("LOW", 0);
+            drMarioSpeedCombo->addItem("MED (Default)", 1);
+            drMarioSpeedCombo->addItem("HI", 2);
+            const int savedSpeed = std::clamp(settings.value("drMario/pillSpeed", 1).toInt(), 0, 2);
+            drMarioSpeedCombo->setCurrentIndex(savedSpeed);
+            styleInput(drMarioSpeedCombo);
+            speedRow->addWidget(speedLabel);
+            speedRow->addStretch(1);
+            speedRow->addWidget(drMarioSpeedCombo);
+            root->addLayout(speedRow);
+
+            auto* hint = new QLabel(
+                "Controls the capsule fall speed ($030B) applied when Dr. Mario starts a drawn bottle.");
+            hint->setWordWrap(true);
+            hint->setStyleSheet("color:#8f9fb2;font-size:11px;");
+            root->addWidget(hint);
         } else {
             auto* hint = new QLabel("No additional game-specific runner options for this title.");
             hint->setWordWrap(true);
@@ -11265,6 +11472,9 @@ private:
             }
             if (sb3AllSubstagesCheck) {
                 settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
+            }
+            if (drMarioSpeedCombo) {
+                settings.setValue("drMario/pillSpeed", std::clamp(drMarioSpeedCombo->currentData().toInt(), 0, 2));
             }
             saveLibrary();
             QTimer::singleShot(0, this, [this] { refreshTable(); });
@@ -11513,9 +11723,6 @@ private:
             if (game.title == "Mike Tyson’s Punch-Out!!" && stage.gameLevel >= 0) {
                 return QStringLiteral("Bout %1/14 · %2").arg(stage.gameLevel + 1).arg(punchOutOpponentName(stage.gameLevel));
             }
-            if (game.title == "The Adventures of Bayou Billy") {
-                return QStringLiteral("Stage 1 · Bourbon Street");
-            }
             if (game.title == "Ninja Gaiden" && stage.gameLevel >= 0) {
                 return QStringLiteral("%1 (%2/22)").arg(ninjaGaidenStageName(stage.gameLevel)).arg(stage.gameLevel + 1);
             }
@@ -11547,6 +11754,15 @@ private:
                 if (const auto* spec = rr::superBombermanStageFor(game.title, stage.gameLevel)) {
                     return QString::fromLatin1(spec->name);
                 }
+            }
+            if (game.title == "Arkanoid: Doh It Again" && stage.gameLevel >= 0) {
+                return QStringLiteral("Round %1/%2").arg(stage.gameLevel + 1).arg(rr::kArkanoidStageCount);
+            }
+            if (game.title == "Bust-A-Move" && stage.gameLevel >= 0) {
+                return QStringLiteral("Round %1/%2").arg(stage.gameLevel + 1).arg(rr::kBustAMoveStageCount);
+            }
+            if (game.title == "Contra III: The Alien Wars" && stage.gameLevel >= 0) {
+                return QString::fromLatin1(rr::contra3StageName(stage.gameLevel));
             }
             if (game.title == "Donkey Kong Country" || game.title == "Super Mario World" ||
                 game.title == "Super Mario World 2: Yoshi’s Island") {
@@ -11942,6 +12158,7 @@ private:
     void attachActiveRun(RunWindow* run, bool allowPlayAgain = true) {
         run->setAttribute(Qt::WA_DeleteOnClose);
         activeRun_ = run;
+        run->setSavestatesUnlocked(savestatesUnlocked_);
         run->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
         run->onOpenCheatMenu = [this] { openSecretInvincibilityDialog(); };
         if (allowPlayAgain) {
@@ -11971,7 +12188,7 @@ private:
 
         auto* header = new QLabel("ENTER ACCESS CODE");
         header->setStyleSheet("color:#c5f36b;font-size:12px;font-weight:800;letter-spacing:1.4px;");
-        auto* sub = new QLabel("Enter the hidden code to open the Universal Cheat & Testing Menu (rewind, live cheats, RAM inspector, invincibility).");
+        auto* sub = new QLabel("Enter the hidden code to open the Universal Cheat & Testing Menu (rewind, save states, live cheats, RAM inspector, invincibility).");
         sub->setWordWrap(true);
         sub->setStyleSheet("color:#9eb0c4;font-size:11px;");
         auto* codeInput = new QLineEdit;
@@ -12051,14 +12268,14 @@ private:
         const bool hasActiveRun = (activeRun_ != nullptr);
         const bool nesConnected = hasActiveRun && activeRun_->isNesRunnerConnected();
         if (!hasActiveRun) {
-            activeStatusLabel->setText("No active run — rewind saves across launches; invincibility applies to this session only and resets to OFF on next launch. (Press Ctrl+Shift+I during a run for live cheat/RAM controls.)");
+            activeStatusLabel->setText("No active run — rewind saves across launches; save-state unlock & invincibility apply to this session only and reset to OFF on next launch.");
             activeStatusLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
         } else if (nesConnected) {
             activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (NES debug TCP connected — live rewind, cyc_cheat & RAM inspection ready)")
                 .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
             activeStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
         } else {
-            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (live NES TCP bridge inactive — SNES uses in-window L2 rewind)")
+            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (live NES TCP bridge inactive — SNES/Genesis use in-window rewind & savestate locks)")
                 .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
             activeStatusLabel->setStyleSheet("color:#ffd27d;font-size:11px;font-weight:700;");
         }
@@ -12068,7 +12285,7 @@ private:
         auto* tabs = new QTabWidget;
         root->addWidget(tabs, 1);
 
-        // ── Tab 1: Rewind & Live Cheats ──────────────────────────────────────
+        // ── Tab 1: Rewind, Savestates & Live Cheats ───────────────────────────
         auto* cheatTab = new QWidget;
         auto* cheatLayout = new QVBoxLayout(cheatTab);
         cheatLayout->setContentsMargins(12, 12, 12, 12);
@@ -12078,14 +12295,19 @@ private:
         rewindBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
         auto* rewindBoxLayout = new QVBoxLayout(rewindBox);
         rewindBoxLayout->setSpacing(8);
-        auto* rewindHeader = new QLabel("REWIND CONTROLS & SETTINGS");
+        auto* rewindHeader = new QLabel("REWIND & SAVE STATES (1337 ONLY)");
         rewindHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
         rewindBoxLayout->addWidget(rewindHeader);
 
-        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (NES 240-slot ring buffer & SNES L2 rewind)");
+        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (NES, SNES & Genesis · applies on next game launch)");
         rewindEnableCheck->setChecked(configuredRewindEnabled());
         rewindEnableCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
         rewindBoxLayout->addWidget(rewindEnableCheck);
+
+        auto* savestateUnlockCheck = new QCheckBox("Unlock manual save states (this session · F1–F9, F7, state browser & controller quicksave/load)");
+        savestateUnlockCheck->setChecked(savestatesUnlocked_);
+        savestateUnlockCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+        rewindBoxLayout->addWidget(savestateUnlockCheck);
 
         auto* rewindDepthRow = new QHBoxLayout;
         rewindDepthRow->setSpacing(10);
@@ -12106,7 +12328,7 @@ private:
         rewindDepthRow->addWidget(rewindSpin);
         rewindBoxLayout->addLayout(rewindDepthRow);
 
-        auto* rewindHint = new QLabel("In-game hotkeys: L2 (NES/SNES) or F8 (NES). Live trigger buttons below jump back cleanly during NES testing:");
+        auto* rewindHint = new QLabel("Both rewind and save states are locked by default. Save states reset to locked when Retro Roulette closes (checkpoint resumes stay automatic). Live NES rewind buttons:");
         rewindHint->setWordWrap(true);
         rewindHint->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
         rewindBoxLayout->addWidget(rewindHint);
@@ -12251,7 +12473,7 @@ private:
             });
         });
 
-        tabs->addTab(cheatTab, "Rewind & Live Cheats");
+        tabs->addTab(cheatTab, "Rewind, Savestates & Cheats");
 
         // ── Tab 2: Invincibility Override ─────────────────────────────────────
         auto* invincTab = new QWidget;
@@ -12398,7 +12620,8 @@ private:
         root->addLayout(footer);
 
         connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-        connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, rewindEnableCheck, rewindSpin, masterToggle, &rows] {
+        connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, rewindEnableCheck, savestateUnlockCheck, rewindSpin, masterToggle, &rows] {
+            savestatesUnlocked_ = savestateUnlockCheck->isChecked();
             invincibilityEnabled_ = masterToggle->isChecked();
             invincibilityCustomized_ = true;
             invincibilityGames_.clear();
@@ -12413,14 +12636,19 @@ private:
             settings.setValue("rewind/enabled", rewindEnableCheck->isChecked());
             settings.setValue("rewind/seconds", rr::clampRewindSeconds(rewindSpin->value()));
             settings.setValue("rewind/default20Migrated", true);
+            settings.setValue("rewind/secretMenuDefaultOffMigrated", true);
             settings.remove("cheats/invincibilityEnabled");
             settings.remove("cheats/invincibilityCustomized");
             settings.remove("cheats/invincibilityGames");
             settings.sync();
-            if (activeRun_) activeRun_->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
-            statusBar()->showMessage(QString("Cheat menu saved · Rewind %1 (%2s) · Invincibility %3 (%4 game(s), session-only).")
+            if (activeRun_) {
+                activeRun_->setSavestatesUnlocked(savestatesUnlocked_);
+                activeRun_->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
+            }
+            statusBar()->showMessage(QString("1337 menu saved · Rewind %1 (%2s) · Savestates %3 · Invincibility %4 (%5 game(s)).")
                 .arg(rewindEnableCheck->isChecked() ? QStringLiteral("ON") : QStringLiteral("OFF"))
                 .arg(rr::clampRewindSeconds(rewindSpin->value()))
+                .arg(savestatesUnlocked_ ? QStringLiteral("UNLOCKED") : QStringLiteral("LOCKED"))
                 .arg(invincibilityEnabled_ ? QStringLiteral("ON") : QStringLiteral("OFF"))
                 .arg(savedList.size()), 5000);
             dialog.accept();
@@ -12454,6 +12682,7 @@ private:
     QLabel* runnerVersionLabel_ = nullptr;
     QLabel* versionBadge_ = nullptr;
     bool invincibilitySessionUnlocked_ = false;
+    bool savestatesUnlocked_ = false;
     bool invincibilityEnabled_ = false;
     bool invincibilityCustomized_ = false;
     QSet<QString> invincibilityGames_;
@@ -12492,7 +12721,7 @@ private:
     int rampStyle_ = static_cast<int>(rr::RampStyle::Steady);
     RunMode runMode_ = RunMode::ClassicHearts;
     int survivalMinutes_ = 5;
-    int cueVolumePercent_ = 100;
+    int cueVolumePercent_ = 70;
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
