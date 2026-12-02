@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-58"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-59"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6762,6 +6762,50 @@ def patch_framework_apu_write_lockstep(framework: pathlib.Path) -> None:
     path.write_text(source.replace(old, new), encoding="utf-8")
 
 
+def patch_framework_apu_f1_drain(framework: pathlib.Path) -> None:
+    """Drain queued CPU->APU port writes up to $F1's write cycle before clearing inPorts.
+
+    apu_cpuRead ($F4-$F7) already drains portQueue up to portClock + accessCycle +
+    bias so an SPC instruction sees CPU writes that landed earlier in the same
+    opcode. apu_cpuWrite ($F1 with bits $10/$20) cleared inPorts at opcode start
+    (portClock) instead of its write cycle (portClock + accessCycle), leaving
+    a queued CPU write from cycles 0..accessCycle-1 in portQueue to overwrite
+    inPorts after $F1 cleared it -- causing games like Super Bomberman 4 to
+    re-read a stale handshake byte in their poll loop and hang on boot.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    replace_once(
+        "runner/src/snes/apu.c",
+        """    case 0xf1: {
+      apu_timersTo(apu, apu->spc->accessCycle);""",
+        """    case 0xf1: {
+      if (apu_accessCycles() && apu->spc->accessCycle && !apu->spc->dry && (val & 0x30)) {
+        int64_t at = (int64_t)apu->portClock + apu->spc->accessCycle + s_write_bias;
+        if (at > (int64_t)apu->portClock) apu_drainPortQueueTo(apu, (uint64_t)at);
+      }
+      apu_timersTo(apu, apu->spc->accessCycle);""",
+    )
+    replace_once(
+        "runner/src/snes/spc.c",
+        """  if (spc->dry) {
+    if (adr >= 0xf4 && adr <= 0xf7 && spc->dryPortWrites < 4)
+      spc->dryPortWrite[spc->dryPortWrites++] = (int8_t)spc->dryWrites;""",
+        """  if (spc->dry) {
+    if (((adr >= 0xf4 && adr <= 0xf7) || (adr == 0xf1 && (val & 0x30))) &&
+        spc->dryPortWrites < 4)
+      spc->dryPortWrite[spc->dryPortWrites++] = (int8_t)spc->dryWrites;""",
+    )
+
+
 def patch_framework_off_rails(framework: pathlib.Path) -> None:
     """Name the instruction that takes the guest out of mapped memory.
 
@@ -6964,6 +7008,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_nested_nmi(temporary)
     patch_framework_apu_handshake(temporary)
     patch_framework_apu_write_lockstep(temporary)
+    patch_framework_apu_f1_drain(temporary)
     patch_framework_off_rails(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
@@ -8278,12 +8323,16 @@ static void rr_sb2_step(void) {
     uint8 stg = g_snes->ram[0x001A];
     uint8 flg_lo = g_snes->ram[0x00B9];
     uint8 flg_hi = g_snes->ram[0x00BA];
+    /* $7E:8002 bit $4000 ($8003 & 0x40) is set on stage/boss clear and stays
+     * zero on player death or game over (both paths set $00BA |= 0x08). */
+    bool stage_won = (g_snes->ram[0x8003] & 0x40u) != 0u;
     if (stg == (uint8)s_rr_sb2.target && (flg_lo & 0x01u) != 0u) {
       if (s_rr_sb2.gameplay_fields < 1000u) s_rr_sb2.gameplay_fields++;
     }
     if (s_rr_sb2.gameplay_fields >= 30u && s_rr_sb2.auto_advance &&
+        stage_won && (flg_hi & 0x10u) == 0u &&
         ((flg_hi & 0x08u) != 0u ||
-         (stg != (uint8)s_rr_sb2.target && stg != 0u && (flg_hi & 0x10u) == 0u))) {
+         (stg != (uint8)s_rr_sb2.target && stg != 0u))) {
       s_rr_sb2.completed = true;
       printf("[rr_sb2] level_complete\n");
       fflush(stdout);
@@ -8296,15 +8345,26 @@ static struct {
   int loaded;
   bool enabled;
   bool auto_advance;
+  bool all_substages;
   bool saw_title;
   bool warped;
   bool stage_entered;
   bool saw_enemies;
   bool completed;
   int target;
+  int goal_stage;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_sb3 = { 0, false, false, false, false, false, false, false, -1, 0, 0 };
+} s_rr_sb3 = { 0, false, false, false, false, false, false, false, false, -1, -1, 0, 0 };
+
+static int rr_sb3_world_end(int stg) {
+  if (stg <= 0x11) return 0x11;
+  if (stg <= 0x1A) return 0x1A;
+  if (stg <= 0x24) return 0x24;
+  if (stg <= 0x30) return 0x30;
+  if (stg <= 0x3E) return 0x3E;
+  return 0x46;
+}
 
 static uint8 rr_sb3_store_filter(int off, uint8 value) {
   if (!s_rr_sb3.warped && s_rr_sb3.saw_title && off == 0x0361 && value == 0x0Bu) {
@@ -8329,11 +8389,15 @@ static void rr_sb3_load(void) {
   parsed = strtol(env, &end, 16);
   if (end == env || *end != '\0' || parsed < 0x0BL || parsed > 0x46L) return;
   s_rr_sb3.target = (int)parsed;
+  s_rr_sb3.all_substages = rr_sb_env_flag("RR_SB3_ALL_SUBSTAGES") != 0;
+  s_rr_sb3.goal_stage = s_rr_sb3.all_substages
+      ? rr_sb3_world_end(s_rr_sb3.target) : s_rr_sb3.target;
   s_rr_sb3.enabled = true;
   s_rr_sb3.auto_advance = rr_sb_env_flag("RR_SB3_AUTO_ADVANCE") != 0;
   g_rr_host_store_filter = rr_sb3_store_filter;
-  fprintf(stderr, "[rr_sb3] target=0x%02X auto_advance=%d\n",
-          s_rr_sb3.target, s_rr_sb3.auto_advance ? 1 : 0);
+  fprintf(stderr, "[rr_sb3] target=0x%02X goal=0x%02X all_substages=%d auto_advance=%d\n",
+          s_rr_sb3.target, s_rr_sb3.goal_stage,
+          s_rr_sb3.all_substages ? 1 : 0, s_rr_sb3.auto_advance ? 1 : 0);
   fflush(stderr);
 }
 
@@ -8354,13 +8418,15 @@ static void rr_sb3_step(void) {
   if (s_rr_sb3.warped && !s_rr_sb3.completed) {
     uint8 stg = g_snes->ram[0x0361];
     uint8 cur = g_snes->ram[0x035F];
-    if (stg == (uint8)s_rr_sb3.target && cur == (uint8)s_rr_sb3.target) {
+    if (stg >= (uint8)s_rr_sb3.target && stg <= (uint8)s_rr_sb3.goal_stage && cur == stg) {
       if (s_rr_sb3.gameplay_fields < 1000u) s_rr_sb3.gameplay_fields++;
-      if (g_snes->ram[0x034D] > 0u) s_rr_sb3.saw_enemies = true;
+      if (stg == (uint8)s_rr_sb3.goal_stage && g_snes->ram[0x034D] > 0u) {
+        s_rr_sb3.saw_enemies = true;
+      }
     }
     if (s_rr_sb3.gameplay_fields >= 30u && s_rr_sb3.auto_advance &&
-        (stg == (uint8)(s_rr_sb3.target + 1) ||
-         (s_rr_sb3.target == 0x46 && s_rr_sb3.saw_enemies &&
+        ((s_rr_sb3.goal_stage < 0x46 && stg == (uint8)(s_rr_sb3.goal_stage + 1)) ||
+         (s_rr_sb3.goal_stage == 0x46 && s_rr_sb3.saw_enemies &&
           g_snes->ram[0x034D] == 0u && stg != 0x46u && stg != 0x02u))) {
       s_rr_sb3.completed = true;
       printf("[rr_sb3] level_complete\n");
@@ -8513,8 +8579,7 @@ uint32 rr_sb5_boot_press(void) {
   rr_sb5_load();
   if (!s_rr_sb5.enabled || s_rr_sb5.stage_entered) return 0u;
   if (s_rr_sb5.warped && g_snes && g_snes->ram &&
-      (g_snes->ram[0x1031] == (uint8)s_rr_sb5.target ||
-       g_snes->ram[0x1032] == 0x01u)) {
+      g_snes->ram[0x1031] == (uint8)s_rr_sb5.target) {
     s_rr_sb5.stage_entered = true;
     return 0u;
   }
@@ -8528,24 +8593,37 @@ static void rr_sb5_step(void) {
   if (!s_rr_sb5.enabled || !g_snes || !g_snes->ram) return;
   s_rr_sb5.field++;
   if (s_rr_sb5.warped && !s_rr_sb5.stage_entered &&
-      (g_snes->ram[0x1031] == (uint8)s_rr_sb5.target ||
-       g_snes->ram[0x1032] == 0x01u)) {
+      g_snes->ram[0x1031] == (uint8)s_rr_sb5.target) {
     s_rr_sb5.stage_entered = true;
   }
   if (s_rr_sb5.stage_entered && !s_rr_sb5.completed) {
     uint8 stg = g_snes->ram[0x1046];
+    uint8 r1031 = g_snes->ram[0x1031];
     uint8 d1a = g_snes->ram[0x1D1A];
-    if (stg == (uint8)s_rr_sb5.target && (d1a & 0x40u) == 0u &&
-        g_snes->ram[0x1032] == 0x01u) {
+    /* $C5:3B33 sets $1031 = $08 on Game Over ($1D23 < 0). Reset gameplay_fields
+     * so choosing NO to return to map/title cannot count as a stage clear. */
+    if (r1031 == 0x08u) {
+      s_rr_sb5.gameplay_fields = 0u;
+      return;
+    }
+    if (stg == (uint8)s_rr_sb5.target && r1031 == (uint8)s_rr_sb5.target &&
+        (d1a & 0x40u) != 0u) {
       if (s_rr_sb5.gameplay_fields < 1000u) s_rr_sb5.gameplay_fields++;
     }
-    if (s_rr_sb5.gameplay_fields >= 30u && s_rr_sb5.auto_advance &&
-        ((stg != (uint8)s_rr_sb5.target && stg >= 0x0Du && stg <= 0x70u) ||
-         ((d1a & 0x40u) != 0u && g_snes->ram[0x1D50] == 0u) ||
-         (s_rr_sb5.target >= 0x67 && g_snes->ram[0x1031] == 0x08u))) {
-      s_rr_sb5.completed = true;
-      printf("[rr_sb5] level_complete\n");
-      fflush(stdout);
+    if (s_rr_sb5.gameplay_fields >= 30u && s_rr_sb5.auto_advance) {
+      /* Clear signals from Super Bomberman 5 ROM:
+       * - $7E:6253 == 0x01: stage/boss clear fanfare ($C1:1683, $C3:438A, $C5:6DED)
+       * - $1046 != target in 0x0D..0x73: exited via door to next room ($C5:3ADF)
+       * - $1031 == 0x02 / 0xAA / 0x74..0xFE (excluding 0xA9 title): map/ending/cutscene */
+      bool clear_fanfare = (g_snes->ram[0x6253] == 0x01u);
+      bool door_next_stage = (stg != (uint8)s_rr_sb5.target && stg >= 0x0Du && stg <= 0x73u);
+      bool exited_won = (r1031 == 0x02u || r1031 == 0xAAu ||
+                         (r1031 >= 0x74u && r1031 != 0xA9u));
+      if (clear_fanfare || door_next_stage || exited_won) {
+        s_rr_sb5.completed = true;
+        printf("[rr_sb5] level_complete\n");
+        fflush(stdout);
+      }
     }
   }
 }
