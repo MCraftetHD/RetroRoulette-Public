@@ -211,6 +211,12 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
                 levelWeights.push_back(std::exp(-std::abs(level - targetLevel) / 1.8));
             std::discrete_distribution<int> chooseLevel(levelWeights.begin(), levelWeights.end());
             gameLevel = chooseLevel(rng);
+        } else if (games[gameIndex].title == "Arkanoid: Doh It Again") {
+            gameLevel = chooseBiasedLevel(kArkanoidStageCount - 1, 16.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Bust-A-Move") {
+            gameLevel = chooseBiasedLevel(kBustAMoveStageCount - 1, 16.0, rampProgress, rng);
+        } else if (games[gameIndex].title == "Contra III: The Alien Wars") {
+            gameLevel = chooseBiasedLevel(kContra3StageCount - 1, 1.2, rampProgress, rng);
         } else if (games[gameIndex].title == "Contra") {
             // RAM $0030 selects one of the eight stages (0-based).
             gameLevel = chooseBiasedLevel(7, 1.4, rampProgress, rng);
@@ -493,6 +499,19 @@ const SuperBombermanStageSpec* superBombermanStageFor(std::string_view title, in
     const auto [table, count] = superBombermanTableFor(title);
     if (!table || gameLevel < 0 || gameLevel >= count) return nullptr;
     return &table[gameLevel];
+}
+
+const char* contra3StageName(int gameLevel) {
+    static constexpr const char* kContra3Stages[kContra3StageCount] = {
+        "Stage 1 · Neo City",
+        "Stage 2 · Highway",
+        "Stage 3 · Alien's Lair",
+        "Stage 4 · Battle of the Blazing Sky",
+        "Stage 5 · Desert",
+        "Stage 6 · Alien Fortress",
+    };
+    if (gameLevel < 0 || gameLevel >= kContra3StageCount) return "Stage 1 · Neo City";
+    return kContra3Stages[gameLevel];
 }
 
 std::string formatNextStageBanner(std::string_view nextTitle,

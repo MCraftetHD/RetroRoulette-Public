@@ -43,7 +43,6 @@ The launcher currently supports these 25 catalogued ROM revisions. Stars are fix
 | Mike Tyson’s Punch-Out!! (Europe) | ★★★★☆ |
 | Teenage Mutant Hero Turtles (Europe) | ★★★★☆ |
 | Zelda II: The Adventure of Link (Europe) | ★★★★★ |
-| The Adventures of Bayou Billy | ★★★☆☆ |
 | Castlevania | ★★★★☆ |
 | Contra | ★★★★☆ |
 | Donkey Kong Classics | ★★☆☆☆ |
@@ -54,6 +53,9 @@ The launcher currently supports these 25 catalogued ROM revisions. Stars are fix
 | Ninja Gaiden | ★★★★☆ |
 | Teenage Mutant Ninja Turtles (USA) | ★★★★☆ |
 | Tetris | ★★☆☆☆ |
+| Arkanoid: Doh It Again (USA) | ★★★☆☆ |
+| Bust-A-Move (USA) | ★★★☆☆ |
+| Contra III: The Alien Wars (USA) | ★★★★★ |
 | Donkey Kong Country (USA Rev 2) | ★★★★☆ |
 | Super Mario World (USA) | ★★☆☆☆ |
 | Super Metroid (USA/Europe) | ★★★★★ |

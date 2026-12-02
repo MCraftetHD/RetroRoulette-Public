@@ -843,6 +843,8 @@ public:
         return false;
     }
 
+    bool isArmed() const noexcept { return armed_; }
+
 private:
     std::uint16_t startZoneAct_ = 0;
     bool isFinalStage_ = false;
@@ -854,6 +856,61 @@ private:
     bool completed_ = false;
     int clearSamples_ = 0;
     std::uint8_t prevMode_ = 0;
+};
+
+// Ninja Gaiden (NES):
+// - $0065: Ryu HP (0 during title/intro/cutscene/dead, 1..16 during active gameplay)
+// - $006D: stage index (0..21 for the 22 stages; 22 after final boss)
+// - $00BE: bit 7 ($80) is set when a stage exit or boss defeat triggers stage advance
+// Arm once active gameplay on selectedStage is observed (hp in 1..16 and clearFlag bit 7 clear),
+// disarm if the stage regresses below selectedStage (e.g. Game Over -> 0 or Act 6 -> $10),
+// and report completion when bit 7 of $00BE rises or $006D advances above selectedStage
+// for two consecutive polls.
+class NinjaGaidenClearDetector {
+public:
+    void reset(int selectedStage) noexcept {
+        selectedStage_ = selectedStage;
+        advanceSamples_ = 0;
+        armed_ = false;
+        completed_ = false;
+    }
+
+    bool observe(int currentStage, int hp, int clearFlag) noexcept {
+        if (completed_ || selectedStage_ < 0) return false;
+        if (!armed_) {
+            if (currentStage == selectedStage_ && hp > 0 && hp <= 0x10 && (clearFlag & 0x80) == 0) {
+                armed_ = true;
+                advanceSamples_ = 0;
+            }
+            return false;
+        }
+        if (currentStage < selectedStage_) {
+            armed_ = false;
+            advanceSamples_ = 0;
+            return false;
+        }
+        if ((clearFlag & 0x80) != 0) {
+            completed_ = true;
+            return true;
+        }
+        if (currentStage > selectedStage_ && currentStage <= 22) {
+            if (++advanceSamples_ >= 2) {
+                completed_ = true;
+                return true;
+            }
+        } else {
+            advanceSamples_ = 0;
+        }
+        return false;
+    }
+
+    bool isArmed() const noexcept { return armed_; }
+
+private:
+    int selectedStage_ = -1;
+    int advanceSamples_ = 0;
+    bool armed_ = false;
+    bool completed_ = false;
 };
 
 } // namespace rr

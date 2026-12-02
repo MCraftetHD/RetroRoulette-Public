@@ -92,12 +92,6 @@ inline const std::vector<InvincibilityGameSpec>& supportedInvincibilitySpecs() {
             {{0x03E5, 0x1B}},
         },
         {
-            "The Adventures of Bayou Billy",
-            true,
-            "Full 7-bar HP ($07C5 / $07C8)",
-            {{0x07C5, 0x07}, {0x07C8, 0x00}},
-        },
-        {
             "Super Mario Bros.",
             false,
             "Damage invincibility frames ($079E)",
