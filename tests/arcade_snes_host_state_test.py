@@ -366,6 +366,25 @@ static void test_mm7(void) {
   reset_all();
   unsetenv("RR_MM7_TARGET_STAGE");
   unsetenv("RR_MM7_AUTO_ADVANCE");
+  setenv("RR_MM7_TARGET_STAGE", "04", 1);
+  setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
+  rr_mm7_load();
+  g_interp816_cur_pc = 0xC00C54u;
+  assert(g_rr_host_store_filter(0x0B73, 0x00) == 0x04);
+  s_fake_ram[0x00DF] = 0x06;
+  s_fake_ram[0x00E0] = 0x02;
+  s_fake_ram[0x0B73] = 0x04;
+  s_fake_ram[0x0C2E] = 0x1C;
+  rr_mm7_step();
+  assert(s_rr_mm7.items_granted);
+  assert(s_fake_ram[0x0B97] == 0x9Cu && s_fake_ram[0x0B99] == 0x9Cu);
+  assert(s_fake_ram[0x0B9B] == 0x9Cu && s_fake_ram[0x0B9F] == 0x9Cu);
+  assert(s_fake_ram[0x0BA3] == 0x8Fu && (s_fake_ram[0x0BA4] & 0xE0u) == 0xE0u);
+  assert(s_fake_ram[0x0B83 + 0x04 * 2] == 0x00u);
+
+  reset_all();
+  unsetenv("RR_MM7_TARGET_STAGE");
+  unsetenv("RR_MM7_AUTO_ADVANCE");
   setenv("RR_MM7_TARGET_STAGE", "0A", 1);
   setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
   rr_mm7_load();
@@ -378,6 +397,8 @@ static void test_mm7(void) {
   s_fake_ram[0x0B73] = 0x0A;
   s_fake_ram[0x0C2E] = 0x1C;
   for (int i = 0; i < 35; ++i) rr_mm7_step();
+  assert(s_rr_mm7.items_granted);
+  for (int i = 1; i <= 8; ++i) assert(s_fake_ram[0x0B83 + i * 2] == 0x9Cu);
   g_interp816_cur_pc = 0xC00DFCu;
   g_rr_host_store_filter(0x0B7C, 0x01);
   assert(s_rr_mm7.completed);
@@ -385,6 +406,21 @@ static void test_mm7(void) {
 
 static void test_mmx_family(void) {
   /* MMX */
+  reset_all();
+  unsetenv("RR_MMX_TARGET_STAGE");
+  unsetenv("RR_MMX_AUTO_ADVANCE");
+  setenv("RR_MMX_TARGET_STAGE", "04", 1);
+  rr_mmx_load();
+  g_interp816_cur_pc = 0x809567u;
+  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x04);
+  s_fake_ram[0x00D1] = 0x02;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x00D3] = 0x04;
+  s_fake_ram[0x1F7A] = 0x04;
+  rr_mmx_step();
+  assert(s_rr_mmx.items_granted && (s_fake_ram[0x1F99] & 0x01u) == 0x01u);
+  assert(s_fake_ram[0x1F88] == 0x00u);
+
   reset_all();
   unsetenv("RR_MMX_TARGET_STAGE");
   unsetenv("RR_MMX_AUTO_ADVANCE");
@@ -398,6 +434,8 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D3] = 0x04;
   s_fake_ram[0x1F7A] = 0x0C;
   for (int i = 0; i < 35; ++i) rr_mmx_step();
+  assert((s_fake_ram[0x1F99] & 0x0Fu) == 0x0Fu);
+  for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1F88 + i * 2] == 0x5Cu);
   g_interp816_cur_pc = 0x809B88u;
   g_rr_host_store_filter(0x00D3, 0x0A);
   assert(s_rr_mmx.completed);
@@ -415,11 +453,28 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D2] = 0x04;
   s_fake_ram[0x1FAD] = 0x09;
   for (int i = 0; i < 35; ++i) rr_mmx2_step();
+  assert(s_rr_mmx2.items_granted && (s_fake_ram[0x1FD0] & 0x0Fu) == 0x0Fu);
+  for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBB + i * 2] == 0x5Cu);
   g_interp816_cur_pc = 0x009A08u;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx2.completed);
 
   /* MMX3 */
+  reset_all();
+  unsetenv("RR_MMX3_TARGET_STAGE");
+  unsetenv("RR_MMX3_AUTO_ADVANCE");
+  setenv("RR_MMX3_TARGET_STAGE", "04", 1);
+  rr_mmx3_load();
+  g_interp816_cur_pc = 0x009A21u;
+  assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x04);
+  s_fake_ram[0x00D1] = 0x04;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x1FAE] = 0x04;
+  rr_mmx3_step();
+  assert(s_rr_mmx3.items_granted && (s_fake_ram[0x1FD7] & 0x01u) == 0x01u);
+  assert((s_fake_ram[0x1FD8] & 0x0Fu) == 0x0Fu);
+  assert(s_fake_ram[0x1FBC] == 0x00u);
+
   reset_all();
   unsetenv("RR_MMX3_TARGET_STAGE");
   unsetenv("RR_MMX3_AUTO_ADVANCE");
@@ -432,6 +487,10 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D2] = 0x04;
   s_fake_ram[0x1FAE] = 0x0E;
   for (int i = 0; i < 35; ++i) rr_mmx3_step();
+  assert((s_fake_ram[0x1FD7] & 0x0Fu) == 0x0Fu);
+  assert((s_fake_ram[0x1FD8] & 0x0Fu) == 0x0Fu);
+  assert((s_fake_ram[0x1FD3] & 0x40u) == 0x40u);
+  for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBC + i * 2] == 0x5Cu);
   g_interp816_cur_pc = 0x009D74u;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx3.completed);

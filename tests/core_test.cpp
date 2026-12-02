@@ -435,6 +435,21 @@ int main() {
     check(patchedController->find("SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, bg_val, SDL_HINT_OVERRIDE);") != std::string::npos);
     check(patchedController->find("if (s_hidden)") == std::string::npos);
     check(!rr::patchRunnerBackgroundControllerInput("different upstream source"));
+    const std::string runnerAudioCtrlFixture =
+        "#include <SDL.h>\n"
+        "static void tcp_setup(void)\n{\n}\n"
+        "    cyc_tcp_register(\"quit\", \"close the window (the disk save is written first)\", tcp_quit);\n"
+        "        cyc_tcp_poll();\n        tcp_tick();\n"
+        "            if (s_set.volume < 100)\n"
+        "                for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);\n"
+        "            SDL_QueueAudio(dev, pcm, (Uint32)(n * sizeof(int16_t)));\n";
+    const auto patchedAudioCtrl = rr::patchRunnerAudioController(runnerAudioCtrlFixture);
+    check(patchedAudioCtrl.has_value());
+    check(patchedAudioCtrl->find("RrNesAudioCtrl") != std::string::npos);
+    check(patchedAudioCtrl->find("rr_audio_poll_file();") != std::string::npos);
+    check(patchedAudioCtrl->find("rr_audio_process_s16(pcm, n, 1, s_audio_rate > 0 ? s_audio_rate : have.freq, s_set.volume);") != std::string::npos);
+    check(patchedAudioCtrl->find("cyc_tcp_register(\"audio\"") != std::string::npos);
+    check(!rr::patchRunnerAudioController("different upstream source"));
     const std::string windowInputFixture =
         "    memcpy(buttons, input_held, count < 4 ? count : 4);\n"
         "    if (disk_event_count) disk_tick(frame);\n"
@@ -540,6 +555,8 @@ int main() {
         ? rr::patchRunnerFillWindow(*actualExitDumpPatch) : std::nullopt;
     const auto actualSavestateGatePatch = actualFillWindowPatch
         ? rr::patchRunnerSavestateGate(*actualFillWindowPatch) : std::nullopt;
+    const auto actualAudioCtrlPatch = actualSavestateGatePatch
+        ? rr::patchRunnerAudioController(*actualSavestateGatePatch) : std::nullopt;
     check(actualRunnerPatch.has_value() && actualHostPatch.has_value());
     check(actualRewindUi.has_value() && actualRewindHeader.has_value() && actualRewindTcp.has_value());
     check(actualRewindUi->find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
@@ -560,6 +577,9 @@ int main() {
     check(actualSavestateGatePatch.has_value());
     check(actualSavestateGatePatch->find("rr_savestates_unlocked()") != std::string::npos);
     check(!rr::patchRunnerSavestateGate("different upstream source").has_value());
+    check(actualAudioCtrlPatch.has_value());
+    check(actualAudioCtrlPatch->find("cyc_tcp_register(\"audio\"") != std::string::npos);
+    check(actualAudioCtrlPatch->find("rr_audio_process_s16") != std::string::npos);
     check(actualTetrisUi->find("RETRO ROULETTE · TETRIS CHALLENGE") != std::string::npos);
     check(actualTetrisUi->find("tetris_overlay_goal") != std::string::npos);
     check(actualTetrisImgui->find("cyc_state_ui_tetris_overlay_active()") != std::string::npos);
@@ -1624,6 +1644,24 @@ int main() {
             check(buildSnes.find("[rr_ark] level_complete") != std::string::npos);
             check(buildSnes.find("[rr_bam] level_complete") != std::string::npos);
             check(buildSnes.find("[rr_c3] level_complete") != std::string::npos);
+
+            // Unified audio controller regression checks (NES, SNES, Genesis, UI & persistence).
+            check(buildSnes.find("def patch_framework_audio_controller(") != std::string::npos);
+            check(buildSnes.find("rr_audio_process_s16") != std::string::npos);
+            check(buildSnes.find("rr_audio_poll_file();") != std::string::npos);
+            check(buildGenesis.find("def patch_engine_audio_c(") != std::string::npos);
+            check(buildGenesis.find("def patch_engine_cmd_server_c(") != std::string::npos);
+            check(buildGenesis.find("audio_poll_rr_controls();") != std::string::npos);
+            check(mainCpp.find("patchRunnerAudioController") != std::string::npos);
+            check(mainCpp.find("audio/autoNormalize") != std::string::npos);
+            check(mainCpp.find("audio/masterMuted") != std::string::npos);
+            check(mainCpp.find("audio/gameVolume/") != std::string::npos);
+            check(mainCpp.find("RR_AUDIO_CONTROL_FILE") != std::string::npos);
+            check(mainCpp.find("RR_AUDIO_MASTER") != std::string::npos);
+            check(mainCpp.find("RR_AUDIO_GAME") != std::string::npos);
+            check(mainCpp.find("RR_AUDIO_NORMALIZE") != std::string::npos);
+            check(mainCpp.find("RR_AUDIO_MUTE") != std::string::npos);
+            check(mainCpp.find("audio-v2") != std::string::npos);
 #endif
         }
 

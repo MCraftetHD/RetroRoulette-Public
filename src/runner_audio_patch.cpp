@@ -355,3 +355,230 @@ std::optional<std::string> rr::patchRunnerFillWindow(std::string_view rawSource)
     patched.replace(scaleAt, scaleAnchor.size(), scaleReplacement);
     return patched;
 }
+
+std::optional<std::string> rr::patchRunnerAudioController(std::string_view rawSource) {
+    const std::string sourceText = normalizeLineEndings(rawSource);
+    const std::string_view source(sourceText);
+
+    constexpr std::string_view includeAnchor = "#include <SDL.h>";
+    constexpr std::string_view tcpSetupAnchor = "static void tcp_setup(void)\n{";
+    constexpr std::string_view tcpAnchor =
+        "    cyc_tcp_register(\"quit\", \"close the window (the disk save is written first)\", tcp_quit);";
+    constexpr std::string_view pollAnchor =
+        "        cyc_tcp_poll();\n"
+        "        tcp_tick();";
+    constexpr std::string_view audioAnchor =
+        "            if (s_set.volume < 100)\n"
+        "                for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(pcm[i] * s_set.volume / 100);\n"
+        "            SDL_QueueAudio(dev, pcm, (Uint32)(n * sizeof(int16_t)));";
+
+    const std::size_t includeAt = source.find(includeAnchor);
+    const std::size_t tcpSetupAt = source.find(tcpSetupAnchor);
+    const std::size_t tcpAt = source.find(tcpAnchor);
+    const std::size_t pollAt = source.find(pollAnchor);
+    const std::size_t audioAt = source.find(audioAnchor);
+
+    if (includeAt == std::string_view::npos || tcpSetupAt == std::string_view::npos ||
+        tcpAt == std::string_view::npos || pollAt == std::string_view::npos ||
+        audioAt == std::string_view::npos ||
+        source.find(includeAnchor, includeAt + includeAnchor.size()) != std::string_view::npos ||
+        source.find(tcpSetupAnchor, tcpSetupAt + tcpSetupAnchor.size()) != std::string_view::npos ||
+        source.find(tcpAnchor, tcpAt + tcpAnchor.size()) != std::string_view::npos ||
+        source.find(pollAnchor, pollAt + pollAnchor.size()) != std::string_view::npos ||
+        source.find(audioAnchor, audioAt + audioAnchor.size()) != std::string_view::npos ||
+        !(includeAt < tcpSetupAt && tcpSetupAt < tcpAt && tcpAt < pollAt && pollAt < audioAt)) {
+        return std::nullopt;
+    }
+
+    constexpr std::string_view audioBlock =
+        "#include <SDL.h>\n"
+        "#include <math.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <string.h>\n\n"
+        "typedef struct {\n"
+        "    int inited;\n"
+        "    int controlled;\n"
+        "    int master_pct;\n"
+        "    int game_pct;\n"
+        "    int normalize;\n"
+        "    int muted;\n"
+        "    long long last_seq;\n"
+        "    unsigned poll_div;\n"
+        "    float norm_rms;\n"
+        "    float cur_gain;\n"
+        "} RrNesAudioCtrl;\n"
+        "static RrNesAudioCtrl s_rr_audio = { 0, 0, 70, 100, 1, 0, -1, 0, 0.145f, 1.0f };\n\n"
+        "static int rr_audio_clamp(int v, int lo, int hi) {\n"
+        "    return v < lo ? lo : (v > hi ? hi : v);\n"
+        "}\n"
+        "static void rr_audio_init(int fallback_master) {\n"
+        "    if (s_rr_audio.inited) return;\n"
+        "    s_rr_audio.inited = 1;\n"
+        "    s_rr_audio.master_pct = rr_audio_clamp(fallback_master, 0, 100);\n"
+        "    s_rr_audio.game_pct = 100;\n"
+        "    s_rr_audio.normalize = 0;\n"
+        "    s_rr_audio.muted = 0;\n"
+        "    s_rr_audio.norm_rms = 0.145f;\n"
+        "    s_rr_audio.cur_gain = 1.0f;\n"
+        "    const char *m = getenv(\"RR_AUDIO_MASTER\");\n"
+        "    const char *g = getenv(\"RR_AUDIO_GAME\");\n"
+        "    const char *nz = getenv(\"RR_AUDIO_NORMALIZE\");\n"
+        "    const char *mu = getenv(\"RR_AUDIO_MUTE\");\n"
+        "    const char *cf = getenv(\"RR_AUDIO_CONTROL_FILE\");\n"
+        "    if (m || g || nz || mu || cf) {\n"
+        "        s_rr_audio.controlled = 1;\n"
+        "        s_rr_audio.normalize = 1;\n"
+        "        if (m && m[0]) s_rr_audio.master_pct = rr_audio_clamp(atoi(m), 0, 100);\n"
+        "        if (g && g[0]) s_rr_audio.game_pct = rr_audio_clamp(atoi(g), 0, 300);\n"
+        "        if (nz && nz[0]) s_rr_audio.normalize = atoi(nz) != 0 ? 1 : 0;\n"
+        "        if (mu && mu[0]) s_rr_audio.muted = atoi(mu) != 0 ? 1 : 0;\n"
+        "    }\n"
+        "}\n"
+        "static void rr_audio_poll_file(void) {\n"
+        "    rr_audio_init(100);\n"
+        "    if ((s_rr_audio.poll_div++ & 3u) != 0u) return;\n"
+        "    const char *cf = getenv(\"RR_AUDIO_CONTROL_FILE\");\n"
+        "    if (!cf || !cf[0]) return;\n"
+        "    FILE *fp = fopen(cf, \"rb\");\n"
+        "    if (!fp) return;\n"
+        "    char buf[512];\n"
+        "    size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);\n"
+        "    fclose(fp);\n"
+        "    buf[rd] = '\\0';\n"
+        "    long long seq = -1;\n"
+        "    int master = s_rr_audio.master_pct;\n"
+        "    int game = s_rr_audio.game_pct;\n"
+        "    int norm = s_rr_audio.normalize;\n"
+        "    int muted = s_rr_audio.muted;\n"
+        "    char file_gid[128] = \"\";\n"
+        "    const char *env_gid = getenv(\"RR_AUDIO_GAME_ID\");\n"
+        "    char *p = buf;\n"
+        "    while (p && *p) {\n"
+        "        char *nl = strchr(p, '\\n');\n"
+        "        if (nl) *nl = '\\0';\n"
+        "        char *cr = strchr(p, '\\r');\n"
+        "        if (cr) *cr = '\\0';\n"
+        "        if (strncmp(p, \"seq=\", 4) == 0) seq = strtoll(p + 4, NULL, 10);\n"
+        "        else if (strncmp(p, \"master=\", 7) == 0) master = rr_audio_clamp(atoi(p + 7), 0, 100);\n"
+        "        else if (strncmp(p, \"game=\", 5) == 0) game = rr_audio_clamp(atoi(p + 5), 0, 300);\n"
+        "        else if (strncmp(p, \"normalize=\", 10) == 0) norm = atoi(p + 10) != 0 ? 1 : 0;\n"
+        "        else if (strncmp(p, \"muted=\", 6) == 0) muted = atoi(p + 6) != 0 ? 1 : 0;\n"
+        "        else if (strncmp(p, \"game_id=\", 8) == 0) snprintf(file_gid, sizeof(file_gid), \"%s\", p + 8);\n"
+        "        p = nl ? (nl + 1) : NULL;\n"
+        "    }\n"
+        "    if (seq >= 0 && seq != s_rr_audio.last_seq) {\n"
+        "        s_rr_audio.last_seq = seq;\n"
+        "        s_rr_audio.controlled = 1;\n"
+        "        s_rr_audio.master_pct = master;\n"
+        "        s_rr_audio.normalize = norm;\n"
+        "        s_rr_audio.muted = muted;\n"
+        "        if (!file_gid[0] || (env_gid && env_gid[0] && strcmp(file_gid, env_gid) == 0))\n"
+        "            s_rr_audio.game_pct = game;\n"
+        "    }\n"
+        "}\n"
+        "static float rr_audio_master_gain(int pct) {\n"
+        "    if (pct <= 0) return 0.0f;\n"
+        "    if (pct >= 100) return 1.0f;\n"
+        "    return powf((float)pct / 100.0f, 1.8f);\n"
+        "}\n"
+        "static float rr_audio_game_gain(int pct) {\n"
+        "    if (pct <= 0) return 0.0f;\n"
+        "    if (pct <= 100) return powf((float)pct / 100.0f, 1.6f);\n"
+        "    if (pct > 300) pct = 300;\n"
+        "    return 1.0f + ((float)(pct - 100) / 100.0f);\n"
+        "}\n"
+        "static void rr_audio_process_s16(int16_t *pcm, size_t frames, int channels, int sample_rate, int fallback_master) {\n"
+        "    rr_audio_init(fallback_master);\n"
+        "    if (!s_rr_audio.controlled) s_rr_audio.master_pct = rr_audio_clamp(fallback_master, 0, 100);\n"
+        "    if (!pcm || frames == 0 || channels <= 0) return;\n"
+        "    size_t total = frames * (size_t)channels;\n"
+        "    double sum_sq = 0.0;\n"
+        "    for (size_t i = 0; i < total; ++i) {\n"
+        "        float x = (float)pcm[i] * (1.0f / 32768.0f);\n"
+        "        sum_sq += (double)(x * x);\n"
+        "    }\n"
+        "    float block_rms = sqrtf((float)(sum_sq / (double)total));\n"
+        "    float dt = (float)frames / (float)(sample_rate > 0 ? sample_rate : 44100);\n"
+        "    if (dt < 0.001f) dt = 0.001f;\n"
+        "    if (dt > 0.1f) dt = 0.1f;\n"
+        "    if (s_rr_audio.normalize && block_rms >= 0.008f) {\n"
+        "        float tau = (block_rms > s_rr_audio.norm_rms) ? 0.18f : 1.50f;\n"
+        "        float alpha = 1.0f - expf(-dt / tau);\n"
+        "        s_rr_audio.norm_rms += alpha * (block_rms - s_rr_audio.norm_rms);\n"
+        "    }\n"
+        "    float target_norm = 1.0f;\n"
+        "    if (s_rr_audio.normalize) {\n"
+        "        float denom = (s_rr_audio.norm_rms > 0.025f) ? s_rr_audio.norm_rms : 0.025f;\n"
+        "        target_norm = 0.145f / denom;\n"
+        "        if (target_norm < 0.25f) target_norm = 0.25f;\n"
+        "        if (target_norm > 5.00f) target_norm = 5.00f;\n"
+        "    }\n"
+        "    float target_gain = s_rr_audio.muted ? 0.0f : (target_norm * rr_audio_master_gain(s_rr_audio.master_pct) * rr_audio_game_gain(s_rr_audio.game_pct));\n"
+        "    float g0 = s_rr_audio.cur_gain;\n"
+        "    float slew = 1.0f - expf(-dt / 0.040f);\n"
+        "    float g1 = g0 + slew * (target_gain - g0);\n"
+        "    float g_step = (g1 - g0) / (float)frames;\n"
+        "    for (size_t f = 0; f < frames; ++f) {\n"
+        "        float gf = g0 + g_step * (float)f;\n"
+        "        for (int c = 0; c < channels; ++c) {\n"
+        "            size_t idx = f * (size_t)channels + (size_t)c;\n"
+        "            float y = ((float)pcm[idx] * (1.0f / 32768.0f)) * gf;\n"
+        "            float ay = fabsf(y);\n"
+        "            if (ay > 0.82f) {\n"
+        "                float ex = ay - 0.82f;\n"
+        "                float lim = 0.82f + 0.175f * (ex / (ex + 0.175f));\n"
+        "                y = (y < 0.0f) ? -lim : lim;\n"
+        "            }\n"
+        "            float sc = y * 32767.0f;\n"
+        "            long iv = (long)(sc >= 0.0f ? sc + 0.5f : sc - 0.5f);\n"
+        "            if (iv > 32767) iv = 32767;\n"
+        "            if (iv < -32768) iv = -32768;\n"
+        "            pcm[idx] = (int16_t)iv;\n"
+        "        }\n"
+        "    }\n"
+        "    s_rr_audio.cur_gain = g1;\n"
+        "}";
+
+    constexpr std::string_view tcpFn =
+        "static void tcp_audio(int id, const char *line)\n"
+        "{\n"
+        "    long v = 0;\n"
+        "    bool b = false;\n"
+        "    rr_audio_init(100);\n"
+        "    s_rr_audio.controlled = 1;\n"
+        "    if (cyc_tcp_long(line, \"master\", &v)) s_rr_audio.master_pct = rr_audio_clamp((int)v, 0, 100);\n"
+        "    if (cyc_tcp_long(line, \"game\", &v)) s_rr_audio.game_pct = rr_audio_clamp((int)v, 0, 300);\n"
+        "    if (cyc_tcp_bool(line, \"normalize\", &b)) s_rr_audio.normalize = b ? 1 : 0;\n"
+        "    else if (cyc_tcp_long(line, \"normalize\", &v)) s_rr_audio.normalize = v != 0 ? 1 : 0;\n"
+        "    if (cyc_tcp_bool(line, \"muted\", &b)) s_rr_audio.muted = b ? 1 : 0;\n"
+        "    else if (cyc_tcp_long(line, \"muted\", &v)) s_rr_audio.muted = v != 0 ? 1 : 0;\n"
+        "    char fields[192];\n"
+        "    snprintf(fields, sizeof(fields), \"\\\"master\\\":%d,\\\"game\\\":%d,\\\"normalize\\\":%s,\\\"muted\\\":%s\",\n"
+        "             s_rr_audio.master_pct, s_rr_audio.game_pct,\n"
+        "             s_rr_audio.normalize ? \"true\" : \"false\", s_rr_audio.muted ? \"true\" : \"false\");\n"
+        "    cyc_tcp_ok(id, fields);\n"
+        "}\n\n"
+        "static void tcp_setup(void)\n{";
+
+    constexpr std::string_view tcpRegReplacement =
+        "    cyc_tcp_register(\"quit\", \"close the window (the disk save is written first)\", tcp_quit);\n"
+        "    cyc_tcp_register(\"audio\", \"live master/game volume, normalize, muted\", tcp_audio);";
+
+    constexpr std::string_view pollReplacement =
+        "        cyc_tcp_poll();\n"
+        "        tcp_tick();\n"
+        "        rr_audio_poll_file();";
+
+    constexpr std::string_view audioReplacement =
+        "            rr_audio_process_s16(pcm, n, 1, s_audio_rate > 0 ? s_audio_rate : have.freq, s_set.volume);\n"
+        "            SDL_QueueAudio(dev, pcm, (Uint32)(n * sizeof(int16_t)));";
+
+    std::string patched(source);
+    patched.replace(audioAt, audioAnchor.size(), audioReplacement);
+    patched.replace(pollAt, pollAnchor.size(), pollReplacement);
+    patched.replace(tcpAt, tcpAnchor.size(), tcpRegReplacement);
+    patched.replace(tcpSetupAt, tcpSetupAnchor.size(), tcpFn);
+    patched.replace(includeAt, includeAnchor.size(), audioBlock);
+    return patched;
+}
