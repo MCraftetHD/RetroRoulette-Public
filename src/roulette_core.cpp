@@ -232,6 +232,8 @@ std::vector<Stage> makeRun(const std::vector<Game>& games,
             gameLevel = chooseBiasedLevel(count - 1, std::max(2.0, count * 0.2), rampProgress, rng);
         } else if (const int count = superBombermanStageCount(games[gameIndex].title); count > 0) {
             gameLevel = chooseBiasedLevel(count - 1, std::max(4.0, count * 0.16), rampProgress, rng);
+        } else if (const int count = snesStageCount(games[gameIndex].title); count > 0) {
+            gameLevel = chooseBiasedLevel(count - 1, std::max(2.0, count * 0.18), rampProgress, rng);
         }
         const int pressure = std::clamp(static_cast<int>(std::ceil(1.0 + rampProgress * 4.0)), 1, 5);
         result.push_back({gameIndex, i + 1, pressure, gameLevel});
@@ -471,6 +473,195 @@ std::pair<const SuperBombermanStageSpec*, int> superBombermanTableFor(std::strin
     if (title == "Super Bomberman 5") return {kSb5Stages, static_cast<int>(std::size(kSb5Stages))};
     return {nullptr, 0};
 }
+
+constexpr SnesStageSpec kDkc2Stages[] = {
+    {0x03, "1-1 · Pirate Panic"},
+    {0x0C, "1-2 · Mainbrace Mayhem"},
+    {0x04, "1-3 · Gangplank Galley"},
+    {0x15, "1-4 · Lockjaw's Locker"},
+    {0x0B, "1-5 · Topsail Trouble"},
+    {0x09, "1-Boss · Krow's Nest"},
+    {0x07, "2-1 · Hot-Head Hop"},
+    {0x25, "2-2 · Kannon's Klaim"},
+    {0x14, "2-3 · Lava Lagoon"},
+    {0x08, "2-4 · Red-Hot Ride"},
+    {0x24, "2-5 · Squawks's Shaft"},
+    {0x21, "2-Boss · Kleever's Kiln"},
+    {0x28, "3-1 · Barrel Bayou"},
+    {0x01, "3-2 · Glimmer's Galleon"},
+    {0x29, "3-3 · Krockhead Klamber"},
+    {0x05, "3-4 · Rattle Battle"},
+    {0x0A, "3-5 · Slime Climb"},
+    {0x2D, "3-6 · Bramble Blast"},
+    {0x63, "3-Boss · Kudgel's Kontest"},
+    {0x11, "4-1 · Hornet Hole"},
+    {0x0E, "4-2 · Target Terror"},
+    {0x2E, "4-3 · Bramble Scramble"},
+    {0x0F, "4-4 · Rickety Race"},
+    {0x2C, "4-5 · Mudhole Marsh"},
+    {0x02, "4-6 · Rambi Rumble"},
+    {0x60, "4-Boss · King Zing Sting"},
+    {0x19, "5-1 · Ghostly Grove"},
+    {0x10, "5-2 · Haunted Hall"},
+    {0x18, "5-3 · Gusty Glade"},
+    {0x13, "5-4 · Parrot Chute Panic"},
+    {0x17, "5-5 · Web Woods"},
+    {0x0D, "5-Boss · Kreepy Krow"},
+    {0x6C, "6-1 · Arctic Abyss"},
+    {0x23, "6-2 · Windy Well"},
+    {0x62, "6-3 · Castle Crush"},
+    {0x8F, "6-4 · Clapper's Cavern"},
+    {0x6D, "6-5 · Chain Link Chamber"},
+    {0x6E, "6-6 · Toxic Tower"},
+    {0x2F, "7-1 · Screech's Sprint"},
+    {0x61, "7-Boss · K. Rool Duel"},
+    {0x99, "8-1 · Jungle Jinx"},
+    {0x96, "8-2 · Black Ice Battle"},
+    {0x80, "8-3 · Klobber Karnage"},
+    {0x16, "8-4 · Fiery Furnace"},
+    {0x9A, "8-5 · Animal Antics"},
+    {0x6B, "8-Boss · Krocodile Kore"},
+};
+
+constexpr SnesStageSpec kDkc3Stages[] = {
+    {0x25, "1-1 · Lakeside Limbo"},
+    {0x28, "1-2 · Doorstop Dash"},
+    {0x27, "1-3 · Tidal Trouble"},
+    {0x2B, "1-4 · Skidda's Row"},
+    {0x2A, "1-5 · Murky Mill"},
+    {0x1D, "1-Boss · Belcha's Barn"},
+    {0x30, "2-1 · Barrel Shield Bust-Up"},
+    {0x32, "2-2 · Riverside Race"},
+    {0x29, "2-3 · Squeals on Wheels"},
+    {0x2F, "2-4 · Springin' Spiders"},
+    {0x34, "2-5 · Bobbing Barrel Brawl"},
+    {0x1E, "2-Boss · Arich's Ambush"},
+    {0x35, "3-1 · Bazza's Blockade"},
+    {0x38, "3-2 · Rocket Barrel Ride"},
+    {0x26, "3-3 · Kreeping Klasps"},
+    {0x39, "3-4 · Tracker Barrel Trek"},
+    {0x36, "3-5 · Fish Food Frenzy"},
+    {0x1F, "3-Boss · Squirt's Showdown"},
+    {0x3B, "4-1 · Fire-Ball Frenzy"},
+    {0x40, "4-2 · Demolition Drain-Pipe"},
+    {0x2E, "4-3 · Ripsaw Rage"},
+    {0x3C, "4-4 · Blazing Bazukas"},
+    {0x3E, "4-5 · Low-G Labyrinth"},
+    {0x20, "4-Boss · KAOS Karnage"},
+    {0x41, "5-1 · Krevice Kreepers"},
+    {0x2D, "5-2 · Tearaway Toboggan"},
+    {0x3A, "5-3 · Barrel Drop Bounce"},
+    {0x3D, "5-4 · Krack-Shot Kroc"},
+    {0x2C, "5-5 · Lemguin Lunge"},
+    {0x21, "5-Boss · Bleak's House"},
+    {0x44, "6-1 · Buzzer Barrage"},
+    {0x42, "6-2 · Kong-Fused Cliffs"},
+    {0x37, "6-3 · Floodlit Fish"},
+    {0x45, "6-4 · Pot Hole Panic"},
+    {0x43, "6-5 · Ropey Rumpus"},
+    {0x22, "6-Boss · Barbos's Barrier"},
+    {0x48, "7-1 · Konveyor Rope Klash"},
+    {0x46, "7-2 · Creepy Caverns"},
+    {0x33, "7-3 · Lightning Look-Out"},
+    {0x47, "7-4 · Koindozer Klamber"},
+    {0x3F, "7-5 · Poisonous Pipeline"},
+    {0x23, "7-Boss · Kastle KAOS"},
+    {0x49, "8-1 · Stampede Sprint"},
+    {0x4A, "8-2 · Criss Kross Cliffs"},
+    {0x4B, "8-3 · Tyrant Twin Tussle"},
+    {0x31, "8-4 · Swoopy Salvo"},
+    {0x4C, "8-5 · Rocket Rush"},
+    {0x24, "8-Boss · Knautilus"},
+};
+
+constexpr SnesStageSpec kMegaMan7Stages[] = {
+    {0x00, "Intro · Highway"},
+    {0x01, "Freeze Man"},
+    {0x02, "Junk Man"},
+    {0x03, "Burst Man"},
+    {0x04, "Cloud Man"},
+    {0x05, "Spring Man"},
+    {0x06, "Slash Man"},
+    {0x07, "Shade Man"},
+    {0x08, "Turbo Man"},
+    {0x09, "Robot Museum"},
+    {0x0A, "Wily Fortress 1"},
+    {0x0B, "Wily Fortress 2"},
+    {0x0C, "Wily Fortress 3"},
+    {0x0D, "Wily Fortress 4"},
+};
+
+constexpr SnesStageSpec kMegaManXStages[] = {
+    {0x00, "Intro · Central Highway"},
+    {0x01, "Launch Octopus"},
+    {0x02, "Sting Chameleon"},
+    {0x03, "Armored Armadillo"},
+    {0x04, "Flame Mammoth"},
+    {0x05, "Storm Eagle"},
+    {0x06, "Spark Mandrill"},
+    {0x07, "Boomer Kuwanger"},
+    {0x08, "Chill Penguin"},
+    {0x09, "Sigma Fortress 1"},
+    {0x0A, "Sigma Fortress 2"},
+    {0x0B, "Sigma Fortress 3"},
+    {0x0C, "Sigma Fortress 4"},
+};
+
+constexpr SnesStageSpec kMegaManX2Stages[] = {
+    {0x00, "Intro · Maverick Factory"},
+    {0x01, "Wire Sponge"},
+    {0x02, "Wheel Gator"},
+    {0x03, "Bubble Crab"},
+    {0x04, "Flame Stag"},
+    {0x05, "Morph Moth"},
+    {0x06, "Magna Centipede"},
+    {0x07, "Crystal Snail"},
+    {0x08, "Overdrive Ostrich"},
+    {0x09, "X-Hunter Base 1"},
+    {0x0A, "X-Hunter Base 2"},
+    {0x0B, "X-Hunter Base 3"},
+    {0x0C, "X-Hunter Base 4"},
+};
+
+constexpr SnesStageSpec kMegaManX3Stages[] = {
+    {0x00, "Intro · Hunter Base"},
+    {0x01, "Blast Hornet"},
+    {0x02, "Blizzard Buffalo"},
+    {0x03, "Gravity Beetle"},
+    {0x04, "Toxic Seahorse"},
+    {0x05, "Volt Catfish"},
+    {0x06, "Crush Crawfish"},
+    {0x07, "Tunnel Rhino"},
+    {0x08, "Neon Tiger"},
+    {0x09, "Doppler Lab 1"},
+    {0x0A, "Doppler Lab 2"},
+    {0x0B, "Doppler Lab 3"},
+    {0x0C, "Doppler Lab 4"},
+    {0x0D, "Vile's Stage"},
+    {0x0E, "Final Stage · Sigma"},
+};
+
+std::pair<const SnesStageSpec*, int> snesTableFor(std::string_view title) {
+    if (title == "Donkey Kong Country 2: Diddy’s Kong Quest") {
+        return {kDkc2Stages, static_cast<int>(std::size(kDkc2Stages))};
+    }
+    if (title == "Donkey Kong Country 3: Dixie Kong’s Double Trouble!") {
+        return {kDkc3Stages, static_cast<int>(std::size(kDkc3Stages))};
+    }
+    if (title == "Mega Man 7") {
+        return {kMegaMan7Stages, static_cast<int>(std::size(kMegaMan7Stages))};
+    }
+    if (title == "Mega Man X") {
+        return {kMegaManXStages, static_cast<int>(std::size(kMegaManXStages))};
+    }
+    if (title == "Mega Man X2") {
+        return {kMegaManX2Stages, static_cast<int>(std::size(kMegaManX2Stages))};
+    }
+    if (title == "Mega Man X3") {
+        return {kMegaManX3Stages, static_cast<int>(std::size(kMegaManX3Stages))};
+    }
+    return {nullptr, 0};
+}
 } // namespace
 
 bool isSonicTitle(std::string_view title) {
@@ -512,6 +703,20 @@ const char* contra3StageName(int gameLevel) {
     };
     if (gameLevel < 0 || gameLevel >= kContra3StageCount) return "Stage 1 · Neo City";
     return kContra3Stages[gameLevel];
+}
+
+bool isSnesHostedStageTitle(std::string_view title) {
+    return snesTableFor(title).first != nullptr;
+}
+
+int snesStageCount(std::string_view title) {
+    return snesTableFor(title).second;
+}
+
+const SnesStageSpec* snesStageFor(std::string_view title, int gameLevel) {
+    const auto [table, count] = snesTableFor(title);
+    if (!table || gameLevel < 0 || gameLevel >= count) return nullptr;
+    return &table[gameLevel];
 }
 
 std::string formatNextStageBanner(std::string_view nextTitle,

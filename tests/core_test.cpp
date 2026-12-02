@@ -698,9 +698,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 33);
-    check(catalogTitles.size() == 33);
-    check(snesCatalogEntries == 12);
+    check(rr::supportedRoms().size() == 39);
+    check(catalogTitles.size() == 39);
+    check(snesCatalogEntries == 18);
     check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
@@ -1654,6 +1654,46 @@ int main() {
             }
             check(std::string(rr::contra3StageName(0)).find("Neo City") != std::string::npos);
             check(std::string(rr::contra3StageName(5)).find("Alien Fortress") != std::string::npos);
+        }
+
+        // Donkey Kong Country 2/3, Mega Man 7, and Mega Man X/X2/X3 (SNES).
+        {
+            struct HostedSnesExpectation {
+                const char* title;
+                std::size_t fileSize;
+                const char* sha1;
+                std::uint32_t crc32;
+                int stageCount;
+                std::uint8_t firstId;
+                std::uint8_t lastId;
+            };
+            const HostedSnesExpectation expected[] = {
+                {"Donkey Kong Country 2: Diddy’s Kong Quest", 4194304, "69d0f91bfd05837b44023e33a6699aa28fca19cb", 0x4E2D90F4u, 46, 0x03, 0x6B},
+                {"Donkey Kong Country 3: Dixie Kong’s Double Trouble!", 4194304, "d737e90d91dba8620fd5c2985eb6ff2cda7f23f9", 0x448EEC19u, 48, 0x25, 0x24},
+                {"Mega Man 7", 2097152, "6e7c9c9dd397f771303ee4aec29d106b9f86c832", 0x2D947536u, 14, 0x00, 0x0D},
+                {"Mega Man X", 1572864, "c65216760ba99178100a10d98457cf11496c2097", 0xDED53C64u, 13, 0x00, 0x0C},
+                {"Mega Man X2", 1572864, "637079014421563283cded6aeaa0604597b2e33c", 0x947B0355u, 13, 0x00, 0x0C},
+                {"Mega Man X3", 2097152, "b226f7ec59283b05c1e276e2f433893f45027cac", 0xFA0FE671u, 15, 0x00, 0x0E},
+            };
+            std::vector<rr::Game> hostedSnesGames;
+            for (const auto& item : expected) {
+                const auto* rom = rr::findSupportedRom(item.fileSize, item.sha1, item.crc32);
+                check(rom && rom->gameTitle == item.title && rom->console == "SNES");
+                check(rr::isSnesHostedStageTitle(item.title));
+                check(rr::snesStageCount(item.title) == item.stageCount);
+                const auto* firstSpec = rr::snesStageFor(item.title, 0);
+                const auto* lastSpec = rr::snesStageFor(item.title, item.stageCount - 1);
+                check(firstSpec && firstSpec->stageId == item.firstId);
+                check(lastSpec && lastSpec->stageId == item.lastId);
+                check(rr::snesStageFor(item.title, -1) == nullptr);
+                check(rr::snesStageFor(item.title, item.stageCount) == nullptr);
+                hostedSnesGames.push_back({item.title, item.title, "SNES", 3, "", "", ""});
+            }
+            const auto run = rr::makeRun(hostedSnesGames, {0, 1, 2, 3, 4, 5}, 30, "snes-hosted-seed");
+            check(run.size() == 30);
+            for (const auto& st : run) {
+                check(st.gameLevel >= 0 && st.gameLevel < expected[st.gameIndex].stageCount);
+            }
         }
 
         // Ninja Gaiden (NES): RAM-based stage-clear detector tests.
