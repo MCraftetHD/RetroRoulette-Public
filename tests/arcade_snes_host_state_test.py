@@ -44,10 +44,65 @@ typedef uint8_t uint8;
 typedef uint32_t uint32;
 typedef uint8 (*rr_store_filter_fn)(int, uint8);
 static rr_store_filter_fn g_rr_host_store_filter = NULL;
-typedef struct { uint8_t *ram; } FakeSnes;
+typedef struct { uint8_t *ram; } CpuState;
+typedef struct { uint8_t inidisp; uint8_t screenEnabled[2]; uint8_t bgXsc[4]; } FakePpu;
+typedef struct { uint32_t pc; } Sa1Observation;
+typedef void (*Sa1Observer)(void *context, const Sa1Observation *obs);
+typedef struct {
+  uint8_t iram[0x800];
+  uint8_t bwram[0x40000];
+  Sa1Observer observer;
+  void *observer_ctx;
+} Sa1;
+typedef struct { Sa1 *sa1; } FakeCart;
+typedef struct { uint8_t *ram; FakeCart *cart; } FakeSnes;
 static uint8_t s_fake_ram[0x20000];
-static FakeSnes s_fake = { s_fake_ram };
+static FakePpu s_fake_ppu;
+static FakePpu *g_ppu = &s_fake_ppu;
+static Sa1 s_fake_sa1;
+static FakeCart s_fake_cart = { NULL };
+static FakeSnes s_fake = { s_fake_ram, &s_fake_cart };
 static FakeSnes *g_snes = &s_fake;
+typedef void (*InterpPreOpcodeHook)(CpuState *cpu, uint32_t pc24);
+static struct { uint32_t pc; InterpPreOpcodeHook hook; } s_pre_hooks[16];
+static int s_pre_hook_count = 0;
+static uint32_t s_redirect_pc = 0;
+static int s_apu_master_clock_on = 0;
+static uint32_t s_apu_master_clock_lead = 0;
+
+static void RtlApuUseMasterClock(bool on, uint32_t lead) {
+  s_apu_master_clock_on = on ? 1 : 0;
+  s_apu_master_clock_lead = lead;
+}
+static bool interp_bridge_add_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook hook) {
+  if (s_pre_hook_count < 16) {
+    s_pre_hooks[s_pre_hook_count].pc = pc24;
+    s_pre_hooks[s_pre_hook_count].hook = hook;
+    s_pre_hook_count++;
+  }
+  return true;
+}
+static void interp_bridge_pre_opcode_redirect(uint32_t pc24) {
+  s_redirect_pc = pc24;
+}
+static bool sa1_set_observer(Sa1 *sa1, const uint32_t *addresses, size_t count,
+                             Sa1Observer observer, void *context) {
+  (void)addresses;
+  (void)count;
+  if (sa1) {
+    sa1->observer = observer;
+    sa1->observer_ctx = context;
+    return true;
+  }
+  return false;
+}
+static uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t addr) {
+  (void)bank;
+  if (!sa1) return NULL;
+  if (addr >= 0x3000 && addr < 0x3800) return sa1->iram + (addr - 0x3000);
+  if (addr >= 0x6000 && addr < 0x8000) return sa1->bwram + (addr - 0x6000);
+  return NULL;
+}
 
 #define RR_SB_PAD_START 0x0008u
 #define RR_SB_PAD_A     0x0100u
@@ -62,9 +117,19 @@ static int rr_sb_env_flag(const char *name) {
 harness = r"""
 static void reset_all(void) {
   memset(s_fake_ram, 0, sizeof(s_fake_ram));
+  memset(&s_fake_ppu, 0, sizeof(s_fake_ppu));
+  memset(&s_fake_sa1, 0, sizeof(s_fake_sa1));
+  s_fake_cart.sa1 = NULL;
   s_fake.ram = s_fake_ram;
+  s_fake.cart = &s_fake_cart;
+  g_snes = &s_fake;
+  g_ppu = &s_fake_ppu;
   g_rr_host_store_filter = NULL;
   g_interp816_cur_pc = 0;
+  s_pre_hook_count = 0;
+  s_redirect_pc = 0;
+  s_apu_master_clock_on = 0;
+  s_apu_master_clock_lead = 0;
   memset(&s_rr_ark, 0, sizeof(s_rr_ark));
   s_rr_ark.target = -1;
   memset(&s_rr_bam, 0, sizeof(s_rr_bam));
@@ -83,6 +148,19 @@ static void reset_all(void) {
   s_rr_mmx2.target = -1;
   memset(&s_rr_mmx3, 0, sizeof(s_rr_mmx3));
   s_rr_mmx3.target = -1;
+  memset(&s_rr_kdc, 0, sizeof(s_rr_kdc));
+  s_rr_kdc.target = -1;
+  memset(&s_rr_sgng, 0, sizeof(s_rr_sgng));
+  s_rr_sgng.target = -1;
+  memset(&s_rr_sciv, 0, sizeof(s_rr_sciv));
+  s_rr_sciv.target = -1;
+  memset(&s_rr_jb, 0, sizeof(s_rr_jb));
+  s_rr_jb.target = -1;
+  memset(&s_rr_kss, 0, sizeof(s_rr_kss));
+  s_rr_kss.target = -1;
+  memset(&s_rr_smas, 0, sizeof(s_rr_smas));
+  s_rr_smas.target = -1;
+  s_rr_smas.smb3_panel_off = -1;
 }
 
 static void test_arkanoid(void) {
@@ -359,6 +437,166 @@ static void test_mmx_family(void) {
   assert(s_rr_mmx3.completed);
 }
 
+static void test_kdc(void) {
+  reset_all();
+  unsetenv("RR_KDC_TARGET_STAGE");
+  unsetenv("RR_KDC_AUTO_ADVANCE");
+  setenv("RR_KDC_TARGET_STAGE", "5C", 1); /* Extra course 3, hole 4 */
+  setenv("RR_KDC_AUTO_ADVANCE", "1", 1);
+  rr_kdc_load();
+  assert(s_rr_kdc.enabled && s_rr_kdc.target == 0x5C && s_rr_kdc.auto_advance);
+  CpuState cpu = { s_fake_ram };
+  rr_kdc_on_pc(&cpu, 0x80F0FFu);
+  assert(s_redirect_pc == 0x80F1DBu && s_fake_ram[0xEAB9] == 1);
+  rr_kdc_on_pc(&cpu, 0x80F1DFu);
+  assert(s_fake_ram[0x6A5A] == 3 && s_fake_ram[0x6A5E] == 4);
+  rr_kdc_on_pc(&cpu, 0x80C168u);
+  assert(s_rr_kdc.warped && s_fake_ram[0x6A5C] == 11);
+  s_fake_ram[0x00C2] = 1;
+  for (int i = 0; i < 35; ++i) rr_kdc_step();
+  s_fake_ram[0x00C2] = 0;
+  s_fake_ram[0xD956] = 1;
+  rr_kdc_on_pc(&cpu, 0x80F4C4u);
+  assert(s_rr_kdc.completed);
+}
+
+static void test_sgng(void) {
+  reset_all();
+  unsetenv("RR_SGNG_TARGET_STAGE");
+  unsetenv("RR_SGNG_AUTO_ADVANCE");
+  setenv("RR_SGNG_TARGET_STAGE", "09", 1);
+  setenv("RR_SGNG_AUTO_ADVANCE", "1", 1);
+  rr_sgng_load();
+  assert(s_rr_sgng.enabled && s_rr_sgng.target == 9);
+  g_interp816_cur_pc = 0x81AADEu;
+  assert(g_rr_host_store_filter(0x028D, 0x00) == 0x09);
+  assert(s_rr_sgng.warped && s_fake_ram[0x0291] == 1);
+  s_fake_ram[0x0278] = 0x04;
+  for (int i = 0; i < 35; ++i) rr_sgng_step();
+  g_interp816_cur_pc = 0x03D095u;
+  g_rr_host_store_filter(0x0278, 0x05);
+  assert(s_rr_sgng.completed);
+}
+
+static void test_sciv(void) {
+  reset_all();
+  unsetenv("RR_SCIV_TARGET_STAGE");
+  unsetenv("RR_SCIV_AUTO_ADVANCE");
+  setenv("RR_SCIV_TARGET_STAGE", "42", 1);
+  setenv("RR_SCIV_AUTO_ADVANCE", "1", 1);
+  rr_sciv_load();
+  assert(s_rr_sciv.enabled && s_rr_sciv.target == 0x42);
+  g_interp816_cur_pc = 0x0094D5u;
+  assert(g_rr_host_store_filter(0x0086, 0x00) == 0x42);
+  assert(s_rr_sciv.warped);
+  s_fake_ram[0x0070] = 0x06;
+  for (int i = 0; i < 35; ++i) rr_sciv_step();
+  g_interp816_cur_pc = 0x06C19Au;
+  g_rr_host_store_filter(0x0070, 0x0B);
+  assert(s_rr_sciv.completed);
+}
+
+static void test_jb(void) {
+  reset_all();
+  unsetenv("RR_JB_TARGET_STAGE");
+  unsetenv("RR_JB_AUTO_ADVANCE");
+  setenv("RR_JB_TARGET_STAGE", "0A", 1);
+  setenv("RR_JB_AUTO_ADVANCE", "1", 1);
+  rr_jb_load();
+  assert(s_rr_jb.enabled && s_rr_jb.target == 0x0A);
+  s_rr_jb.field = 91;
+  assert(rr_jb_boot_press() == RR_SB_PAD_A);
+  g_interp816_cur_pc = 0x008085u;
+  assert(g_rr_host_store_filter(0x015F, 0x02) == 0x02);
+  assert(s_rr_jb.warped && s_fake_ram[0x014F] == 0x0A);
+  s_fake_ram[0x010F] = 0x00;
+  for (int i = 0; i < 35; ++i) rr_jb_step();
+  g_interp816_cur_pc = 0x00F34Fu;
+  g_rr_host_store_filter(0x015E, 0x00);
+  assert(s_rr_jb.completed);
+}
+
+static void test_kss(void) {
+  reset_all();
+  unsetenv("RR_KSS_TARGET_STAGE");
+  unsetenv("RR_KSS_AUTO_ADVANCE");
+  setenv("RR_KSS_TARGET_STAGE", "5E", 1); /* Subgame 5, lvl 7, room 0 */
+  setenv("RR_KSS_AUTO_ADVANCE", "1", 1);
+  s_fake_cart.sa1 = &s_fake_sa1;
+  rr_kss_load();
+  assert(s_rr_kss.enabled && s_apu_master_clock_on && s_apu_master_clock_lead == 10000u);
+  assert(s_fake_sa1.observer == rr_kss_sa1_observer);
+  Sa1Observation obs = { 0x00C653u };
+  rr_kss_sa1_observer(NULL, &obs);
+  assert(s_rr_kss.warped && s_fake_sa1.iram[0x2EA] == 5 && s_fake_sa1.iram[0x2EC] == 7);
+  s_fake_sa1.bwram[0x1390] = 3;
+  for (int i = 0; i < 35; ++i) rr_kss_step();
+  obs.pc = 0x00C49Au;
+  rr_kss_sa1_observer(NULL, &obs);
+  assert(s_rr_kss.completed);
+}
+
+static void test_smas(void) {
+  /* SMB1 3-2 (idx 9) */
+  reset_all();
+  unsetenv("RR_SMAS_TARGET_STAGE");
+  unsetenv("RR_SMAS_AUTO_ADVANCE");
+  setenv("RR_SMAS_TARGET_STAGE", "09", 1);
+  setenv("RR_SMAS_AUTO_ADVANCE", "1", 1);
+  rr_smas_load();
+  s_fake_ppu.inidisp = 0x0F;
+  s_fake_ppu.screenEnabled[0] = 0x01;
+  s_fake_ppu.bgXsc[0] = 0x73;
+  s_fake_ram[0x0218] = 0x00;
+  assert(rr_smas_boot_press() == RR_SB_PAD_START);
+  s_fake_ram[0x1FF00] = 0x02;
+  s_fake_ram[0x0770] = 0x01;
+  s_fake_ram[0x0772] = 0x03;
+  rr_smas_step();
+  assert(s_rr_smas.warped && s_fake_ram[0x075F] == 2 && s_fake_ram[0x075C] == 1);
+  s_fake_ram[0x0772] = 0x03;
+  for (int i = 0; i < 35; ++i) rr_smas_step();
+  s_fake_ram[0x075C] = 2;
+  rr_smas_step();
+  assert(s_rr_smas.completed);
+
+  /* SMB2 5-2 (idx 84 + 12 + 1 = 97 = 0x61) */
+  reset_all();
+  setenv("RR_SMAS_TARGET_STAGE", "61", 1);
+  rr_smas_load();
+  s_fake_ram[0x1FF00] = 0x06;
+  s_fake_ram[0x0100] = 0x40; s_fake_ram[0x0775] = 2; s_fake_ram[0x0217] = 0;
+  rr_smas_step();
+  assert(s_fake_ram[0x0533] == 13 && s_fake_ram[0x0635] == 4);
+  s_fake_ram[0x0217] = 1;
+  rr_smas_step();
+  s_fake_ram[0x0100] = 0xC0; s_fake_ram[0x0217] = 0x80; s_fake_ram[0x0775] = 1;
+  rr_smas_step();
+  assert(s_rr_smas.warped);
+  for (int i = 0; i < 35; ++i) rr_smas_step();
+  s_fake_ram[0x062D] = 1;
+  rr_smas_step();
+  assert(s_rr_smas.completed);
+
+  /* SMB3 W8 Fortress (idx 172 = 0xAC) */
+  reset_all();
+  setenv("RR_SMAS_TARGET_STAGE", "AC", 1);
+  rr_smas_load();
+  s_fake_ram[0x1FF00] = 0x08;
+  s_fake_ram[0x070A] = 0; s_fake_ram[0x0100] = 0xC0; s_fake_ram[0x0729] = 0x0D;
+  s_fake_ram[0x2000 + 2 * 0x1B0 + 22 * 16 + 8] = 0x67;
+  rr_smas_step();
+  assert(s_fake_ram[0x0043] == 0x70 && s_fake_ram[0x0045] == 2 && s_fake_ram[0x0047] == 0x80);
+  s_fake_ram[0x070A] = 0x02;
+  rr_smas_step();
+  assert(s_rr_smas.warped);
+  for (int i = 0; i < 35; ++i) rr_smas_step();
+  s_fake_ram[0x070A] = 0x00;
+  s_fake_ram[0x2000 + 2 * 0x1B0 + 22 * 16 + 8] = 0x81;
+  rr_smas_step();
+  assert(s_rr_smas.completed);
+}
+
 int main(void) {
   test_arkanoid();
   test_bust_a_move();
@@ -367,6 +605,12 @@ int main(void) {
   test_dkc3();
   test_mm7();
   test_mmx_family();
+  test_kdc();
+  test_sgng();
+  test_sciv();
+  test_jb();
+  test_kss();
+  test_smas();
   puts("arcade_snes_host_state_test: ok");
   return 0;
 }
@@ -393,6 +637,12 @@ def main() -> int:
         assert "[rr_mmx] level_complete" in out
         assert "[rr_mmx2] level_complete" in out
         assert "[rr_mmx3] level_complete" in out
+        assert "[rr_kdc] level_complete" in out
+        assert "[rr_sgng] level_complete" in out
+        assert "[rr_sciv] level_complete" in out
+        assert "[rr_jb] level_complete" in out
+        assert "[rr_kss] level_complete" in out
+        assert "[rr_smas] level_complete" in out
         print(out.strip())
     return 0
 

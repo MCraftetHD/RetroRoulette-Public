@@ -1,3 +1,0 @@
-set(__QT_DEPLOY_TARGET_retro-roulette_FILE /home/marcel/retro-roulette/build-all/windows-mingw/retro-roulette.exe)
-set(__QT_DEPLOY_TARGET_retro-roulette_TYPE EXECUTABLE)
-set(__QT_DEPLOY_TARGET_retro-roulette_RUNTIME_DLLS /home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Widgets.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Multimedia.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6WebSockets.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Gui.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Concurrent.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Network.dll;/home/marcel/vcpkg/installed/x64-mingw-dynamic/bin/Qt6Core.dll)

@@ -41,6 +41,12 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Mega Man X (USA Rev 1) | 1572864 | `c65216760ba99178100a10d98457cf11496c2097` | LoROM |
 | Mega Man X2 (USA) | 1572864 | `637079014421563283cded6aeaa0604597b2e33c` | LoROM (Cx4) |
 | Mega Man X3 (USA) | 2097152 | `b226f7ec59283b05c1e276e2f433893f45027cac` | LoROM (Cx4) |
+| The Jungle Book (USA) | 2097152 | `f9dbb76fb1a62d47f8de4e7db46bfbcb1a038ca5` | LoROM |
+| Kirby Super Star (USA) | 4194304 | `cca1e67fa230bf4f60154f5ea55d06568229dc5d` | SA-1 |
+| Kirby’s Dream Course (USA) | 1048576 | `e1f29ad02981ec84156b2dc8fb95b2182dc8cd82` | LoROM |
+| Super Castlevania IV (USA) | 1048576 | `684c1dfaff8e5999422c24d48054d96bb12da2f4` | LoROM |
+| Super Ghouls ’N Ghosts (USA) | 1048576 | `f12280b13eea88ca03d700b75cf3c13a0e13f3bc` | LoROM |
+| Super Mario All-Stars (USA) | 2097152 | `c05817c5b7df2fbfe631563e0b37237156a8f6b6` | LoROM |
 
 The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM probe.
 

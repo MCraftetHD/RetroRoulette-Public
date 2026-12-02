@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-63"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-64"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -9077,6 +9077,9 @@ static void rr_c3_step(void) {
 #ifndef RR_SB_PAD_B
 #define RR_SB_PAD_B 0x0001u
 #endif
+#ifndef RR_SB_PAD_RIGHT
+#define RR_SB_PAD_RIGHT 0x0080u
+#endif
 
 /* ── Donkey Kong Country 2: Diddy's Kong Quest (USA Rev 1) ──────────────── */
 static struct {
@@ -9566,6 +9569,725 @@ static void rr_mmx3_step(void) {
   }
 }
 
+/* ── Retro Roulette: hosted Kirby's Dream Course (RR_KDC_TARGET_STAGE) ───────
+ * Encodes 128 holes in 0x00..0x7F:
+ *   bit 6   = Extra course flag (0 = main 1..8, 1 = Extra 1..8)
+ *   bits5..3= Course 0..7
+ *   bits2..0= Hole 0..7
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int warped;
+  int completed;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_kdc = { 0, 0, -1, 0, 0, 0, 0, 0 };
+
+static void rr_kdc_complete(void) {
+  if (s_rr_kdc.completed) return;
+  s_rr_kdc.completed = 1;
+  printf("[rr_kdc] level_complete target=0x%02X\n", s_rr_kdc.target);
+  fflush(stdout);
+}
+
+static uint8 rr_kdc_store_filter(int off, uint8 value) {
+  if (!s_rr_kdc.enabled || s_rr_kdc.completed) return value;
+  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
+  if (off == 0x6A5F && pc23 == 0x00F4F0u &&
+      s_rr_kdc.warped && s_rr_kdc.gameplay_fields >= 30u && g_snes && g_snes->ram) {
+    uint16_t d956 = (uint16_t)g_snes->ram[0xD956] | ((uint16_t)g_snes->ram[0xD957] << 8);
+    uint16_t c2 = (uint16_t)g_snes->ram[0x00C2] | ((uint16_t)g_snes->ram[0x00C3] << 8);
+    if (d956 != 0u && c2 == 0u) rr_kdc_complete();
+  }
+  return value;
+}
+
+static void rr_kdc_on_pc(CpuState *cpu, uint32_t pc) {
+  if (!s_rr_kdc.enabled) return;
+  uint32_t pc24 = pc & 0xFFFFFFu;
+  uint8 *ram = (cpu && cpu->ram) ? cpu->ram : (g_snes ? g_snes->ram : NULL);
+  if (!ram) return;
+  int course = (s_rr_kdc.target >> 3) & 7;
+  int hole = s_rr_kdc.target & 7;
+  int extra = (s_rr_kdc.target >> 6) & 1;
+  if (pc24 == 0x80F0FFu && !s_rr_kdc.warped) {
+    ram[0x17FF] = 0; ram[0x1800] = 0;
+    ram[0xEAB9] = (uint8)extra; ram[0xEABA] = 0;
+    interp_bridge_pre_opcode_redirect(0x80F1DBu);
+  } else if (pc24 == 0x80F1DFu && !s_rr_kdc.warped) {
+    ram[0x17FF] = 0; ram[0x1800] = 0;
+    ram[0xEAB9] = (uint8)extra; ram[0xEABA] = 0;
+    ram[0x6A5A] = (uint8)course; ram[0x6A5B] = 0;
+    ram[0x6A5E] = (uint8)hole; ram[0x6A5F] = 0;
+    ram[0xABB2] = 0x39; ram[0xABB3] = 0x00;
+    ram[0xD956] = 1; ram[0xD957] = 0;
+    ram[0xD7AE] = 1; ram[0xD7AF] = 0;
+  } else if (pc24 == 0x80C168u && !s_rr_kdc.warped) {
+    ram[0x6A5C] = (uint8)(extra * 8 + course); ram[0x6A5D] = 0;
+    ram[0x6A5E] = (uint8)hole; ram[0x6A5F] = 0;
+    ram[0x6A58] = 0; ram[0x6A59] = 0;
+    s_rr_kdc.warped = 1;
+    fprintf(stderr, "[rr_kdc] warped course=%d hole=%d extra=%d\n", course, hole, extra);
+    fflush(stderr);
+  } else if (pc24 == 0x80F4C4u && s_rr_kdc.warped && !s_rr_kdc.completed &&
+             s_rr_kdc.gameplay_fields >= 30u) {
+    uint16_t d956 = (uint16_t)ram[0xD956] | ((uint16_t)ram[0xD957] << 8);
+    uint16_t c2 = (uint16_t)ram[0x00C2] | ((uint16_t)ram[0x00C3] << 8);
+    if (d956 != 0u && c2 == 0u) rr_kdc_complete();
+  }
+}
+
+static void rr_kdc_load(void) {
+  if (s_rr_kdc.loaded) return;
+  s_rr_kdc.loaded = 1;
+  const char *env = getenv("RR_KDC_TARGET_STAGE");
+  if (!env || !*env) return;
+  char *end = NULL;
+  long v = strtol(env, &end, 16);
+  if (end == env || v < 0 || v > 0x7F) return;
+  s_rr_kdc.enabled = 1;
+  s_rr_kdc.target = (int)v;
+  s_rr_kdc.auto_advance = rr_sb_env_flag("RR_KDC_AUTO_ADVANCE");
+  g_rr_host_store_filter = rr_kdc_store_filter;
+  interp_bridge_add_pre_opcode_hook(0x80F0FFu, rr_kdc_on_pc);
+  interp_bridge_add_pre_opcode_hook(0x80F1DFu, rr_kdc_on_pc);
+  interp_bridge_add_pre_opcode_hook(0x80C168u, rr_kdc_on_pc);
+  interp_bridge_add_pre_opcode_hook(0x80F4C4u, rr_kdc_on_pc);
+  fprintf(stderr, "[rr_kdc] armed target=0x%02X auto_advance=%d\n",
+          s_rr_kdc.target, s_rr_kdc.auto_advance);
+  fflush(stderr);
+}
+
+uint32 rr_kdc_boot_press(void) {
+  rr_kdc_load();
+  return 0u;
+}
+
+static void rr_kdc_step(void) {
+  rr_kdc_load();
+  if (!s_rr_kdc.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_kdc.field++;
+  if (s_rr_kdc.warped && !s_rr_kdc.completed && g_snes->ram[0x00C2] != 0u) {
+    if (s_rr_kdc.gameplay_fields < 1000u) s_rr_kdc.gameplay_fields++;
+  }
+}
+
+/* ── Retro Roulette: hosted Super Ghouls 'N Ghosts (RR_SGNG_TARGET_STAGE) ────
+ * Stage ids $028D: 0..3 (Stages 1..4), 6..9 (Stages 5..8); target==9 sets $0291=1.
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int warped;
+  int completed;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_sgng = { 0, 0, -1, 0, 0, 0, 0, 0 };
+
+static uint8 rr_sgng_store_filter(int off, uint8 value) {
+  if (!s_rr_sgng.enabled) return value;
+  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
+  if (off == 0x028D && pc23 == 0x01AADEu && !s_rr_sgng.warped && g_snes && g_snes->ram) {
+    s_rr_sgng.warped = 1;
+    if (s_rr_sgng.target == 9) g_snes->ram[0x0291] = 1u;
+    fprintf(stderr, "[rr_sgng] warped stage=0x%02X\n", s_rr_sgng.target);
+    fflush(stderr);
+    return (uint8)s_rr_sgng.target;
+  }
+  if (off == 0x0278 && s_rr_sgng.warped && !s_rr_sgng.completed &&
+      s_rr_sgng.gameplay_fields >= 30u &&
+      (pc23 == 0x01DC08u || pc23 == 0x039DC4u || pc23 == 0x03D095u)) {
+    s_rr_sgng.completed = 1;
+    printf("[rr_sgng] level_complete stage=0x%02X\n", s_rr_sgng.target);
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_sgng_load(void) {
+  if (s_rr_sgng.loaded) return;
+  s_rr_sgng.loaded = 1;
+  const char *env = getenv("RR_SGNG_TARGET_STAGE");
+  if (!env || !*env) return;
+  char *end = NULL;
+  long v = strtol(env, &end, 16);
+  if (end == env || v < 0 || v > 0x09) return;
+  s_rr_sgng.enabled = 1;
+  s_rr_sgng.target = (int)v;
+  s_rr_sgng.auto_advance = rr_sb_env_flag("RR_SGNG_AUTO_ADVANCE");
+  g_rr_host_store_filter = rr_sgng_store_filter;
+  fprintf(stderr, "[rr_sgng] armed target=0x%02X auto_advance=%d\n",
+          s_rr_sgng.target, s_rr_sgng.auto_advance);
+  fflush(stderr);
+}
+
+uint32 rr_sgng_boot_press(void) {
+  rr_sgng_load();
+  if (!s_rr_sgng.enabled || s_rr_sgng.warped) return 0u;
+  if (s_rr_sgng.field < 90ull || s_rr_sgng.field >= 2400ull) return 0u;
+  return ((s_rr_sgng.field - 90ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sgng_step(void) {
+  rr_sgng_load();
+  if (!s_rr_sgng.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sgng.field++;
+  if (s_rr_sgng.warped && !s_rr_sgng.completed && g_snes->ram[0x0278] == 0x04u) {
+    if (s_rr_sgng.gameplay_fields < 1000u) s_rr_sgng.gameplay_fields++;
+  }
+}
+
+/* ── Retro Roulette: hosted Super Castlevania IV (RR_SCIV_TARGET_STAGE) ───────
+ * Block ids $0086: 0x00..0x43. Warps at $00:94D5 STZ $86; clears on STA $70=#$0B.
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int warped;
+  int completed;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_sciv = { 0, 0, -1, 0, 0, 0, 0, 0 };
+
+static uint8 rr_sciv_store_filter(int off, uint8 value) {
+  if (!s_rr_sciv.enabled) return value;
+  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
+  if (off == 0x0086 && pc23 == 0x0094D5u && !s_rr_sciv.warped && g_snes && g_snes->ram) {
+    s_rr_sciv.warped = 1;
+    g_snes->ram[0x0087] = 0u;
+    fprintf(stderr, "[rr_sciv] warped block=0x%02X\n", s_rr_sciv.target);
+    fflush(stderr);
+    return (uint8)s_rr_sciv.target;
+  }
+  if (off == 0x0070 && value == 0x0Bu && s_rr_sciv.warped && !s_rr_sciv.completed &&
+      s_rr_sciv.gameplay_fields >= 30u &&
+      (pc23 == 0x02BB69u || pc23 == 0x04E813u || pc23 == 0x05FF43u || pc23 == 0x06C19Au)) {
+    s_rr_sciv.completed = 1;
+    printf("[rr_sciv] level_complete block=0x%02X\n", s_rr_sciv.target);
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_sciv_load(void) {
+  if (s_rr_sciv.loaded) return;
+  s_rr_sciv.loaded = 1;
+  const char *env = getenv("RR_SCIV_TARGET_STAGE");
+  if (!env || !*env) return;
+  char *end = NULL;
+  long v = strtol(env, &end, 16);
+  if (end == env || v < 0 || v > 0x43) return;
+  s_rr_sciv.enabled = 1;
+  s_rr_sciv.target = (int)v;
+  s_rr_sciv.auto_advance = rr_sb_env_flag("RR_SCIV_AUTO_ADVANCE");
+  g_rr_host_store_filter = rr_sciv_store_filter;
+  fprintf(stderr, "[rr_sciv] armed target=0x%02X auto_advance=%d\n",
+          s_rr_sciv.target, s_rr_sciv.auto_advance);
+  fflush(stderr);
+}
+
+uint32 rr_sciv_boot_press(void) {
+  rr_sciv_load();
+  if (!s_rr_sciv.enabled || s_rr_sciv.warped) return 0u;
+  if (s_rr_sciv.field < 90ull || s_rr_sciv.field >= 2400ull) return 0u;
+  return ((s_rr_sciv.field - 90ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+}
+
+static void rr_sciv_step(void) {
+  rr_sciv_load();
+  if (!s_rr_sciv.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_sciv.field++;
+  if (s_rr_sciv.warped && !s_rr_sciv.completed && g_snes->ram[0x0070] == 0x06u) {
+    if (s_rr_sciv.gameplay_fields < 1000u) s_rr_sciv.gameplay_fields++;
+  }
+}
+
+/* ── Retro Roulette: hosted The Jungle Book (RR_JB_TARGET_STAGE) ──────────────
+ * Levels 0x00..0x0A ($014F). Dual warp (store filter + $00:80B0 hook); clears at $00:F185/$00:F34F.
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int warped;
+  int completed;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_jb = { 0, 0, -1, 0, 0, 0, 0, 0 };
+
+static uint8 rr_jb_store_filter(int off, uint8 value) {
+  if (!s_rr_jb.enabled) return value;
+  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_jb.warped && g_snes && g_snes->ram &&
+      ((off == 0x015F && pc23 == 0x008085u) ||
+       (off == 0x014F && (pc23 == 0x00804Fu || pc23 == 0x00E5F2u || pc23 == 0x00E5FFu)))) {
+    s_rr_jb.warped = 1;
+    g_snes->ram[0x014F] = (uint8)s_rr_jb.target;
+    g_snes->ram[0x0150] = 0u;
+    fprintf(stderr, "[rr_jb] warped level=0x%02X\n", s_rr_jb.target);
+    fflush(stderr);
+    if (off == 0x014F) return (uint8)s_rr_jb.target;
+  }
+  if (off == 0x015E && s_rr_jb.warped && !s_rr_jb.completed &&
+      s_rr_jb.gameplay_fields >= 30u && (pc23 == 0x00F185u || pc23 == 0x00F34Fu)) {
+    s_rr_jb.completed = 1;
+    printf("[rr_jb] level_complete level=0x%02X\n", s_rr_jb.target);
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_jb_on_pc(CpuState *cpu, uint32_t pc) {
+  (void)pc;
+  if (!s_rr_jb.enabled || s_rr_jb.warped) return;
+  uint8 *ram = (cpu && cpu->ram) ? cpu->ram : (g_snes ? g_snes->ram : NULL);
+  if (!ram) return;
+  ram[0x014F] = (uint8)s_rr_jb.target;
+  ram[0x0150] = 0u;
+  s_rr_jb.warped = 1;
+  fprintf(stderr, "[rr_jb] warped level=0x%02X\n", s_rr_jb.target);
+  fflush(stderr);
+}
+
+static void rr_jb_load(void) {
+  if (s_rr_jb.loaded) return;
+  s_rr_jb.loaded = 1;
+  const char *env = getenv("RR_JB_TARGET_STAGE");
+  if (!env || !*env) return;
+  char *end = NULL;
+  long v = strtol(env, &end, 16);
+  if (end == env || v < 0 || v > 0x0A) return;
+  s_rr_jb.enabled = 1;
+  s_rr_jb.target = (int)v;
+  s_rr_jb.auto_advance = rr_sb_env_flag("RR_JB_AUTO_ADVANCE");
+  g_rr_host_store_filter = rr_jb_store_filter;
+  interp_bridge_add_pre_opcode_hook(0x0080B0u, rr_jb_on_pc);
+  fprintf(stderr, "[rr_jb] armed target=0x%02X auto_advance=%d\n",
+          s_rr_jb.target, s_rr_jb.auto_advance);
+  fflush(stderr);
+}
+
+uint32 rr_jb_boot_press(void) {
+  rr_jb_load();
+  if (!s_rr_jb.enabled || s_rr_jb.warped) return 0u;
+  if (s_rr_jb.field < 90ull || s_rr_jb.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_jb.field - 90ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_A;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_START;
+  return 0u;
+}
+
+static void rr_jb_step(void) {
+  rr_jb_load();
+  if (!s_rr_jb.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_jb.field++;
+  if (s_rr_jb.warped && !s_rr_jb.completed && g_snes->ram[0x010F] == 0x00u) {
+    if (s_rr_jb.gameplay_fields < 1000u) s_rr_jb.gameplay_fields++;
+  }
+}
+
+/* ── Retro Roulette: hosted Kirby Super Star (RR_KSS_TARGET_STAGE) ────────────
+ * SA-1 title: enables RtlApuUseMasterClock(true, 10000) so SPC handshake passes.
+ * Stage id packs (subgame << 4) | (level << 1) | room across subgames 0..5.
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int warped;
+  int completed;
+  int observer_installed;
+  int apu_clock_set;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_kss = { 0, 0, -1, 0, 0, 0, 0, 0, 0, 0 };
+
+static void rr_kss_sa1_observer(void *context, const Sa1Observation *obs) {
+  (void)context;
+  if (!s_rr_kss.enabled || !obs || !g_snes || !g_snes->cart || !g_snes->cart->sa1) return;
+  uint32_t pc24 = obs->pc & 0xFFFFFFu;
+  Sa1 *sa1 = g_snes->cart->sa1;
+  uint8_t *iram = sa1_cpu_memory_ptr(sa1, 0x00u, 0x3000u);
+  uint8_t *bw = sa1_cpu_memory_ptr(sa1, 0x00u, 0x6000u);
+  if (!iram || !bw) return;
+  int sub = (s_rr_kss.target >> 4) & 0x0F;
+  int lvl = (s_rr_kss.target >> 1) & 0x07;
+  int room = s_rr_kss.target & 0x01;
+  if ((pc24 == 0x00C653u || pc24 == 0x00C1D8u) && !s_rr_kss.warped) {
+    iram[0x2EA] = (uint8_t)sub;
+    iram[0x2EC] = (uint8_t)lvl;
+    iram[0x2EE] = (uint8_t)lvl;
+    iram[0x2F0] = 0u;
+    iram[0x2F2] = (uint8_t)room;
+    iram[0x2F4] = 0u;
+    s_rr_kss.warped = 1;
+    fprintf(stderr, "[rr_kss] warped sub=%d lvl=%d room=%d\n", sub, lvl, room);
+    fflush(stderr);
+  } else if ((pc24 == 0x00C3A8u || pc24 == 0x00C49Au) &&
+             s_rr_kss.warped && !s_rr_kss.completed &&
+             s_rr_kss.gameplay_fields >= 30u && bw[0x1390] == 3u) {
+    s_rr_kss.completed = 1;
+    printf("[rr_kss] level_complete target=0x%02X\n", s_rr_kss.target);
+    fflush(stdout);
+  }
+}
+
+static const uint32_t k_rr_kss_obs_pcs[4] = {
+  0x00C653u, 0x00C1D8u, 0x00C3A8u, 0x00C49Au
+};
+
+static void rr_kss_ensure_hooks(void) {
+  if (!s_rr_kss.apu_clock_set &&
+      (s_rr_kss.enabled || (g_snes && g_snes->cart && g_snes->cart->sa1))) {
+    s_rr_kss.apu_clock_set = 1;
+    RtlApuUseMasterClock(true, 10000u);
+  }
+  if (s_rr_kss.enabled && !s_rr_kss.observer_installed &&
+      g_snes && g_snes->cart && g_snes->cart->sa1) {
+    s_rr_kss.observer_installed = 1;
+    sa1_set_observer(g_snes->cart->sa1, k_rr_kss_obs_pcs, 4u, rr_kss_sa1_observer, NULL);
+  }
+}
+
+static void rr_kss_load(void) {
+  if (!s_rr_kss.loaded) {
+    s_rr_kss.loaded = 1;
+    const char *env = getenv("RR_KSS_TARGET_STAGE");
+    if (env && *env) {
+      char *end = NULL;
+      long v = strtol(env, &end, 16);
+      if (end != env && v >= 0 && v <= 0x5E) {
+        s_rr_kss.enabled = 1;
+        s_rr_kss.target = (int)v;
+        s_rr_kss.auto_advance = rr_sb_env_flag("RR_KSS_AUTO_ADVANCE");
+        fprintf(stderr, "[rr_kss] armed target=0x%02X auto_advance=%d\n",
+                s_rr_kss.target, s_rr_kss.auto_advance);
+        fflush(stderr);
+      }
+    }
+  }
+  rr_kss_ensure_hooks();
+}
+
+uint32 rr_kss_boot_press(void) {
+  rr_kss_load();
+  if (!s_rr_kss.enabled || s_rr_kss.warped) return 0u;
+  if (s_rr_kss.field < 90ull || s_rr_kss.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_kss.field - 90ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_kss_step(void) {
+  rr_kss_load();
+  if (!s_rr_kss.enabled || !g_snes || !g_snes->cart || !g_snes->cart->sa1) return;
+  s_rr_kss.field++;
+  if (s_rr_kss.warped && !s_rr_kss.completed) {
+    uint8_t *bw = sa1_cpu_memory_ptr(g_snes->cart->sa1, 0x00u, 0x6000u);
+    if (bw && bw[0x1390] == 3u) {
+      if (s_rr_kss.gameplay_fields < 1000u) s_rr_kss.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Retro Roulette: hosted Super Mario All-Stars (RR_SMAS_TARGET_STAGE) ─────
+ * Flat index 0x00..0xAC (173 stages):
+ *   0..31   : SMB1 (World 1-1 .. 8-4)
+ *   32..83  : Lost Levels (World 1-1 .. D-4)
+ *   84..103 : SMB2 (World 1-1 .. 7-2)
+ *   104..172: SMB3 (World 1..8 ground map levels + fortresses)
+ */
+static struct {
+  int loaded;
+  int enabled;
+  int target;
+  int auto_advance;
+  int sub;     /* 0=SMB1, 1=SMBLL, 2=SMB2, 3=SMB3 */
+  int world;
+  int lvl;
+  int nth;     /* SMB3 fortress index or tile */
+  int warped;
+  int completed;
+  int seen_char_sel;
+  int smb2_init_clears;
+  int smb3_panel_off;
+  uint8 smb3_panel_tile;
+  int smb3_in_level;
+  uint64_t field;
+  unsigned gameplay_fields;
+} s_rr_smas = { 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0 };
+
+static const uint8 rr_smas_smb1_w[8] = { 0, 5, 10, 14, 19, 23, 27, 32 };
+static const uint8 rr_smas_smb1_a[36] = {
+  0x25,0x29,0xC0,0x26,0x60, 0x28,0x29,0x01,0x27,0x62, 0x24,0x35,0x20,0x63,
+  0x22,0x29,0x41,0x2C,0x61, 0x2A,0x31,0x26,0x62, 0x2E,0x23,0x2D,0x60,
+  0x33,0x29,0x01,0x27,0x64, 0x30,0x32,0x21,0x65
+};
+static const uint8 rr_smas_smbll_w[13] = { 0, 5, 9, 14, 18, 23, 28, 32, 36, 40, 45, 50, 54 };
+static const uint8 rr_smas_smbll_a[58] = {
+  0x20,0x29,0x40,0x21,0x60, 0x22,0x23,0x24,0x61, 0x25,0x29,0x00,0x26,0x62,
+  0x27,0x28,0x2A,0x63, 0x2B,0x29,0x43,0x2C,0x64, 0x2D,0x29,0x01,0x2E,0x65,
+  0x2F,0x30,0x31,0x66, 0x32,0x35,0x36,0x67, 0x38,0x06,0x68,0x07,
+  0x20,0x3F,0x45,0x21,0x6A, 0x22,0x3F,0x08,0x23,0x6B, 0x24,0x25,0x26,0x6C,
+  0x27,0x28,0x29,0x6D
+};
+static const uint8 rr_smas_smb2_first[7] = { 0, 3, 6, 9, 12, 15, 18 };
+static const uint8 rr_smas_smb2_cnt[7]   = { 3, 3, 3, 3, 3, 3, 2 };
+static const uint8 rr_smas_smb3_lvls[8]  = { 6, 5, 9, 6, 9, 10, 9, 2 };
+static const uint8 rr_smas_smb3_forts[8] = { 1, 1, 2, 2, 1, 3, 2, 1 };
+
+static int rr_smas_area_count(const uint8 *w, const uint8 *a, int world) {
+  int base = w[world];
+  for (int n = 0; n < 6; ++n) {
+    if ((a[base + n] & 0x60u) == 0x60u) return n + 1;
+  }
+  return 4;
+}
+
+static void rr_smas_decode(int idx) {
+  if (idx < 32) {
+    s_rr_smas.sub = 0;
+    s_rr_smas.world = idx / 4;
+    s_rr_smas.lvl = idx % 4;
+  } else if (idx < 84) {
+    int k = idx - 32;
+    s_rr_smas.sub = 1;
+    s_rr_smas.world = k / 4;
+    s_rr_smas.lvl = k % 4;
+  } else if (idx < 104) {
+    int k = idx - 84;
+    s_rr_smas.sub = 2;
+    for (int w = 0; w < 7; ++w) {
+      if (k < rr_smas_smb2_cnt[w]) {
+        s_rr_smas.world = w;
+        s_rr_smas.lvl = k;
+        return;
+      }
+      k -= rr_smas_smb2_cnt[w];
+    }
+  } else {
+    int k = idx - 104;
+    s_rr_smas.sub = 3;
+    for (int w = 0; w < 8; ++w) {
+      int n_l = rr_smas_smb3_lvls[w];
+      int n_f = rr_smas_smb3_forts[w];
+      if (k < n_l) {
+        s_rr_smas.world = w;
+        s_rr_smas.lvl = 0x03 + k;
+        s_rr_smas.nth = 0;
+        return;
+      }
+      k -= n_l;
+      if (k < n_f) {
+        s_rr_smas.world = w;
+        s_rr_smas.lvl = 0x67;
+        s_rr_smas.nth = k;
+        return;
+      }
+      k -= n_f;
+    }
+  }
+}
+
+static void rr_smas_load(void) {
+  if (s_rr_smas.loaded) return;
+  s_rr_smas.loaded = 1;
+  const char *env = getenv("RR_SMAS_TARGET_STAGE");
+  if (!env || !*env) return;
+  char *end = NULL;
+  long v = strtol(env, &end, 16);
+  if (end == env || v < 0 || v > 0xAC) return;
+  s_rr_smas.enabled = 1;
+  s_rr_smas.target = (int)v;
+  s_rr_smas.auto_advance = rr_sb_env_flag("RR_SMAS_AUTO_ADVANCE");
+  rr_smas_decode(s_rr_smas.target);
+  fprintf(stderr, "[rr_smas] armed target=0x%02X sub=%d world=%d lvl=0x%02X nth=%d auto_advance=%d\n",
+          s_rr_smas.target, s_rr_smas.sub, s_rr_smas.world, s_rr_smas.lvl,
+          s_rr_smas.nth, s_rr_smas.auto_advance);
+  fflush(stderr);
+}
+
+static uint32 rr_smas_drive_and_press(int advance_warps) {
+  if (!s_rr_smas.enabled || !g_snes || !g_snes->ram) return 0u;
+  uint8 *w = g_snes->ram;
+  uint8 g = w[0x1FF00];
+  int lit = g_ppu && !(g_ppu->inidisp & 0x80u) && (g_ppu->inidisp & 0x0Fu) == 15u;
+  if (g == 0u) {
+    if (lit && g_ppu->screenEnabled[0] == 0x01u && g_ppu->bgXsc[0] == 0x73u) {
+      int cur = w[0x0218] & 3;
+      if (cur != s_rr_smas.sub) {
+        if ((s_rr_smas.field % 24ull) < 3ull) return RR_SB_PAD_RIGHT;
+      } else {
+        if ((s_rr_smas.field % 40ull) < 3ull) return RR_SB_PAD_START;
+      }
+    } else if (lit && g_ppu->screenEnabled[0] == 0x02u) {
+      if ((s_rr_smas.field % 24ull) < 3ull) return RR_SB_PAD_START;
+    }
+    return 0u;
+  }
+  if (s_rr_smas.warped) return 0u;
+  if (s_rr_smas.sub <= 1 && (g == 0x02u || g == 0x04u)) {
+    if (w[0x0770] == 0u) {
+      if ((s_rr_smas.field % 24ull) < 3ull) return RR_SB_PAD_START;
+    } else if (advance_warps && w[0x0770] == 1u && w[0x0772] == 3u) {
+      const uint8 *wt = (g == 0x02u) ? rr_smas_smb1_w : rr_smas_smbll_w;
+      const uint8 *at = (g == 0x02u) ? rr_smas_smb1_a : rr_smas_smbll_a;
+      int area = s_rr_smas.lvl;
+      if (rr_smas_area_count(wt, at, s_rr_smas.world) >= 5 && s_rr_smas.lvl >= 1) {
+        area = s_rr_smas.lvl + 1;
+      }
+      uint8 ptr = at[wt[s_rr_smas.world] + area];
+      w[0x075F] = (uint8)s_rr_smas.world;
+      w[0x075C] = (uint8)s_rr_smas.lvl;
+      w[0x0760] = (uint8)area;
+      w[0x0750] = ptr;
+      w[0x0751] = 0u; w[0x0752] = 0u; w[0x075B] = 0u;
+      w[0x0757] = 1u;
+      w[0x0774] = 1u;
+      w[0x0772] = 0u;
+      s_rr_smas.warped = 1;
+      fprintf(stderr, "[rr_smas] warped smb1/ll g=0x%02X %d-%d ptr=0x%02X\n",
+              g, s_rr_smas.world + 1, s_rr_smas.lvl + 1, ptr);
+      fflush(stderr);
+    }
+  } else if (s_rr_smas.sub == 2 && g == 0x06u) {
+    uint8 level = (uint8)(rr_smas_smb2_first[s_rr_smas.world] + s_rr_smas.lvl);
+    int at_title = w[0x0100] == 0x40u && w[0x0775] == 2u && w[0x0217] == 0u && w[0x0789] == 0u;
+    int char_sel = w[0x0217] == 1u && w[0x0775] == 2u;
+    int playing = w[0x0100] == 0xC0u && w[0x0217] == 0x80u && (w[0x0775] & 7u) == 1u;
+    if (at_title) {
+      if (advance_warps) {
+        w[0x0533] = level;
+        w[0x0635] = (uint8)s_rr_smas.world;
+      }
+      if ((s_rr_smas.field % 24ull) < 3ull) return RR_SB_PAD_START;
+    } else if (char_sel) {
+      if (advance_warps) s_rr_smas.seen_char_sel = 1;
+      if ((s_rr_smas.field % 30ull) < 3ull) return RR_SB_PAD_A;
+    } else if (advance_warps && s_rr_smas.seen_char_sel && playing) {
+      for (int k = 0; k < 4; ++k) w[0x04E8 + k] = w[0x0533 + k];
+      s_rr_smas.smb2_init_clears = (int)w[0x062D] + (int)w[0x062E] + (int)w[0x062F] + (int)w[0x0630];
+      s_rr_smas.warped = 1;
+      fprintf(stderr, "[rr_smas] warped smb2 %d-%d level=0x%02X\n",
+              s_rr_smas.world + 1, s_rr_smas.lvl + 1, level);
+      fflush(stderr);
+    }
+  } else if (s_rr_smas.sub == 3 && g == 0x08u) {
+    uint8 nmi = w[0x0100], ts = w[0x070A];
+    if (nmi == 0x20u) {
+      if (advance_warps) {
+        w[0x072B] = 0u;
+        w[0x0727] = (uint8)s_rr_smas.world;
+      }
+      if ((s_rr_smas.field % 24ull) < 3ull) return RR_SB_PAD_START;
+    } else if (ts == 0u && nmi == 0xC0u && w[0x0729] == 0x0Du) {
+      int seen = 0, found = 0;
+      for (int s = 0; s < 4 && !found; ++s) {
+        for (int r = 16; r <= 26 && !found; ++r) {
+          for (int c = 0; c < 16 && !found; ++c) {
+            int off = 0x2000 + s * 0x1B0 + r * 16 + c;
+            if (w[off] == (uint8)s_rr_smas.lvl) {
+              if (seen == s_rr_smas.nth) {
+                if (advance_warps) {
+                  w[0x0043] = (uint8)((r - 15) * 16);
+                  w[0x0045] = (uint8)s;
+                  w[0x0047] = (uint8)(c * 16);
+                  w[0x0052] = (uint8)s;
+                  w[0x0210] = 0u;
+                  w[0x0211] = (uint8)s;
+                  s_rr_smas.smb3_panel_off = off;
+                  s_rr_smas.smb3_panel_tile = (uint8)s_rr_smas.lvl;
+                }
+                found = 1;
+              }
+              seen++;
+            }
+          }
+        }
+      }
+      if (found && (s_rr_smas.field % 30ull) < 3ull) return RR_SB_PAD_A;
+    } else if (advance_warps && ts >= 1u && ts <= 0x0Eu &&
+               (nmi == 0xC0u || nmi == 0x80u || nmi == 0x95u || nmi == 0xA0u)) {
+      s_rr_smas.warped = 1;
+      s_rr_smas.smb3_in_level = 1;
+      fprintf(stderr, "[rr_smas] warped smb3 W%d tile=0x%02X nth=%d\n",
+              s_rr_smas.world + 1, s_rr_smas.lvl, s_rr_smas.nth);
+      fflush(stderr);
+    }
+  }
+  return 0u;
+}
+
+uint32 rr_smas_boot_press(void) {
+  rr_smas_load();
+  return rr_smas_drive_and_press(0);
+}
+
+static void rr_smas_step(void) {
+  rr_smas_load();
+  if (!s_rr_smas.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_smas.field++;
+  (void)rr_smas_drive_and_press(1);
+  if (!s_rr_smas.warped || s_rr_smas.completed) return;
+  uint8 *w = g_snes->ram;
+  uint8 g = w[0x1FF00];
+  if (s_rr_smas.sub <= 1 && (g == 0x02u || g == 0x04u)) {
+    if (w[0x0770] == 1u && w[0x0772] == 3u) {
+      if (s_rr_smas.gameplay_fields < 1000u) s_rr_smas.gameplay_fields++;
+    }
+    if (s_rr_smas.gameplay_fields >= 30u) {
+      int cleared = (w[0x0770] == 2u) ||
+                    (w[0x0770] == 1u && (w[0x075F] != (uint8)s_rr_smas.world || w[0x075C] != (uint8)s_rr_smas.lvl)) ||
+                    (w[0x0770] == 1u && w[0x0772] == 3u && w[0x000F] == 4u);
+      if (cleared) {
+        s_rr_smas.completed = 1;
+        printf("[rr_smas] level_complete target=0x%02X\n", s_rr_smas.target);
+        fflush(stdout);
+      }
+    }
+  } else if (s_rr_smas.sub == 2 && g == 0x06u) {
+    uint8 level = (uint8)(rr_smas_smb2_first[s_rr_smas.world] + s_rr_smas.lvl);
+    if (w[0x0100] == 0xC0u && w[0x0217] == 0x80u && (w[0x0775] & 7u) == 1u) {
+      if (s_rr_smas.gameplay_fields < 1000u) s_rr_smas.gameplay_fields++;
+    }
+    if (s_rr_smas.gameplay_fields >= 30u) {
+      int cur_clears = (int)w[0x062D] + (int)w[0x062E] + (int)w[0x062F] + (int)w[0x0630];
+      int bonus = (w[0x0100] == 0x40u && w[0x0217] == 0u && w[0x0775] == 2u && w[0x0789] == 1u);
+      if (cur_clears > s_rr_smas.smb2_init_clears || bonus ||
+          (w[0x0533] != level && w[0x0217] == 0x80u)) {
+        s_rr_smas.completed = 1;
+        printf("[rr_smas] level_complete target=0x%02X\n", s_rr_smas.target);
+        fflush(stdout);
+      }
+    }
+  } else if (s_rr_smas.sub == 3 && g == 0x08u) {
+    uint8 nmi = w[0x0100], ts = w[0x070A];
+    if (ts >= 1u && ts <= 0x0Eu && (nmi == 0xC0u || nmi == 0x80u || nmi == 0x95u || nmi == 0xA0u)) {
+      if (s_rr_smas.gameplay_fields < 1000u) s_rr_smas.gameplay_fields++;
+    }
+    if (s_rr_smas.gameplay_fields >= 30u) {
+      int panel_cleared = (ts == 0u && nmi == 0xC0u && s_rr_smas.smb3_panel_off >= 0x2000 &&
+                           w[s_rr_smas.smb3_panel_off] != s_rr_smas.smb3_panel_tile);
+      int world_adv = (w[0x0727] != (uint8)s_rr_smas.world && w[0x0727] < 8u);
+      if (panel_cleared || world_adv) {
+        s_rr_smas.completed = 1;
+        printf("[rr_smas] level_complete target=0x%02X\n", s_rr_smas.target);
+        fflush(stdout);
+      }
+    }
+  }
+}
+
 '''
     replace_once(
         "runner/src/beam_frame_driver.c",
@@ -9588,6 +10310,12 @@ static void rr_mmx3_step(void) {
   rr_mmx_step();
   rr_mmx2_step();
   rr_mmx3_step();
+  rr_kdc_step();
+  rr_sgng_step();
+  rr_sciv_step();
+  rr_jb_step();
+  rr_kss_step();
+  rr_smas_step();
 """,
     )
     replace_once(
@@ -9604,6 +10332,12 @@ uint32 rr_mm7_boot_press(void);
 uint32 rr_mmx_boot_press(void);
 uint32 rr_mmx2_boot_press(void);
 uint32 rr_mmx3_boot_press(void);
+uint32 rr_kdc_boot_press(void);
+uint32 rr_sgng_boot_press(void);
+uint32 rr_sciv_boot_press(void);
+uint32 rr_jb_boot_press(void);
+uint32 rr_kss_boot_press(void);
+uint32 rr_smas_boot_press(void);
 uint32 rr_boot_press(void) {""",
     )
     replace_once(
@@ -9629,7 +10363,19 @@ uint32 rr_boot_press(void) {""",
   const uint32 mmx2 = rr_mmx2_boot_press();
   if (mmx2) return mmx2;
   const uint32 mmx3 = rr_mmx3_boot_press();
-  if (mmx3) return mmx3;""",
+  if (mmx3) return mmx3;
+  const uint32 kdc = rr_kdc_boot_press();
+  if (kdc) return kdc;
+  const uint32 sgng = rr_sgng_boot_press();
+  if (sgng) return sgng;
+  const uint32 sciv = rr_sciv_boot_press();
+  if (sciv) return sciv;
+  const uint32 jb = rr_jb_boot_press();
+  if (jb) return jb;
+  const uint32 kss = rr_kss_boot_press();
+  if (kss) return kss;
+  const uint32 smas = rr_smas_boot_press();
+  if (smas) return smas;""",
     )
 
 
