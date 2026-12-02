@@ -1,0 +1,1 @@
+2026-11-16T16:09:06.822\] \[launcher\] Diagnostic logging enabled; log file: C:/Users/Marcel/AppData/Local/RetroRoulette/RetroRoulette/retro-roulette.log

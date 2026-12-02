@@ -1,0 +1,392 @@
+Start testing: Dec 02 18:06 CET
+----------------------------------------------------------
+1/5 Testing: roulette-core
+1/5 Test: roulette-core
+Command: "/home/marcel/retro-roulette/build-all/linux-native/roulette-core-test"
+Directory: /home/marcel/retro-roulette/build-all/linux-native
+"roulette-core" start time: Dec 02 18:06 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"roulette-core" end time: Dec 02 18:06 CET
+"roulette-core" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/5 Testing: dkc-host-state
+2/5 Test: dkc-host-state
+Command: "/usr/bin/python3.14" "/home/marcel/retro-roulette/tests/dkc_host_state_test.py"
+Directory: /home/marcel/retro-roulette/build-all/linux-native
+"dkc-host-state" start time: Dec 02 18:06 CET
+Output:
+----------------------------------------------------------
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 300 fields
+[rr_dkc] press: the intro is over -- 401 field(s), 13 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=0/0)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=0/0
+[rr_dkc] subarea: the game is running its own level (handler=$9723 $3E=$16, asked $27) -- left alone
+[rr_dkc] level ended: handler=$0A2F $057D=$0000 (beat=0 exit=0) lives=$05 completed=0
+[rr_dkc] hold: handler=$0A2F after 45 fields -- no start is owed (completed=0 advance=0)
+nothing is written while the intro plays                   ok
+the level start is not installed                           ok
+the NMI handler is left alone                              ok
+...and the wait is reported                                ok
+the aim is written                                         ok
+the exit id is written                                     ok
+the map's ask flag is cleared                              ok
+the high half is cleared                                   ok
+the lives are left once                                    ok
+the frame routine is handed $8070                          ok
+the NMI handler is still the game's                        ok
+...one jump                                                ok
+a pending start keeps the aim                              ok
+...and re-clears $0527                                     ok
+...and never writes $1C                                    ok
+a pending start is not another jump                        ok
+the init keeps the aim                                     ok
+the loader sees the entrance                               ok
+...and the exit id it copies                               ok
+the level is described                                     ok
+the running level keeps its own $3E                        ok
+nothing is reported before a clear                         ok
+no second jump inside a level                              ok
+...and no start pending                                    ok
+the level is traced                                        ok
+a subarea load keeps the game's entrance                   ok
+...and the exit id it copies                               ok
+...and the game's own ask                                  ok
+...and is described                                        ok
+...without a jump                                          ok
+...once                                                    ok
+the level keeps the entrance it came back with             ok
+...and the game's own level is left alone                  ok
+...still the same stage                                    ok
+...and no jump                                             ok
+a moment outside the level does not restart                ok
+[rr_dkc] level_complete
+[rr_dkc] done: the stage is cleared -- the launcher moves the run on
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$16 $40=$16, asked $27) -- left alone, the next stage starts from it
+[rr_dkc] map: the game is running entrance $16 on its own (handler=$9723, after 90 fields) -- starting $27
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the map, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=0/0
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$27 $40=$27, asked $27) -- left alone, the next stage starts from it
+[rr_dkc] map: the game is running entrance $27 on its own (handler=$9723, after 90 fields) -- starting $27
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the map, jump 2)
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=0/0)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] start: giving up after 900 fields on an uncalled level start (handler=$8070 $1C=$80A9 $050A=$0000)
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=1/2)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+$057D bit 4 reports the clear                              ok
+a clear is not followed by another start                   ok
+the map's load is left alone                               ok
+...and nothing is started on it                            ok
+...it is reported                                          ok
+the first start happens                                    ok
+...with the stage's entrance                               ok
+the stage is the run's                                     ok
+a game over is not written into the map                    ok
+a game over is started again                               ok
+...and a clear was never reported                          ok
+an uncalled start gives up                                 ok
+...after one jump                                          ok
+a sequence is taken from the environment                   ok
+...and the first entrance is armed                         ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 2 in this process)
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$27 $40=$27, asked $16) -- left alone, the next stage starts from it
+[rr_dkc] advance: the game is running entrance $27 on its own (handler=$9723, after 90 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] level: entrance $16 (asked $16) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=2/2
+the first clear does not end the stage                     ok
+...it arms the next entrance                               ok
+...once                                                    ok
+a set bit cannot fire twice                                ok
+the map is not written                                     ok
+the second stage starts by itself                          ok
+...with the second entrance                                ok
+the second level is described                              ok
+[rr_dkc] level_complete
+[rr_dkc] done: the stage is cleared -- the launcher moves the run on
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=1/2)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+the last stage hands the run back to the launcher          ok
+the clear is armed by a running level                      ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 2 in this process)
+[rr_dkc] level ended: handler=$0A2F $057D=$0010 (beat=1 exit=0) lives=$05 completed=0
+[rr_dkc] start: handler $0A2F -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=1/2)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+a clear outside the level set is still a clear             ok
+...and the debt is paid on the spot                        ok
+...which is the next entrance                              ok
+...not one more go at this one                             ok
+...with the aim on it                                      ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 2 in this process)
+[rr_dkc] advance: the game is running entrance $31 on its own (handler=$9723, after 12 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=1/2)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+a clear owes the next stage                                ok
+the exit sequence is given a moment                        ok
+the next stage is started in it                            ok
+...with the next entrance                                  ok
+...through the level start                                 ok
+...and the debt is paid                                    ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 2 in this process)
+[rr_dkc] level ended: handler=$0A2F $057D=$0000 (beat=0 exit=0) lives=$05 completed=0
+[rr_dkc] start: handler $0A2F -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] load: the game is loading entrance $00 for itself (handler=$822C $40=$00) -- asking for $27 instead
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$16 $40=$16, asked $27) -- left alone, the next stage starts from it
+[rr_dkc] map: the game is running entrance $16 on its own (handler=$9723, after 90 fields) -- starting $27
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the map, jump 1)
+[rr_dkc] levels: 2 stage(s) in this process: $27 $16
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] load: the game is loading entrance $00 for itself (handler=$822C $40=$00) -- asking for $27 instead
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/2
+a clear takes the first field outside                      ok
+...with the next entrance                                  ok
+...and no hold is logged                                   ok
+the game's own load is described                           ok
+the game's own load is asked for our entrance              ok
+...without a level start of its own                        ok
+...and that is the level that runs                         ok
+...on the first try                                        ok
+the map's load keeps its entrance                          ok
+...its exit id                                             ok
+...and its own ask                                         ok
+...and it is not a start                                   ok
+the stage waits for the map to come up                     ok
+...and is started from it                                  ok
+...with the stage's entrance                               ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 2 in this process)
+[rr_dkc] map: the game is loading its map (handler=$82D2 $3E=$27 $40=$27, asked $16) -- left alone, the next stage starts from it
+[rr_dkc] advance: the game is running entrance $27 on its own (handler=$9723, after 90 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 1)
+[rr_dkc] start: the level start was replaced after 30 fields (handler=$9723 $050A=$0000) -- asking again
+[rr_dkc] advance: the game is running entrance $16 on its own (handler=$9723, after 45 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] levels: 3 stage(s) in this process: $27 $16 $07
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=1/3)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $27 (asked $27) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=1/3
+a clear owes the next stage                                ok
+the map's load is not written after a clear                ok
+...and it is not a start either                            ok
+the map is given its second                                ok
+...which starts again after it                             ok
+the next stage is started from the map                     ok
+...with the next entrance                                  ok
+a start the game throws away is asked again                ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $16 (stage 2 of 3 in this process)
+[rr_dkc] advance: the game is running entrance $27 on its own (handler=$9723, after 12 fields) -- starting $16
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $16, lives $05 (the clear, jump 2)
+[rr_dkc] level: entrance $16 (asked $16) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=2/3
+the first clear owes the next stage                        ok
+the first stage is taken                                   ok
+...with the next entrance                                  ok
+the clear flag is re-armed by the start                    ok
+the new stage is not owed anything                         ok
+[rr_dkc] level_complete
+[rr_dkc] next: entrance $07 (stage 3 of 3 in this process)
+[rr_dkc] advance: the game is running entrance $16 on its own (handler=$9723, after 12 fields) -- starting $07
+[rr_dkc] start: handler $9723 -> $8070 (the frame routine calls it), entrance $07, lives $05 (the clear, jump 3)
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $1C runs
+[rr_dkc] press: the intro is over -- 1 field(s), 0 tap(s)
+[rr_dkc] aim: holding entrance $1C in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=0/0)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $1C, lives $05 (the stage start, jump 1)
+[rr_dkc] level: entrance $1C (asked $1C) handler=$9723 $1E15=$0000 $0527=$00 $0565=$00 slot0=$00 $057D=$0000 lives=$05 seq=0/0
+its clear is read                                          ok
+...and the run moves on again                              ok
+...to the third entrance                                   ok
+...re-arming the flag each time                            ok
+a single stage is the one the launcher drew                ok
+[rr_dkc] level_complete
+[rr_dkc] done: the stage is cleared -- the launcher moves the run on
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1 fields
+[rr_dkc] press: the intro is over -- 61 field(s), 2 tap(s)
+[rr_dkc] aim: holding entrance $27 in $003E/$0040 with $0527 clear (handler=$0000 $050A=$0000 $1C=$80A9 lives=$00 seq=0/0)
+[rr_dkc] start: handler $0000 -> $8070 (the frame routine calls it), entrance $27, lives $05 (the stage start, jump 1)
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 300 fields
+[rr_dkc] press: 20 tap(s) in and the game is still on its intro (handler=$0000 $1C=$E677)
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 600 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 900 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1200 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1500 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1800 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2100 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2400 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2700 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3000 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3300 fields
+[rr_dkc] press: the game never came up -- 3600 field(s), 120 tap(s)
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3600 fields
+[rr_dkc] wait: giving up after 3600 fields -- the game never armed its frame routine (handler=$0000 $1C=$E677)
+[rr_dkc] press: pressing through the intro (Start, then A) until entrance $27 runs
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 300 fields
+[rr_dkc] press: 20 tap(s) in and the game is still on its intro (handler=$0000 $1C=$E677)
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 600 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 900 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1200 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1500 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 1800 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2100 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2400 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 2700 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3000 fields
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3300 fields
+[rr_dkc] press: the game never came up -- 3600 field(s), 120 tap(s)
+[rr_dkc] wait: the game is still booting (handler=$0000 $1C=$E677 $050A=$0000) after 3600 fields
+[rr_dkc] wait: giving up after 3600 fields -- the game never armed its frame routine (handler=$0000 $1C=$E677)
+its clear is reported                                      ok
+...and nothing is owed                                     ok
+...no second stage is started                              ok
+...the level start is never taken over                     ok
+...and the entrance is left as the game has it             ok
+the title screen gets a Start                              ok
+...which is let go again                                   ok
+the file select gets an A                                  ok
+...and the taps keep coming                                ok
+...Start again after that                                  ok
+the game is not written to for it                          ok
+the pad is the player's again once the game is up          ok
+...and the stage start was taken                           ok
+an impossible boot stops the presses                       ok
+...when the module gives up                                ok
+an untargeted game is left to its own pad                  ok
+a boot that never finishes is left alone                   ok
+...and reported                                            ok
+...with the screen untouched                               ok
+
+all dkc module checks passed
+<end of output>
+Test time =   0.10 sec
+----------------------------------------------------------
+Test Passed.
+"dkc-host-state" end time: Dec 02 18:06 CET
+"dkc-host-state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/5 Testing: yi-host-state
+3/5 Test: yi-host-state
+Command: "/usr/bin/python3.14" "/home/marcel/retro-roulette/tests/yi_host_state_test.py"
+Directory: /home/marcel/retro-roulette/build-all/linux-native
+"yi-host-state" start time: Dec 02 18:06 CET
+Output:
+----------------------------------------------------------
+Yoshi's Island host module state tests passed
+<end of output>
+Test time =   0.07 sec
+----------------------------------------------------------
+Test Passed.
+"yi-host-state" end time: Dec 02 18:06 CET
+"yi-host-state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/5 Testing: super-bomberman-host-state
+4/5 Test: super-bomberman-host-state
+Command: "/usr/bin/python3.14" "/home/marcel/retro-roulette/tests/super_bomberman_host_state_test.py"
+Directory: /home/marcel/retro-roulette/build-all/linux-native
+"super-bomberman-host-state" start time: Dec 02 18:06 CET
+Output:
+----------------------------------------------------------
+Super Bomberman 1-5 host module state tests passed
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Passed.
+"super-bomberman-host-state" end time: Dec 02 18:06 CET
+"super-bomberman-host-state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/5 Testing: arcade-snes-host-state
+5/5 Test: arcade-snes-host-state
+Command: "/usr/bin/python3.14" "/home/marcel/retro-roulette/tests/arcade_snes_host_state_test.py"
+Directory: /home/marcel/retro-roulette/build-all/linux-native
+"arcade-snes-host-state" start time: Dec 02 18:06 CET
+Output:
+----------------------------------------------------------
+[rr_ark] target=0x1E auto_advance=1
+[rr_ark] warped to 0x1E at field=92
+[rr_bam] target=0x32 auto_advance=1
+[rr_bam] warped to 0x32 at field=0
+[rr_c3] target=4 auto_advance=1
+[rr_c3] warped to stage 4 at field=0
+[rr_c3] target=6 auto_advance=1
+[rr_c3] warped to stage 6 at field=0
+[rr_dkc2] target=0x9A auto_advance=1
+[rr_dkc2] warped to 0x9A at field=121
+[rr_dkc3] target=0x24 auto_advance=1
+[rr_dkc3] warped to 0x24 at field=301
+[rr_mm7] target=0x0A auto_advance=1
+[rr_mm7] warped to 0x0A at field=0
+[rr_mmx] target=0x0C auto_advance=1
+[rr_mmx] warped to 0x0C at field=0
+[rr_mmx2] target=0x09 auto_advance=1
+[rr_mmx2] warped to 0x09 at field=0
+[rr_mmx3] target=0x0E auto_advance=1
+[rr_mmx3] warped to 0x0E at field=0
+[rr_ark] level_complete
+[rr_bam] level_complete
+[rr_c3] level_complete
+[rr_c3] level_complete
+[rr_dkc2] level_complete
+[rr_dkc3] level_complete
+[rr_mm7] level_complete
+[rr_mmx] level_complete
+[rr_mmx2] level_complete
+[rr_mmx3] level_complete
+arcade_snes_host_state_test: ok
+<end of output>
+Test time =   0.11 sec
+----------------------------------------------------------
+Test Passed.
+"arcade-snes-host-state" end time: Dec 02 18:06 CET
+"arcade-snes-host-state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 02 18:06 CET

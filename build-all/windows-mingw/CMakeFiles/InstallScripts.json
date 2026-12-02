@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/marcel/retro-roulette/build-all/windows-mingw/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

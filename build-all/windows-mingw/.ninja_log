@@ -1,0 +1,15 @@
+# ninja log v7
+32	333	1794961366655469901	retro-roulette_autogen/timestamp	7a409f13bee7ae9
+32	333	1794961366655469901	retro-roulette_autogen/mocs_compilation.cpp	7a409f13bee7ae9
+32	333	1794961366655469901	/home/marcel/retro-roulette/build-all/windows-mingw/retro-roulette_autogen/timestamp	7a409f13bee7ae9
+32	333	1794961366655469901	/home/marcel/retro-roulette/build-all/windows-mingw/retro-roulette_autogen/mocs_compilation.cpp	7a409f13bee7ae9
+334	559	1794961366664880802	CMakeFiles/retro-roulette.dir/src/rom_patch.cpp.obj	7ed15efa417dcf94
+335	732	1794961366665866733	CMakeFiles/retro-roulette.dir/src/runner_rewind_patch.cpp.obj	dae33d2296893a78
+335	757	1794961366665751010	CMakeFiles/retro-roulette.dir/src/runner_audio_patch.cpp.obj	b0d4a70a4806453f
+334	1328	1794961366664755269	CMakeFiles/retro-roulette.dir/src/rom_catalog.cpp.obj	537539c981f34c75
+334	1392	1794961366664623504	CMakeFiles/retro-roulette.dir/src/roulette_core.cpp.obj	9275878d07469bf0
+559	1564	1794961366888471746	CMakeFiles/retro-roulette.dir/src/shared_seed.cpp.obj	7a9b804eefa16112
+334	2192	1794961366663469964	CMakeFiles/retro-roulette.dir/retro-roulette_autogen/mocs_compilation.cpp.obj	96c0d3cd66733b31
+334	4201	1794961366664486420	CMakeFiles/retro-roulette.dir/src/twitch_integration.cpp.obj	2110347820121ae
+334	20648	1794961366664346284	CMakeFiles/retro-roulette.dir/src/main.cpp.obj	a19a3ecef8ff89c3
+20648	20819	1794961386977629909	retro-roulette.exe	3a0d9aabf0416a6a

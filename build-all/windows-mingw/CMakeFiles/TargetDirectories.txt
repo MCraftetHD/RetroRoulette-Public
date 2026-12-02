@@ -1,0 +1,9 @@
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/retro-roulette.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/edit_cache.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/rebuild_cache.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/list_install_components.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/install.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/install/local.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/install/strip.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/retro-roulette_autogen_timestamp_deps.dir
+/home/marcel/retro-roulette/build-all/windows-mingw/CMakeFiles/retro-roulette_autogen.dir

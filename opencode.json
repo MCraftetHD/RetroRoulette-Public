@@ -1,0 +1,19 @@
+{
+  "$schema": "https://opencode.ai",
+  "provider": {
+    "local-llama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local llama.cpp",
+      "options": {
+        "baseURL": "http://127.0.0",
+        "apiKey": "sk-no-key-required"
+      },
+      "models": {
+        "unsloth/Qwen3.8-27B-GGUF:Q4_K_M": {
+          "name": "Qwen 3.8 27B (Local)"
+        }
+      }
+    }
+  }
+}
+
