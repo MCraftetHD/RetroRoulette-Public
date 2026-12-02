@@ -1,7 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/marcel/retro-roulette/build-all/linux/cmake_install.cmake"
-	],
-	"Parallel" : false
-}

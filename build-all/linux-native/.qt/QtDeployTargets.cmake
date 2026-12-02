@@ -1,5 +1,0 @@
-set(__QT_DEPLOY_TARGETS "retro-roulette;roulette-core-test")
-set(__QT_DEPLOY_TARGET_retro-roulette_FILE "/home/marcel/retro-roulette/build-all/linux-native/retro-roulette")
-set(__QT_DEPLOY_TARGET_retro-roulette_TYPE EXECUTABLE)
-set(__QT_DEPLOY_TARGET_roulette-core-test_FILE "/home/marcel/retro-roulette/build-all/linux-native/roulette-core-test")
-set(__QT_DEPLOY_TARGET_roulette-core-test_TYPE EXECUTABLE)

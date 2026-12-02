@@ -3485,11 +3485,19 @@ public:
             const bool mmxCleared = completeLines.contains("[rr_mmx] level_complete");
             const bool mmx2Cleared = completeLines.contains("[rr_mmx2] level_complete");
             const bool mmx3Cleared = completeLines.contains("[rr_mmx3] level_complete");
+            const bool jbCleared = completeLines.contains("[rr_jb] level_complete");
+            const bool kssCleared = completeLines.contains("[rr_kss] level_complete");
+            const bool kdcCleared = completeLines.contains("[rr_kdc] level_complete");
+            const bool scivCleared = completeLines.contains("[rr_sciv] level_complete");
+            const bool sgngCleared = completeLines.contains("[rr_sgng] level_complete");
+            const bool smasCleared = completeLines.contains("[rr_smas] level_complete");
             if ((smwCleared || dkcCleared || tmntCleared || yiCleared ||
                  sb1Cleared || sb2Cleared || sb3Cleared || sb4Cleared || sb5Cleared ||
                  arkCleared || bamCleared || c3Cleared ||
                  dkc2Cleared || dkc3Cleared || mm7Cleared ||
-                 mmxCleared || mmx2Cleared || mmx3Cleared) &&
+                 mmxCleared || mmx2Cleared || mmx3Cleared ||
+                 jbCleared || kssCleared || kdcCleared ||
+                 scivCleared || sgngCleared || smasCleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -3516,6 +3524,12 @@ public:
                     : mmxCleared ? "Mega Man X"
                     : mmx2Cleared ? "Mega Man X2"
                     : mmx3Cleared ? "Mega Man X3"
+                    : jbCleared ? "The Jungle Book"
+                    : kssCleared ? "Kirby Super Star"
+                    : kdcCleared ? "Kirby’s Dream Course"
+                    : scivCleared ? "Super Castlevania IV"
+                    : sgngCleared ? "Super Ghouls ’N Ghosts"
+                    : smasCleared ? "Super Mario All-Stars"
                     : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
@@ -6096,7 +6110,19 @@ private:
                                     ? QStringLiteral("RR_MMX")
                                     : game.title == "Mega Man X2"
                                         ? QStringLiteral("RR_MMX2")
-                                        : QStringLiteral("RR_MMX3");
+                                        : game.title == "Mega Man X3"
+                                            ? QStringLiteral("RR_MMX3")
+                                            : game.title == "The Jungle Book"
+                                                ? QStringLiteral("RR_JB")
+                                                : game.title == "Kirby Super Star"
+                                                    ? QStringLiteral("RR_KSS")
+                                                    : game.title == "Kirby’s Dream Course"
+                                                        ? QStringLiteral("RR_KDC")
+                                                        : game.title == "Super Castlevania IV"
+                                                            ? QStringLiteral("RR_SCIV")
+                                                            : game.title == "Super Ghouls ’N Ghosts"
+                                                                ? QStringLiteral("RR_SGNG")
+                                                                : QStringLiteral("RR_SMAS");
                     const QString targetHex = QStringLiteral("%1").arg(spec->stageId, 2, 16, QChar('0'));
                     gameEnvironment.insert(prefix + QStringLiteral("_TARGET_STAGE"), targetHex);
                     if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {

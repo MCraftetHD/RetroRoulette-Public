@@ -1,10 +1,15 @@
 build/
+build-all/
 build-win64/
 build-mingw-*/
 cmake-build-*/
 out/
 release/
 dist-win64/
+*.log
+scripts/log.*
+opencode.json
+verbose_build.sh
 roms/
 NES_ROMs/
 *.nes
