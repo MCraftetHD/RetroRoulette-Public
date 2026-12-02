@@ -50,6 +50,9 @@ static FakeSnes s_fake = { s_fake_ram };
 static FakeSnes *g_snes = &s_fake;
 
 #define RR_SB_PAD_START 0x0008u
+#define RR_SB_PAD_A     0x0100u
+#define RR_SB_PAD_B     0x0001u
+uint32_t g_interp816_cur_pc = 0;
 static int rr_sb_env_flag(const char *name) {
   const char *env = getenv(name);
   return (env && *env && strcmp(env, "0") != 0) ? 1 : 0;
@@ -61,12 +64,25 @@ static void reset_all(void) {
   memset(s_fake_ram, 0, sizeof(s_fake_ram));
   s_fake.ram = s_fake_ram;
   g_rr_host_store_filter = NULL;
+  g_interp816_cur_pc = 0;
   memset(&s_rr_ark, 0, sizeof(s_rr_ark));
   s_rr_ark.target = -1;
   memset(&s_rr_bam, 0, sizeof(s_rr_bam));
   s_rr_bam.target = -1;
   memset(&s_rr_c3, 0, sizeof(s_rr_c3));
   s_rr_c3.target = -1;
+  memset(&s_rr_dkc2, 0, sizeof(s_rr_dkc2));
+  s_rr_dkc2.target = -1;
+  memset(&s_rr_dkc3, 0, sizeof(s_rr_dkc3));
+  s_rr_dkc3.target = -1;
+  memset(&s_rr_mm7, 0, sizeof(s_rr_mm7));
+  s_rr_mm7.target = -1;
+  memset(&s_rr_mmx, 0, sizeof(s_rr_mmx));
+  s_rr_mmx.target = -1;
+  memset(&s_rr_mmx2, 0, sizeof(s_rr_mmx2));
+  s_rr_mmx2.target = -1;
+  memset(&s_rr_mmx3, 0, sizeof(s_rr_mmx3));
+  s_rr_mmx3.target = -1;
 }
 
 static void test_arkanoid(void) {
@@ -80,8 +96,8 @@ static void test_arkanoid(void) {
   assert(s_rr_ark.enabled && s_rr_ark.target == 0x1E && s_rr_ark.auto_advance);
   assert(g_rr_host_store_filter == rr_ark_store_filter);
 
-  /* Boot press starts after field 120. */
-  s_rr_ark.field = 121;
+  /* Boot press starts after field 90. */
+  s_rr_ark.field = 91;
   assert(rr_ark_boot_press() == RR_SB_PAD_START);
 
   /* 2P or demo write before saw_title must NOT warp. */
@@ -91,9 +107,8 @@ static void test_arkanoid(void) {
   assert(g_rr_host_store_filter(0x0154, 0x00) == 0x00);
   assert(!s_rr_ark.warped);
 
-  /* Seeing title/menu sets saw_title; 1P start write warps $0154 to 0x1E. */
-  s_fake_ram[0x0A83] = 0;
-  s_fake_ram[0x1808] = 1;
+  /* Seeing title/menu ($0A83 != 0) sets saw_title; 1P start write warps $0154 to 0x1E. */
+  s_fake_ram[0x0A83] = 1;
   rr_ark_step();
   assert(s_rr_ark.saw_title);
 
@@ -107,14 +122,27 @@ static void test_arkanoid(void) {
   assert(s_rr_ark.warped);
   assert(rr_ark_boot_press() == 0u);
 
-  /* Must not complete without active bricks + >=30 fields. */
+  /* 0xFFFF in $0164/$0165 (0 balls / game over) must NOT arm bricks. */
+  s_fake_ram[0x0154] = 0x1E;
+  s_fake_ram[0x0160] = 40;
+  s_fake_ram[0x0164] = 0xFF;
+  s_fake_ram[0x0165] = 0xFF;
+  for (int i = 0; i < 35; ++i) rr_ark_step();
+  assert(!s_rr_ark.saw_bricks && !s_rr_ark.completed);
+
+  /* Must not complete without active gameplay + >=30 fields. */
+  s_fake_ram[0x0164] = 0x00;
+  s_fake_ram[0x0165] = 0x00;
+  s_fake_ram[0x0160] = 0;
+  s_fake_ram[0x010C] = 0;
   s_fake_ram[0x0154] = 0x1F;
   rr_ark_step();
   assert(!s_rr_ark.completed);
 
-  /* Populate bricks on target round for 30+ fields, then advance to 0x1F. */
+  /* Populate bricks ($0160 > 0) or active mode ($010C == 1) on target round for 30+ fields. */
   s_fake_ram[0x0154] = 0x1E;
-  s_fake_ram[0x0164] = 40;
+  s_fake_ram[0x0160] = 40;
+  s_fake_ram[0x010C] = 1;
   for (int i = 0; i < 35; ++i) rr_ark_step();
   assert(s_rr_ark.saw_bricks && !s_rr_ark.completed);
 
@@ -207,10 +235,138 @@ static void test_contra3(void) {
   assert(s_rr_c3.completed);
 }
 
+static void test_dkc2(void) {
+  reset_all();
+  unsetenv("RR_DKC2_TARGET_STAGE");
+  unsetenv("RR_DKC2_AUTO_ADVANCE");
+  setenv("RR_DKC2_TARGET_STAGE", "9A", 1);
+  setenv("RR_DKC2_AUTO_ADVANCE", "1", 1);
+  rr_dkc2_load();
+  assert(s_rr_dkc2.enabled && s_rr_dkc2.target == 0x9A && s_rr_dkc2.auto_advance);
+  s_rr_dkc2.field = 121;
+  assert(rr_dkc2_boot_press() == RR_SB_PAD_START);
+  g_interp816_cur_pc = 0x800000u;
+  assert(g_rr_host_store_filter(0x08A8, 0x03) == 0x03);
+  assert(!s_rr_dkc2.warped);
+  g_interp816_cur_pc = 0xB5D47Cu;
+  assert(g_rr_host_store_filter(0x08A8, 0x03) == 0x9A);
+  assert(s_rr_dkc2.warped && s_fake_ram[0x00D3] == 0x9A);
+  s_fake_ram[0x08A8] = 0x9A;
+  s_fake_ram[0x0591] = 0xB2;
+  for (int i = 0; i < 35; ++i) rr_dkc2_step();
+  g_interp816_cur_pc = 0xBBC112u;
+  s_fake_ram[0x059D] = 0xFF;
+  g_rr_host_store_filter(0x06D7, 0x01);
+  assert(!s_rr_dkc2.completed);
+  s_fake_ram[0x059D] = 0x00;
+  g_rr_host_store_filter(0x06D7, 0x01);
+  assert(s_rr_dkc2.completed);
+}
+
+static void test_dkc3(void) {
+  reset_all();
+  unsetenv("RR_DKC3_TARGET_STAGE");
+  unsetenv("RR_DKC3_AUTO_ADVANCE");
+  setenv("RR_DKC3_TARGET_STAGE", "24", 1);
+  setenv("RR_DKC3_AUTO_ADVANCE", "1", 1);
+  rr_dkc3_load();
+  assert(s_rr_dkc3.enabled && s_rr_dkc3.target == 0x24 && s_rr_dkc3.auto_advance);
+  s_rr_dkc3.field = 301;
+  assert(rr_dkc3_boot_press() == RR_SB_PAD_B);
+  g_interp816_cur_pc = 0x80838Bu;
+  s_fake_ram[0x004A] = 0x62;
+  s_fake_ram[0x00C0] = 0x01;
+  assert(g_rr_host_store_filter(0x004B, 0x83) == 0x83);
+  assert(s_rr_dkc3.warped && s_fake_ram[0x00C0] == 0x24 && s_fake_ram[0x004A] == 0x48);
+  for (int i = 0; i < 35; ++i) rr_dkc3_step();
+  g_interp816_cur_pc = 0xBBA358u;
+  g_rr_host_store_filter(0x05E7, 0x00);
+  assert(s_rr_dkc3.completed);
+}
+
+static void test_mm7(void) {
+  reset_all();
+  unsetenv("RR_MM7_TARGET_STAGE");
+  unsetenv("RR_MM7_AUTO_ADVANCE");
+  setenv("RR_MM7_TARGET_STAGE", "0A", 1);
+  setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
+  rr_mm7_load();
+  assert(s_rr_mm7.enabled && s_rr_mm7.target == 0x0A && s_rr_mm7.auto_advance);
+  g_interp816_cur_pc = 0xC00C54u;
+  assert(g_rr_host_store_filter(0x0B73, 0x00) == 0x0A);
+  assert(s_rr_mm7.warped);
+  s_fake_ram[0x00DF] = 0x06;
+  s_fake_ram[0x00E0] = 0x02;
+  s_fake_ram[0x0B73] = 0x0A;
+  s_fake_ram[0x0C2E] = 0x1C;
+  for (int i = 0; i < 35; ++i) rr_mm7_step();
+  g_interp816_cur_pc = 0xC00DFCu;
+  g_rr_host_store_filter(0x0B7C, 0x01);
+  assert(s_rr_mm7.completed);
+}
+
+static void test_mmx_family(void) {
+  /* MMX */
+  reset_all();
+  unsetenv("RR_MMX_TARGET_STAGE");
+  unsetenv("RR_MMX_AUTO_ADVANCE");
+  setenv("RR_MMX_TARGET_STAGE", "0C", 1);
+  setenv("RR_MMX_AUTO_ADVANCE", "1", 1);
+  rr_mmx_load();
+  g_interp816_cur_pc = 0x809567u;
+  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x0C);
+  s_fake_ram[0x00D1] = 0x02;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x00D3] = 0x04;
+  s_fake_ram[0x1F7A] = 0x0C;
+  for (int i = 0; i < 35; ++i) rr_mmx_step();
+  g_interp816_cur_pc = 0x809B88u;
+  g_rr_host_store_filter(0x00D3, 0x0A);
+  assert(s_rr_mmx.completed);
+
+  /* MMX2 */
+  reset_all();
+  unsetenv("RR_MMX2_TARGET_STAGE");
+  unsetenv("RR_MMX2_AUTO_ADVANCE");
+  setenv("RR_MMX2_TARGET_STAGE", "09", 1);
+  setenv("RR_MMX2_AUTO_ADVANCE", "1", 1);
+  rr_mmx2_load();
+  g_interp816_cur_pc = 0x0096D6u;
+  assert(g_rr_host_store_filter(0x1FAD, 0x00) == 0x09);
+  s_fake_ram[0x00D1] = 0x04;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x1FAD] = 0x09;
+  for (int i = 0; i < 35; ++i) rr_mmx2_step();
+  g_interp816_cur_pc = 0x009A08u;
+  g_rr_host_store_filter(0x00D2, 0x0A);
+  assert(s_rr_mmx2.completed);
+
+  /* MMX3 */
+  reset_all();
+  unsetenv("RR_MMX3_TARGET_STAGE");
+  unsetenv("RR_MMX3_AUTO_ADVANCE");
+  setenv("RR_MMX3_TARGET_STAGE", "0E", 1);
+  setenv("RR_MMX3_AUTO_ADVANCE", "1", 1);
+  rr_mmx3_load();
+  g_interp816_cur_pc = 0x009A21u;
+  assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x0E);
+  s_fake_ram[0x00D1] = 0x04;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x1FAE] = 0x0E;
+  for (int i = 0; i < 35; ++i) rr_mmx3_step();
+  g_interp816_cur_pc = 0x009D74u;
+  g_rr_host_store_filter(0x00D2, 0x0A);
+  assert(s_rr_mmx3.completed);
+}
+
 int main(void) {
   test_arkanoid();
   test_bust_a_move();
   test_contra3();
+  test_dkc2();
+  test_dkc3();
+  test_mm7();
+  test_mmx_family();
   puts("arcade_snes_host_state_test: ok");
   return 0;
 }
@@ -231,6 +387,12 @@ def main() -> int:
         assert "[rr_ark] level_complete" in out
         assert "[rr_bam] level_complete" in out
         assert "[rr_c3] level_complete" in out
+        assert "[rr_dkc2] level_complete" in out
+        assert "[rr_dkc3] level_complete" in out
+        assert "[rr_mm7] level_complete" in out
+        assert "[rr_mmx] level_complete" in out
+        assert "[rr_mmx2] level_complete" in out
+        assert "[rr_mmx3] level_complete" in out
         print(out.strip())
     return 0
 

@@ -99,4 +99,13 @@ inline constexpr int kBustAMoveStageCount = 100;
 inline constexpr int kContra3StageCount = 6;
 const char* contra3StageName(int gameLevel);
 
+struct SnesStageSpec {
+    std::uint8_t stageId = 0;
+    const char* name = "";
+};
+
+bool isSnesHostedStageTitle(std::string_view title);
+int snesStageCount(std::string_view title);
+const SnesStageSpec* snesStageFor(std::string_view title, int gameLevel);
+
 } // namespace rr

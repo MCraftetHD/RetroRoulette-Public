@@ -3441,7 +3441,8 @@ public:
                         rr::isSuperBombermanTitle(game.title) ||
                         game.title == "Arkanoid: Doh It Again" ||
                         game.title == "Bust-A-Move" ||
-                        game.title == "Contra III: The Alien Wars";
+                        game.title == "Contra III: The Alien Wars" ||
+                        rr::isSnesHostedStageTitle(game.title);
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
@@ -3478,9 +3479,17 @@ public:
             const bool arkCleared = completeLines.contains("[rr_ark] level_complete");
             const bool bamCleared = completeLines.contains("[rr_bam] level_complete");
             const bool c3Cleared = completeLines.contains("[rr_c3] level_complete");
+            const bool dkc2Cleared = completeLines.contains("[rr_dkc2] level_complete");
+            const bool dkc3Cleared = completeLines.contains("[rr_dkc3] level_complete");
+            const bool mm7Cleared = completeLines.contains("[rr_mm7] level_complete");
+            const bool mmxCleared = completeLines.contains("[rr_mmx] level_complete");
+            const bool mmx2Cleared = completeLines.contains("[rr_mmx2] level_complete");
+            const bool mmx3Cleared = completeLines.contains("[rr_mmx3] level_complete");
             if ((smwCleared || dkcCleared || tmntCleared || yiCleared ||
                  sb1Cleared || sb2Cleared || sb3Cleared || sb4Cleared || sb5Cleared ||
-                 arkCleared || bamCleared || c3Cleared) &&
+                 arkCleared || bamCleared || c3Cleared ||
+                 dkc2Cleared || dkc3Cleared || mm7Cleared ||
+                 mmxCleared || mmx2Cleared || mmx3Cleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
                 const auto& st = stages_.at(stage_);
@@ -3501,6 +3510,12 @@ public:
                     : arkCleared ? "Arkanoid: Doh It Again"
                     : bamCleared ? "Bust-A-Move"
                     : c3Cleared ? "Contra III: The Alien Wars"
+                    : dkc2Cleared ? "Donkey Kong Country 2: Diddy’s Kong Quest"
+                    : dkc3Cleared ? "Donkey Kong Country 3: Dixie Kong’s Double Trouble!"
+                    : mm7Cleared ? "Mega Man 7"
+                    : mmxCleared ? "Mega Man X"
+                    : mmx2Cleared ? "Mega Man X2"
+                    : mmx3Cleared ? "Mega Man X3"
                     : "Super Mario World";
                 if (clearedTitle == expectedTitle) {
                     // The stage is cleared, so the game has done its job: it is
@@ -3569,7 +3584,8 @@ public:
                         rr::isSuperBombermanTitle(snesGame.title) ||
                         snesGame.title == "Arkanoid: Doh It Again" ||
                         snesGame.title == "Bust-A-Move" ||
-                        snesGame.title == "Contra III: The Alien Wars";
+                        snesGame.title == "Contra III: The Alien Wars" ||
+                        rr::isSnesHostedStageTitle(snesGame.title);
                     statusLabel_->setText(hosted
                         ? QString("%1 · hosted level; the launcher advances when the game reports the clear")
                               .arg(QString::fromStdString(snesGame.title))
@@ -5543,6 +5559,12 @@ private:
             const QString label = QString::fromLatin1(rr::contra3StageName(stage.gameLevel));
             return {QStringLiteral("TARGET: ") + label, label};
         }
+        if (rr::isSnesHostedStageTitle(game.title) && stage.gameLevel >= 0) {
+            if (const auto* spec = rr::snesStageFor(game.title, stage.gameLevel)) {
+                const QString label = QString::fromLatin1(spec->name);
+                return {QStringLiteral("TARGET: ") + label, label};
+            }
+        }
         if (rr::isSonicTitle(game.title) && stage.gameLevel >= 0) {
             if (const auto* spec = rr::sonicStageFor(game.title, stage.gameLevel)) {
                 const QString label = QString::fromLatin1(spec->name);
@@ -6062,6 +6084,29 @@ private:
                 writeDiagnosticMessage(QStringLiteral("Contra III target stage: %1 (%2, gauntlet %3/%4)")
                     .arg(stageNum).arg(QString::fromLatin1(rr::contra3StageName(stage.gameLevel)))
                     .arg(stage_ + 1).arg(stages_.size()));
+            } else if (rr::isSnesHostedStageTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::snesStageFor(game.title, stage.gameLevel)) {
+                    const QString prefix = game.title == "Donkey Kong Country 2: Diddy’s Kong Quest"
+                        ? QStringLiteral("RR_DKC2")
+                        : game.title == "Donkey Kong Country 3: Dixie Kong’s Double Trouble!"
+                            ? QStringLiteral("RR_DKC3")
+                            : game.title == "Mega Man 7"
+                                ? QStringLiteral("RR_MM7")
+                                : game.title == "Mega Man X"
+                                    ? QStringLiteral("RR_MMX")
+                                    : game.title == "Mega Man X2"
+                                        ? QStringLiteral("RR_MMX2")
+                                        : QStringLiteral("RR_MMX3");
+                    const QString targetHex = QStringLiteral("%1").arg(spec->stageId, 2, 16, QChar('0'));
+                    gameEnvironment.insert(prefix + QStringLiteral("_TARGET_STAGE"), targetHex);
+                    if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
+                        gameEnvironment.insert(prefix + QStringLiteral("_AUTO_ADVANCE"), QStringLiteral("1"));
+                    }
+                    writeDiagnosticMessage(QStringLiteral("%1 target stage: 0x%2 (%3, gauntlet %4/%5)")
+                        .arg(QString::fromStdString(game.title), targetHex,
+                             QString::fromLatin1(spec->name))
+                        .arg(stage_ + 1).arg(stages_.size()));
+                }
             }
         } else if (game.console == "Genesis") {
             if (debugConnectionEnabled_) {
@@ -11762,6 +11807,11 @@ private:
             }
             if (game.title == "Contra III: The Alien Wars" && stage.gameLevel >= 0) {
                 return QString::fromLatin1(rr::contra3StageName(stage.gameLevel));
+            }
+            if (rr::isSnesHostedStageTitle(game.title) && stage.gameLevel >= 0) {
+                if (const auto* spec = rr::snesStageFor(game.title, stage.gameLevel)) {
+                    return QString::fromLatin1(spec->name);
+                }
             }
             if (game.title == "Donkey Kong Country" || game.title == "Super Mario World" ||
                 game.title == "Super Mario World 2: Yoshi’s Island") {

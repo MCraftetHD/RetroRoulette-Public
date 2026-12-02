@@ -35,6 +35,12 @@ Retro Roulette accepts only exact catalogued images. The launcher validates full
 | Arkanoid: Doh It Again (USA) | 524288 | `6b08e8fa5c17aa3b435bf611aae7db0abb0a878e` | LoROM |
 | Bust-A-Move (USA) | 524288 | `43b8da73ee83c82b3a70092503f26c73e2333eee` | LoROM |
 | Contra III: The Alien Wars (USA) | 1048576 | `265886e3f665adf2507e7b2f08b6b2ed9d0018b2` | LoROM |
+| Donkey Kong Country 2: Diddy’s Kong Quest (USA En,Fr Rev 1) | 4194304 | `69d0f91bfd05837b44023e33a6699aa28fca19cb` | HiROM |
+| Donkey Kong Country 3: Dixie Kong’s Double Trouble! (USA En,Fr) | 4194304 | `d737e90d91dba8620fd5c2985eb6ff2cda7f23f9` | HiROM |
+| Mega Man 7 (USA) | 2097152 | `6e7c9c9dd397f771303ee4aec29d106b9f86c832` | LoROM |
+| Mega Man X (USA Rev 1) | 1572864 | `c65216760ba99178100a10d98457cf11496c2097` | LoROM |
+| Mega Man X2 (USA) | 1572864 | `637079014421563283cded6aeaa0604597b2e33c` | LoROM (Cx4) |
+| Mega Man X3 (USA) | 2097152 | `b226f7ec59283b05c1e276e2f433893f45027cac` | LoROM (Cx4) |
 
 The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM probe.
 

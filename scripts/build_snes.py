@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-62"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-63"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -4396,6 +4396,7 @@ static int rr_interrupt_state(void) { return (int)s_interrupt_suspended; }
  * making progress; it is abandoned after a few fields. */
 static uint32_t s_interrupt_last_pc;
 static unsigned s_interrupt_stalled_fields;
+static uint16_t s_interrupt_last_a, s_interrupt_last_x, s_interrupt_last_y, s_interrupt_last_s;
 static unsigned s_rr_beat_abandoned;     /* suspensions abandoned           */
 static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
 ''',
@@ -4486,11 +4487,13 @@ static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
    * mainline never scheduled, sp collapsing to $017C and the CPU executing
    * $84:5406. Three fields is well past the one field a vblank wait needs. */
   if (s_interrupt_suspended) {
-    if (resuming && vector == s_interrupt_last_pc)
+    if (resuming && vector == s_interrupt_last_pc &&
+        g_cpu.A == s_interrupt_last_a && g_cpu.X == s_interrupt_last_x &&
+        g_cpu.Y == s_interrupt_last_y && g_cpu.S == s_interrupt_last_s)
       s_interrupt_stalled_fields++;
     else
       s_interrupt_stalled_fields = 0;
-    if (s_interrupt_stalled_fields >= 3u) {
+    if (s_interrupt_stalled_fields >= (g_snes->nmiEnabled ? 3u : 30u)) {
       s_rr_beat_abandoned++;
       if (g_cpu.S < s_interrupt_entry_s) g_cpu.S = s_interrupt_entry_s;
       g_cpu._flag_I = 0;
@@ -4505,10 +4508,15 @@ static unsigned s_rr_beat_frame_gone;    /* RTI seen only via the stack     */
       if (trace)
         fprintf(stderr,
                 "[interrupt_slice] stalled resume=$%06X ran=%llu clocks "
-                "over 3 fields - abandoned\\n",
-                (unsigned)vector, (unsigned long long)ran);
+                "over %u fields - abandoned\\n",
+                (unsigned)vector, (unsigned long long)ran,
+                g_snes->nmiEnabled ? 3u : 30u);
     } else {
       s_interrupt_last_pc = vector;
+      s_interrupt_last_a = g_cpu.A;
+      s_interrupt_last_x = g_cpu.X;
+      s_interrupt_last_y = g_cpu.Y;
+      s_interrupt_last_s = g_cpu.S;
     }
   } else {
     s_interrupt_last_pc = 0;
@@ -6373,8 +6381,8 @@ static int rr_nested_restore(void) {
         (suspended_nmi
              ? ((g_snes->nmiEnabled ||
                  (s_interrupt_mask_at_entry &&
-                  s_rr_idle_age >= 1u &&
-                  s_interrupt_stalled_fields >= 1u)) &&
+                  s_rr_idle_age >= 16u &&
+                  s_interrupt_stalled_fields >= 16u)) &&
                 s_interrupt_age >= 1u)
              : g_snes->nmiEnabled) &&
         rr_nested_save()) {
@@ -8842,10 +8850,9 @@ static struct {
 } s_rr_ark = { 0, false, false, false, false, false, false, false, -1, 0, 0 };
 
 static uint8 rr_ark_store_filter(int off, uint8 value) {
-  if (!s_rr_ark.warped && s_rr_ark.saw_title &&
+  if (!s_rr_ark.warped && (s_rr_ark.saw_title || g_snes->ram[0x0A83] != 0u) &&
       off == 0x0154 && value == 0x00u &&
-      g_snes->ram[0x0116] == 0u && g_snes->ram[0x0158] == 0u &&
-      g_snes->ram[0x015A] == 1u) {
+      g_snes->ram[0x0116] == 0u && g_snes->ram[0x0158] == 0u) {
     s_rr_ark.warped = true;
     s_rr_ark.stage_entered = true;
     fprintf(stderr, "[rr_ark] warped to 0x%02X at field=%llu\n",
@@ -8878,8 +8885,8 @@ static void rr_ark_load(void) {
 uint32 rr_ark_boot_press(void) {
   rr_ark_load();
   if (!s_rr_ark.enabled || s_rr_ark.warped || s_rr_ark.stage_entered) return 0u;
-  if (s_rr_ark.field < 120ull || s_rr_ark.field >= 2400ull) return 0u;
-  return ((s_rr_ark.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
+  if (s_rr_ark.field < 90ull || s_rr_ark.field >= 3600ull) return 0u;
+  return ((s_rr_ark.field - 90ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
 static void rr_ark_step(void) {
@@ -8887,20 +8894,23 @@ static void rr_ark_step(void) {
   if (!s_rr_ark.enabled || !g_snes || !g_snes->ram) return;
   s_rr_ark.field++;
   if (!s_rr_ark.warped &&
-      g_snes->ram[0x0116] == 0u && g_snes->ram[0x0A83] == 0u &&
-      g_snes->ram[0x1808] == 1u) {
+      g_snes->ram[0x0116] == 0u &&
+      (g_snes->ram[0x0A83] != 0u || g_snes->ram[0x1808] == 1u)) {
     s_rr_ark.saw_title = true;
   }
   if (s_rr_ark.warped && !s_rr_ark.completed) {
     uint8 stg = g_snes->ram[0x0154];
     uint8 demo = g_snes->ram[0x0116];
-    uint8 bricks = g_snes->ram[0x0164];
-    if (demo == 0u && stg == (uint8)s_rr_ark.target && bricks > 0u) {
+    uint8 bricks = g_snes->ram[0x0160];
+    uint16_t exit_reason = (uint16_t)g_snes->ram[0x0164] |
+                           ((uint16_t)g_snes->ram[0x0165] << 8);
+    if (demo == 0u && stg == (uint8)s_rr_ark.target &&
+        (bricks > 0u || g_snes->ram[0x010C] == 1u) && exit_reason == 0u) {
       s_rr_ark.saw_bricks = true;
       if (s_rr_ark.gameplay_fields < 1000u) s_rr_ark.gameplay_fields++;
     }
     if (s_rr_ark.gameplay_fields >= 30u && s_rr_ark.saw_bricks &&
-        s_rr_ark.auto_advance && demo == 0u &&
+        s_rr_ark.auto_advance && demo == 0u && exit_reason == 0u &&
         stg == (uint8)(s_rr_ark.target + 1)) {
       s_rr_ark.completed = true;
       printf("[rr_ark] level_complete\n");
@@ -9064,6 +9074,498 @@ static void rr_c3_step(void) {
   s_rr_c3.prev_state = st;
 }
 
+#ifndef RR_SB_PAD_B
+#define RR_SB_PAD_B 0x0001u
+#endif
+
+/* ── Donkey Kong Country 2: Diddy's Kong Quest (USA Rev 1) ──────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_dkc2 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_dkc2_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_dkc2.warped && off == 0x08A8 && pc23 == 0x35D47Cu) {
+    s_rr_dkc2.warped = true;
+    s_rr_dkc2.stage_entered = true;
+    g_snes->ram[0x00D3] = (uint8)s_rr_dkc2.target;
+    g_snes->ram[0x00D4] = 0u;
+    fprintf(stderr, "[rr_dkc2] warped to 0x%02X at field=%llu\n",
+            s_rr_dkc2.target, (unsigned long long)s_rr_dkc2.field);
+    fflush(stderr);
+    return (uint8)s_rr_dkc2.target;
+  }
+  if (s_rr_dkc2.warped && !s_rr_dkc2.completed && s_rr_dkc2.auto_advance &&
+      s_rr_dkc2.gameplay_fields >= 30u &&
+      off == 0x06D7 && pc23 == 0x3BC112u &&
+      g_snes->ram[0x00D3] == (uint8)s_rr_dkc2.target &&
+      g_snes->ram[0x059D] != 0xFFu) {
+    s_rr_dkc2.completed = true;
+    printf("[rr_dkc2] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_dkc2_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_dkc2.loaded) return;
+  s_rr_dkc2.loaded = 1;
+  env = getenv("RR_DKC2_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0xFFL) return;
+  s_rr_dkc2.target = (int)parsed;
+  s_rr_dkc2.enabled = true;
+  s_rr_dkc2.auto_advance = rr_sb_env_flag("RR_DKC2_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_dkc2_store_filter;
+  fprintf(stderr, "[rr_dkc2] target=0x%02X auto_advance=%d\n",
+          s_rr_dkc2.target, s_rr_dkc2.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_dkc2_boot_press(void) {
+  rr_dkc2_load();
+  if (!s_rr_dkc2.enabled || s_rr_dkc2.warped || s_rr_dkc2.stage_entered) return 0u;
+  if (s_rr_dkc2.field < 120ull || s_rr_dkc2.field >= 3600ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_dkc2.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_dkc2_step(void) {
+  rr_dkc2_load();
+  if (!s_rr_dkc2.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_dkc2.field++;
+  if (s_rr_dkc2.warped && !s_rr_dkc2.completed) {
+    if (g_snes->ram[0x00D3] == (uint8)s_rr_dkc2.target &&
+        g_snes->ram[0x08A8] == (uint8)s_rr_dkc2.target &&
+        g_snes->ram[0x0591] != 0u) {
+      if (s_rr_dkc2.gameplay_fields < 1000u) s_rr_dkc2.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Donkey Kong Country 3: Dixie Kong's Double Trouble! (USA) ──────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_dkc3 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_dkc3_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_dkc3.warped && off == 0x004B && pc23 == 0x00838Bu &&
+      value == 0x83u && g_snes->ram[0x004A] == 0x62u &&
+      g_snes->ram[0x00C0] == 0x01u) {
+    s_rr_dkc3.warped = true;
+    s_rr_dkc3.stage_entered = true;
+    g_snes->ram[0x00C0] = (uint8)s_rr_dkc3.target;
+    g_snes->ram[0x00C1] = 0u;
+    g_snes->ram[0x004E] = 0x93u;
+    g_snes->ram[0x004F] = 0x84u;
+    g_snes->ram[0x0050] = 0x80u;
+    g_snes->ram[0x004A] = 0x48u;
+    g_snes->ram[0x004B] = 0x83u;
+    g_snes->ram[0x004C] = 0x48u;
+    g_snes->ram[0x004D] = 0x83u;
+    fprintf(stderr, "[rr_dkc3] warped to 0x%02X at field=%llu\n",
+            s_rr_dkc3.target, (unsigned long long)s_rr_dkc3.field);
+    fflush(stderr);
+    return 0x83u;
+  }
+  if (s_rr_dkc3.warped && !s_rr_dkc3.completed && s_rr_dkc3.auto_advance &&
+      s_rr_dkc3.gameplay_fields >= 30u &&
+      g_snes->ram[0x00C0] == (uint8)s_rr_dkc3.target &&
+      ((off == 0x05E7 && pc23 == 0x3BA358u) ||
+       (off == 0x0655 && pc23 == 0x3BA3A6u))) {
+    s_rr_dkc3.completed = true;
+    printf("[rr_dkc3] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_dkc3_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_dkc3.loaded) return;
+  s_rr_dkc3.loaded = 1;
+  env = getenv("RR_DKC3_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0xFFL) return;
+  s_rr_dkc3.target = (int)parsed;
+  s_rr_dkc3.enabled = true;
+  s_rr_dkc3.auto_advance = rr_sb_env_flag("RR_DKC3_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_dkc3_store_filter;
+  fprintf(stderr, "[rr_dkc3] target=0x%02X auto_advance=%d\n",
+          s_rr_dkc3.target, s_rr_dkc3.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_dkc3_boot_press(void) {
+  rr_dkc3_load();
+  if (!s_rr_dkc3.enabled || s_rr_dkc3.warped || s_rr_dkc3.stage_entered) return 0u;
+  if (s_rr_dkc3.field < 120ull || s_rr_dkc3.field >= 3600ull) return 0u;
+  if (s_rr_dkc3.field >= 300ull && s_rr_dkc3.field < 310ull) return RR_SB_PAD_B;
+  unsigned ph = (unsigned)((s_rr_dkc3.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_dkc3_step(void) {
+  rr_dkc3_load();
+  if (!s_rr_dkc3.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_dkc3.field++;
+  if (s_rr_dkc3.warped && !s_rr_dkc3.completed) {
+    uint8 mode_lo = g_snes->ram[0x004A];
+    if (g_snes->ram[0x00C0] == (uint8)s_rr_dkc3.target &&
+        (mode_lo == 0x2Bu || mode_lo == 0x48u) &&
+        g_snes->ram[0x195B] == 0u && g_snes->ram[0x195C] == 0u) {
+      if (s_rr_dkc3.gameplay_fields < 1000u) s_rr_dkc3.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Mega Man 7 (USA) ───────────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_mm7 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_mm7_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_mm7.warped && off == 0x0B73 && pc23 == 0x400C54u) {
+    s_rr_mm7.warped = true;
+    s_rr_mm7.stage_entered = true;
+    fprintf(stderr, "[rr_mm7] warped to 0x%02X at field=%llu\n",
+            s_rr_mm7.target, (unsigned long long)s_rr_mm7.field);
+    fflush(stderr);
+    return (uint8)s_rr_mm7.target;
+  }
+  if (s_rr_mm7.warped && !s_rr_mm7.completed && s_rr_mm7.auto_advance &&
+      s_rr_mm7.gameplay_fields >= 30u &&
+      g_snes->ram[0x00DF] == 0x06u &&
+      g_snes->ram[0x0B73] == (uint8)s_rr_mm7.target &&
+      ((off == 0x0B79 && pc23 == 0x400DA8u) ||
+       (off == (0x0B83 + s_rr_mm7.target * 2) && pc23 == 0x400DCDu) ||
+       (off == 0x0B7A && pc23 == 0x400DD7u) ||
+       (off == 0x0B7C && pc23 == 0x400DFCu))) {
+    s_rr_mm7.completed = true;
+    printf("[rr_mm7] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_mm7_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_mm7.loaded) return;
+  s_rr_mm7.loaded = 1;
+  env = getenv("RR_MM7_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0x0DL) return;
+  s_rr_mm7.target = (int)parsed;
+  s_rr_mm7.enabled = true;
+  s_rr_mm7.auto_advance = rr_sb_env_flag("RR_MM7_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_mm7_store_filter;
+  fprintf(stderr, "[rr_mm7] target=0x%02X auto_advance=%d\n",
+          s_rr_mm7.target, s_rr_mm7.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_mm7_boot_press(void) {
+  rr_mm7_load();
+  if (!s_rr_mm7.enabled || s_rr_mm7.warped || s_rr_mm7.stage_entered) return 0u;
+  if (s_rr_mm7.field < 120ull || s_rr_mm7.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_mm7.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_mm7_step(void) {
+  rr_mm7_load();
+  if (!s_rr_mm7.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_mm7.field++;
+  if (s_rr_mm7.warped && !s_rr_mm7.completed) {
+    if (g_snes->ram[0x00DF] == 0x06u && g_snes->ram[0x00E0] == 0x02u &&
+        g_snes->ram[0x0B73] == (uint8)s_rr_mm7.target &&
+        g_snes->ram[0x0C2E] > 0u) {
+      if (s_rr_mm7.gameplay_fields < 1000u) s_rr_mm7.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Mega Man X (USA Rev 1) ─────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_mmx = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_mmx_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_mmx.warped && off == 0x1F7A && pc23 == 0x009567u) {
+    s_rr_mmx.warped = true;
+    s_rr_mmx.stage_entered = true;
+    fprintf(stderr, "[rr_mmx] warped to 0x%02X at field=%llu\n",
+            s_rr_mmx.target, (unsigned long long)s_rr_mmx.field);
+    fflush(stderr);
+    return (uint8)s_rr_mmx.target;
+  }
+  if (s_rr_mmx.warped && !s_rr_mmx.completed && s_rr_mmx.auto_advance &&
+      s_rr_mmx.gameplay_fields >= 30u &&
+      g_snes->ram[0x00D1] == 0x02u &&
+      g_snes->ram[0x1F7A] == (uint8)s_rr_mmx.target &&
+      ((off == 0x00D3 && value == 0x0Au &&
+        (pc23 == 0x009AF6u || pc23 == 0x009B88u)) ||
+       (off == 0x1F82 && pc23 == 0x009B9Cu))) {
+    s_rr_mmx.completed = true;
+    printf("[rr_mmx] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_mmx_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_mmx.loaded) return;
+  s_rr_mmx.loaded = 1;
+  env = getenv("RR_MMX_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0x0CL) return;
+  s_rr_mmx.target = (int)parsed;
+  s_rr_mmx.enabled = true;
+  s_rr_mmx.auto_advance = rr_sb_env_flag("RR_MMX_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_mmx_store_filter;
+  fprintf(stderr, "[rr_mmx] target=0x%02X auto_advance=%d\n",
+          s_rr_mmx.target, s_rr_mmx.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_mmx_boot_press(void) {
+  rr_mmx_load();
+  if (!s_rr_mmx.enabled || s_rr_mmx.warped || s_rr_mmx.stage_entered) return 0u;
+  if (s_rr_mmx.field < 120ull || s_rr_mmx.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_mmx.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_mmx_step(void) {
+  rr_mmx_load();
+  if (!s_rr_mmx.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_mmx.field++;
+  if (s_rr_mmx.warped && !s_rr_mmx.completed) {
+    if (g_snes->ram[0x00D1] == 0x02u && g_snes->ram[0x00D2] == 0x04u &&
+        g_snes->ram[0x00D3] == 0x04u &&
+        g_snes->ram[0x1F7A] == (uint8)s_rr_mmx.target) {
+      if (s_rr_mmx.gameplay_fields < 1000u) s_rr_mmx.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Mega Man X2 (USA) ──────────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_mmx2 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_mmx2_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_mmx2.warped && off == 0x1FAD && pc23 == 0x0096D6u) {
+    s_rr_mmx2.warped = true;
+    s_rr_mmx2.stage_entered = true;
+    fprintf(stderr, "[rr_mmx2] warped to 0x%02X at field=%llu\n",
+            s_rr_mmx2.target, (unsigned long long)s_rr_mmx2.field);
+    fflush(stderr);
+    return (uint8)s_rr_mmx2.target;
+  }
+  if (s_rr_mmx2.warped && !s_rr_mmx2.completed && s_rr_mmx2.auto_advance &&
+      s_rr_mmx2.gameplay_fields >= 30u &&
+      g_snes->ram[0x00D1] == 0x04u &&
+      g_snes->ram[0x1FAD] == (uint8)s_rr_mmx2.target &&
+      ((off == 0x00D2 && value == 0x0Au && pc23 == 0x009A08u) ||
+       (off == 0x1FB5 && pc23 == 0x009A36u))) {
+    s_rr_mmx2.completed = true;
+    printf("[rr_mmx2] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_mmx2_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_mmx2.loaded) return;
+  s_rr_mmx2.loaded = 1;
+  env = getenv("RR_MMX2_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0x0CL) return;
+  s_rr_mmx2.target = (int)parsed;
+  s_rr_mmx2.enabled = true;
+  s_rr_mmx2.auto_advance = rr_sb_env_flag("RR_MMX2_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_mmx2_store_filter;
+  fprintf(stderr, "[rr_mmx2] target=0x%02X auto_advance=%d\n",
+          s_rr_mmx2.target, s_rr_mmx2.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_mmx2_boot_press(void) {
+  rr_mmx2_load();
+  if (!s_rr_mmx2.enabled || s_rr_mmx2.warped || s_rr_mmx2.stage_entered) return 0u;
+  if (s_rr_mmx2.field < 120ull || s_rr_mmx2.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_mmx2.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_mmx2_step(void) {
+  rr_mmx2_load();
+  if (!s_rr_mmx2.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_mmx2.field++;
+  if (s_rr_mmx2.warped && !s_rr_mmx2.completed) {
+    if (g_snes->ram[0x00D1] == 0x04u && g_snes->ram[0x00D2] == 0x04u &&
+        g_snes->ram[0x1FAD] == (uint8)s_rr_mmx2.target) {
+      if (s_rr_mmx2.gameplay_fields < 1000u) s_rr_mmx2.gameplay_fields++;
+    }
+  }
+}
+
+/* ── Mega Man X3 (USA) ──────────────────────────────────────────────────── */
+static struct {
+  int loaded;
+  bool enabled;
+  bool auto_advance;
+  bool warped;
+  bool stage_entered;
+  bool completed;
+  int target;
+  unsigned long long field;
+  unsigned gameplay_fields;
+} s_rr_mmx3 = { 0, false, false, false, false, false, -1, 0, 0 };
+
+static uint8 rr_mmx3_store_filter(int off, uint8 value) {
+  extern uint32_t g_interp816_cur_pc;
+  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
+  if (!s_rr_mmx3.warped && off == 0x1FAE && pc23 == 0x009A21u) {
+    s_rr_mmx3.warped = true;
+    s_rr_mmx3.stage_entered = true;
+    fprintf(stderr, "[rr_mmx3] warped to 0x%02X at field=%llu\n",
+            s_rr_mmx3.target, (unsigned long long)s_rr_mmx3.field);
+    fflush(stderr);
+    return (uint8)s_rr_mmx3.target;
+  }
+  if (s_rr_mmx3.warped && !s_rr_mmx3.completed && s_rr_mmx3.auto_advance &&
+      s_rr_mmx3.gameplay_fields >= 30u &&
+      g_snes->ram[0x00D1] == 0x04u &&
+      g_snes->ram[0x1FAE] == (uint8)s_rr_mmx3.target &&
+      ((off == 0x00D2 && value == 0x0Au && pc23 == 0x009D74u) ||
+       (off == 0x1FB6 && pc23 == 0x009DA2u))) {
+    s_rr_mmx3.completed = true;
+    printf("[rr_mmx3] level_complete\n");
+    fflush(stdout);
+  }
+  return value;
+}
+
+static void rr_mmx3_load(void) {
+  const char *env;
+  char *end = NULL;
+  long parsed;
+  if (s_rr_mmx3.loaded) return;
+  s_rr_mmx3.loaded = 1;
+  env = getenv("RR_MMX3_TARGET_STAGE");
+  if (!env || !*env) return;
+  parsed = strtol(env, &end, 16);
+  if (end == env || *end != '\0' || parsed < 0L || parsed > 0x0EL) return;
+  s_rr_mmx3.target = (int)parsed;
+  s_rr_mmx3.enabled = true;
+  s_rr_mmx3.auto_advance = rr_sb_env_flag("RR_MMX3_AUTO_ADVANCE") != 0;
+  g_rr_host_store_filter = rr_mmx3_store_filter;
+  fprintf(stderr, "[rr_mmx3] target=0x%02X auto_advance=%d\n",
+          s_rr_mmx3.target, s_rr_mmx3.auto_advance ? 1 : 0);
+  fflush(stderr);
+}
+
+uint32 rr_mmx3_boot_press(void) {
+  rr_mmx3_load();
+  if (!s_rr_mmx3.enabled || s_rr_mmx3.warped || s_rr_mmx3.stage_entered) return 0u;
+  if (s_rr_mmx3.field < 120ull || s_rr_mmx3.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_mmx3.field - 120ull) % 60ull);
+  if (ph < 6u) return RR_SB_PAD_START;
+  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  return 0u;
+}
+
+static void rr_mmx3_step(void) {
+  rr_mmx3_load();
+  if (!s_rr_mmx3.enabled || !g_snes || !g_snes->ram) return;
+  s_rr_mmx3.field++;
+  if (s_rr_mmx3.warped && !s_rr_mmx3.completed) {
+    if (g_snes->ram[0x00D1] == 0x04u && g_snes->ram[0x00D2] == 0x04u &&
+        g_snes->ram[0x1FAE] == (uint8)s_rr_mmx3.target) {
+      if (s_rr_mmx3.gameplay_fields < 1000u) s_rr_mmx3.gameplay_fields++;
+    }
+  }
+}
+
 '''
     replace_once(
         "runner/src/beam_frame_driver.c",
@@ -9080,6 +9582,12 @@ static void rr_c3_step(void) {
   rr_ark_step();
   rr_bam_step();
   rr_c3_step();
+  rr_dkc2_step();
+  rr_dkc3_step();
+  rr_mm7_step();
+  rr_mmx_step();
+  rr_mmx2_step();
+  rr_mmx3_step();
 """,
     )
     replace_once(
@@ -9090,6 +9598,12 @@ uint32 rr_boot_press(void) {""",
 uint32 rr_ark_boot_press(void);
 uint32 rr_bam_boot_press(void);
 uint32 rr_c3_boot_press(void);
+uint32 rr_dkc2_boot_press(void);
+uint32 rr_dkc3_boot_press(void);
+uint32 rr_mm7_boot_press(void);
+uint32 rr_mmx_boot_press(void);
+uint32 rr_mmx2_boot_press(void);
+uint32 rr_mmx3_boot_press(void);
 uint32 rr_boot_press(void) {""",
     )
     replace_once(
@@ -9103,7 +9617,19 @@ uint32 rr_boot_press(void) {""",
   const uint32 bam = rr_bam_boot_press();
   if (bam) return bam;
   const uint32 c3 = rr_c3_boot_press();
-  if (c3) return c3;""",
+  if (c3) return c3;
+  const uint32 dkc2 = rr_dkc2_boot_press();
+  if (dkc2) return dkc2;
+  const uint32 dkc3 = rr_dkc3_boot_press();
+  if (dkc3) return dkc3;
+  const uint32 mm7 = rr_mm7_boot_press();
+  if (mm7) return mm7;
+  const uint32 mmx = rr_mmx_boot_press();
+  if (mmx) return mmx;
+  const uint32 mmx2 = rr_mmx2_boot_press();
+  if (mmx2) return mmx2;
+  const uint32 mmx3 = rr_mmx3_boot_press();
+  if (mmx3) return mmx3;""",
     )
 
 
