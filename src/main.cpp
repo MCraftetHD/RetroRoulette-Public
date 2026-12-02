@@ -2417,6 +2417,20 @@ bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirec
     return true;
 }
 
+int configuredCueVolumePercent() {
+    QSettings settings;
+    if (!settings.contains(QStringLiteral("audio/globalVolume"))) {
+        const int legacy = settings.value(QStringLiteral("audio/cueVolume"), 100).toInt();
+        const int migrated = (settings.contains(QStringLiteral("audio/cueVolume")) && legacy != 100)
+            ? std::clamp(legacy, 0, 100)
+            : 70;
+        settings.setValue(QStringLiteral("audio/globalVolume"), migrated);
+        settings.setValue(QStringLiteral("audio/cueVolume"), migrated);
+        settings.sync();
+    }
+    return std::clamp(settings.value(QStringLiteral("audio/globalVolume"), 70).toInt(), 0, 100);
+}
+
 bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirectory,
                          bool rewindEnabled, int rewindSeconds, QString& configPath, QString& error) {
     const QString directory = appDataRoot() + "/runner-config/" + qs(game.id);
@@ -2483,8 +2497,6 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
         {QStringLiteral("Depth"), QString::number(rr::rewindDepthForSeconds(rewindSeconds))},
         {QStringLiteral("Interval"), QString::number(rr::kRewindCaptureIntervalFrames)}, // Four snapshots per second at 60 Hz.
     };
-    QList<QPair<QString, QString>> nesPadValues;
-    QList<QPair<QString, QString>> nesShortcutPadValues;
     QList<QPair<QString, QString>> nesPadValues;
     QList<QPair<QString, QString>> nesShortcutPadValues;
     QList<QPair<QString, QString>> nesDisplayValues;
@@ -2680,19 +2692,6 @@ QString medalTierName(int tier) {
 int bestSoftcoreMedal(const QString& gameId) {
     QSettings settings;
     return std::clamp(settings.value("softcore/medals/" + gameId, 0).toInt(), 0, 3);
-}
-int configuredCueVolumePercent() {
-    QSettings settings;
-    if (!settings.contains(QStringLiteral("audio/globalVolume"))) {
-        const int legacy = settings.value(QStringLiteral("audio/cueVolume"), 100).toInt();
-        const int migrated = (settings.contains(QStringLiteral("audio/cueVolume")) && legacy != 100)
-            ? std::clamp(legacy, 0, 100)
-            : 70;
-        settings.setValue(QStringLiteral("audio/globalVolume"), migrated);
-        settings.setValue(QStringLiteral("audio/cueVolume"), migrated);
-        settings.sync();
-    }
-    return std::clamp(settings.value(QStringLiteral("audio/globalVolume"), 70).toInt(), 0, 100);
 }
 
 QString checkpointMetadataPath() { return appDataRoot() + "/run-checkpoint.json"; }
