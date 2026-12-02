@@ -5375,7 +5375,11 @@ private:
         }
         if (rr::isSuperBombermanTitle(game.title) && stage.gameLevel >= 0) {
             if (const auto* spec = rr::superBombermanStageFor(game.title, stage.gameLevel)) {
-                const QString label = QString::fromLatin1(spec->name);
+                QString label = QString::fromLatin1(spec->name);
+                if (game.title == "Super Bomberman 3" &&
+                    QSettings().value("superBomberman3/allSubstages", false).toBool()) {
+                    label += QStringLiteral(" · All substages");
+                }
                 return {QStringLiteral("TARGET: ") + label, label};
             }
         }
@@ -5841,16 +5845,22 @@ private:
                         : QStringLiteral("SB5");
                     const QString targetHex = QStringLiteral("%1").arg(spec->stageId, 2, 16, QChar('0'));
                     gameEnvironment.insert(QStringLiteral("RR_%1_TARGET_STAGE").arg(slug), targetHex);
+                    const bool sb3AllSubstages = game.title == "Super Bomberman 3" &&
+                        QSettings().value("superBomberman3/allSubstages", false).toBool();
+                    if (sb3AllSubstages) {
+                        gameEnvironment.insert(QStringLiteral("RR_SB3_ALL_SUBSTAGES"), QStringLiteral("1"));
+                    }
                     if (experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals) {
                         gameEnvironment.insert(QStringLiteral("RR_%1_AUTO_ADVANCE").arg(slug),
                                                QStringLiteral("1"));
                     }
                     writeDiagnosticMessage(QStringLiteral(
-                        "%1 target stage: 0x%2 %3 (gauntlet %4/%5)")
+                        "%1 target stage: 0x%2 %3 (gauntlet %4/%5%6)")
                                                .arg(qs(game.title), targetHex,
                                                     QString::fromLatin1(spec->name))
                                                .arg(stage_ + 1)
-                                               .arg(stages_.size()));
+                                               .arg(stages_.size())
+                                               .arg(sb3AllSubstages ? QStringLiteral(", all substages") : QString()));
                 }
             }
         } else if (game.console == "Genesis") {
@@ -7433,6 +7443,14 @@ private:
         tetrisGrid->setColumnStretch(1, 1);
         tetrisCard->addLayout(tetrisGrid);
 
+        auto* sb3Card = makeCard(runPage, "SUPER BOMBERMAN 3",
+            "Choose whether clearing a drawn stage completes after one substage or the entire World.");
+        auto* sb3AllSubstagesCheck = new QCheckBox("Require all remaining substages in the World (through the World Boss)");
+        sb3AllSubstagesCheck->setChecked(QSettings().value("superBomberman3/allSubstages", false).toBool());
+        sb3AllSubstagesCheck->setStyleSheet("font-weight:600;");
+        sb3Card->addWidget(sb3AllSubstagesCheck);
+        sb3Card->addWidget(makeHint("When off (default), advancing to the next substage completes the stage. When on, you must clear every remaining substage in that World up to its Boss."));
+
         auto* rewindCard = makeCard(runPage, "REWIND HISTORY (NES & SNES)",
             "Rolling snapshot buffer (4 snapshots/s, default 20s) · Press L2 (or F8 in NES) in-game, or use the \"1337\" cheat menu.");
         auto* rewindEnabledCheck = new QCheckBox("Enable rewind history (last 20s by default)");
@@ -7717,6 +7735,7 @@ private:
         settings.setValue("rewind/default20Migrated", true);
         settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
         settings.setValue("tetris/goalLines", tetrisGoalLines->value());
+        settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
         settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
         settings.setValue("twitch/resetCost", resetCost->value());
         settings.setValue("twitch/rewindCost", rewindCost->value());
@@ -8157,7 +8176,7 @@ private:
         header->setSectionResizeMode(GameColumnWeight, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnWeight, 78);
         header->setSectionResizeMode(GameColumnBuild, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnBuild, 186);
+        table_->setColumnWidth(GameColumnBuild, 218);
         header->setSectionResizeMode(GameColumnMedal, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnMedal, 92);
         header->setSectionResizeMode(GameColumnRemove, QHeaderView::Fixed);
@@ -8690,13 +8709,22 @@ private:
             auto* native = new QPushButton(built ? "REBUILD" : (hasExecutable ? "UPDATE" : "BUILD"));
             native->setObjectName(built ? "secondary" : "primary");
             native->setFixedHeight(34);
-            native->setMinimumWidth(120);
+            native->setMinimumWidth(92);
             native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             native->setEnabled(true);
             native->setToolTip(game.console == "SNES"
                 ? "Scaffold a ROM-specific SNESRecomp project in app data, generate C, and compile its native game host."
                 : "Generate C with NESRecomp and compile a native SDL game executable.");
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { enqueueBuild(id, false); });
+            const bool gameHasOptions = hasGameOptions(game.title);
+            QPushButton* optionsBtn = nullptr;
+            if (gameHasOptions) {
+                optionsBtn = new QPushButton("⚙");
+                optionsBtn->setFixedSize(34, 34);
+                optionsBtn->setToolTip(QString("Configure options for %1").arg(qs(game.title)));
+                optionsBtn->setStyleSheet("QPushButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;padding:0;} QPushButton:hover{background:#374d67;}");
+                connect(optionsBtn, &QPushButton::clicked, this, [this, id = game.id] { openGameOptionsDialog(id); });
+            }
             auto* more = new QToolButton;
             more->setText("⋯");
             more->setToolTip("More build & test actions");
@@ -8704,6 +8732,12 @@ private:
             more->setPopupMode(QToolButton::InstantPopup);
             more->setStyleSheet("QToolButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;} QToolButton:hover{background:#374d67;}");
             auto* buildMenu = new QMenu(more);
+            if (gameHasOptions) {
+                auto* optionsAction = buildMenu->addAction("GAME OPTIONS…");
+                optionsAction->setToolTip(QString("Configure options for %1").arg(qs(game.title)));
+                connect(optionsAction, &QAction::triggered, this, [this, id = game.id] { openGameOptionsDialog(id); });
+                buildMenu->addSeparator();
+            }
             auto* practiceAction = buildMenu->addAction("PRACTICE THIS GAME (1 STAGE)");
             practiceAction->setEnabled(built);
             practiceAction->setToolTip(built
@@ -8725,6 +8759,7 @@ private:
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { enqueueBuild(id, true); });
             more->setMenu(buildMenu);
             buildLayout->addWidget(native);
+            if (optionsBtn) buildLayout->addWidget(optionsBtn);
             buildLayout->addWidget(more);
             table_->setCellWidget(row, GameColumnBuild, buildActions);
 
@@ -11081,6 +11116,110 @@ private:
         run->begin();
         run->show();
         seedInput_->setText(generatedSeed());
+    }
+    static bool hasGameOptions(const std::string& title) {
+        return title == "Tetris" || title == "Super Bomberman 3";
+    }
+    void openGameOptionsDialog(const std::string& id) {
+        const rr::Game* targetGame = nullptr;
+        for (const auto& game : games_) {
+            if (game.id == id) {
+                targetGame = &game;
+                break;
+            }
+        }
+        if (!targetGame || !hasGameOptions(targetGame->title)) return;
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(QString("%1 — Game Options").arg(qs(targetGame->title)));
+        dlg.setMinimumWidth(440);
+        dlg.setStyleSheet(
+            "QDialog{background:#141e2d;color:#f4f1e9;}"
+            "QLabel{color:#f4f1e9;}"
+            "QCheckBox{color:#f4f1e9;}");
+        auto* root = new QVBoxLayout(&dlg);
+        root->setContentsMargins(18, 16, 18, 16);
+        root->setSpacing(12);
+
+        auto* titleLabel = new QLabel(QString("%1 OPTIONS").arg(qs(targetGame->title).toUpper()));
+        titleLabel->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:.8px;color:#c5f36b;");
+        root->addWidget(titleLabel);
+
+        QSettings settings;
+        QSpinBox* tetrisTimeLimit = nullptr;
+        QSpinBox* tetrisGoalLines = nullptr;
+        QCheckBox* sb3AllSubstagesCheck = nullptr;
+
+        if (targetGame->title == "Tetris") {
+            auto* desc = new QLabel("Configure your Tetris stage time limit and line clear goal.");
+            desc->setWordWrap(true);
+            desc->setStyleSheet("color:#9eb0c4;font-size:11px;");
+            root->addWidget(desc);
+
+            auto* grid = new QGridLayout;
+            grid->setHorizontalSpacing(14);
+            grid->setVerticalSpacing(6);
+            auto* timeLabel = new QLabel("TIME LIMIT");
+            timeLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
+            auto* goalLabel = new QLabel("LINE GOAL");
+            goalLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
+
+            tetrisTimeLimit = new QSpinBox;
+            tetrisTimeLimit->setRange(30, 600);
+            tetrisTimeLimit->setSuffix(" s");
+            tetrisTimeLimit->setValue(std::clamp(settings.value("tetris/timeLimitSeconds", 180).toInt(), 30, 600));
+            styleInput(tetrisTimeLimit);
+
+            tetrisGoalLines = new QSpinBox;
+            tetrisGoalLines->setRange(1, 100);
+            tetrisGoalLines->setSuffix(" lines");
+            tetrisGoalLines->setValue(std::clamp(settings.value("tetris/goalLines", 10).toInt(), 1, 100));
+            styleInput(tetrisGoalLines);
+
+            grid->addWidget(timeLabel, 0, 0);
+            grid->addWidget(goalLabel, 0, 1);
+            grid->addWidget(tetrisTimeLimit, 1, 0);
+            grid->addWidget(tetrisGoalLines, 1, 1);
+            grid->setColumnStretch(0, 1);
+            grid->setColumnStretch(1, 1);
+            root->addLayout(grid);
+        } else if (targetGame->title == "Super Bomberman 3") {
+            sb3AllSubstagesCheck = new QCheckBox("Require all remaining substages in the World (through the World Boss)");
+            sb3AllSubstagesCheck->setChecked(settings.value("superBomberman3/allSubstages", false).toBool());
+            sb3AllSubstagesCheck->setStyleSheet("font-weight:600;");
+            root->addWidget(sb3AllSubstagesCheck);
+
+            auto* hint = new QLabel(
+                "When off (default), clearing a drawn substage completes immediately when advancing to the next substage. "
+                "When on, you must clear every remaining substage in that World through its Boss.");
+            hint->setWordWrap(true);
+            hint->setStyleSheet("color:#8f9fb2;font-size:11px;");
+            root->addWidget(hint);
+        }
+
+        auto* actions = new QHBoxLayout;
+        actions->addStretch(1);
+        auto* cancelBtn = new QPushButton("CANCEL");
+        cancelBtn->setObjectName("secondary");
+        cancelBtn->setFixedHeight(34);
+        auto* saveBtn = new QPushButton("SAVE");
+        saveBtn->setObjectName("primary");
+        saveBtn->setFixedHeight(34);
+        connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+        connect(saveBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        actions->addWidget(cancelBtn);
+        actions->addWidget(saveBtn);
+        root->addLayout(actions);
+
+        if (dlg.exec() == QDialog::Accepted) {
+            if (tetrisTimeLimit && tetrisGoalLines) {
+                settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
+                settings.setValue("tetris/goalLines", tetrisGoalLines->value());
+            }
+            if (sb3AllSubstagesCheck) {
+                settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
+            }
+        }
     }
     void practiceGame(const std::string& id) {
         if (activeRun_) {

@@ -168,6 +168,8 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/dkc_host_state_test.py)
     add_test(NAME yi-host-state
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/yi_host_state_test.py)
+    add_test(NAME super-bomberman-host-state
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/super_bomberman_host_state_test.py)
   endif()
 endif()
 
