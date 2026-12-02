@@ -8176,7 +8176,7 @@ private:
         header->setSectionResizeMode(GameColumnWeight, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnWeight, 78);
         header->setSectionResizeMode(GameColumnBuild, QHeaderView::Fixed);
-        table_->setColumnWidth(GameColumnBuild, 218);
+        table_->setColumnWidth(GameColumnBuild, 176);
         header->setSectionResizeMode(GameColumnMedal, QHeaderView::Fixed);
         table_->setColumnWidth(GameColumnMedal, 92);
         header->setSectionResizeMode(GameColumnRemove, QHeaderView::Fixed);
@@ -8567,11 +8567,26 @@ private:
         };
         std::stable_sort(order.begin(), order.end(), compare);
         table_->setRowCount(static_cast<int>(order.size()));
-        auto makeGameCell = [](const QString& title, const QString& console, const QString& publisher,
-                               int year, int stars, const QString& tip, bool installed) {
+        auto makeGameCell = [this](const QString& title, const QString& console, const QString& publisher,
+                                   int year, int stars, const QString& tip, bool installed,
+                                   const std::string& gameId = std::string()) {
             auto* cell = new QWidget;
-            auto* vbox = new QVBoxLayout(cell);
-            vbox->setContentsMargins(6, 5, 6, 5);
+            auto* rowBox = new QHBoxLayout(cell);
+            rowBox->setContentsMargins(6, 5, 6, 5);
+            rowBox->setSpacing(8);
+            if (installed && !gameId.empty()) {
+                auto* optionsBtn = new QPushButton(QStringLiteral("⚙"));
+                optionsBtn->setFixedSize(28, 28);
+                optionsBtn->setToolTip(QString("Configure options for %1").arg(title));
+                optionsBtn->setStyleSheet(
+                    "QPushButton{background:#223346;border:1px solid #354b63;color:#c5f36b;"
+                    "font-size:14px;font-weight:800;padding:0;min-height:0;}"
+                    "QPushButton:hover{background:#304760;border-color:#c5f36b;}");
+                connect(optionsBtn, &QPushButton::clicked, this, [this, gameId] { openGameOptionsDialog(gameId); });
+                rowBox->addWidget(optionsBtn, 0, Qt::AlignVCenter);
+            }
+            auto* vbox = new QVBoxLayout;
+            vbox->setContentsMargins(0, 0, 0, 0);
             vbox->setSpacing(2);
             auto* titleLbl = new QLabel(installed ? title : (title + QStringLiteral("  ·  Not Imported")));
             titleLbl->setStyleSheet(installed
@@ -8587,6 +8602,7 @@ private:
             cell->setToolTip(tip);
             vbox->addWidget(titleLbl);
             vbox->addWidget(metaLbl);
+            rowBox->addLayout(vbox, 1);
             return cell;
         };
         auto makeStatusPill = [](const QString& text, const QString& bg, const QString& fg, const QString& border, const QString& tip) {
@@ -8663,7 +8679,7 @@ private:
             table_->setItem(row, GameColumnName, name);
             table_->setCellWidget(row, GameColumnName, makeGameCell(
                 qs(game.title), qs(game.console), qs(game.publisher),
-                game.releaseYear, game.difficulty, tip, true));
+                game.releaseYear, game.difficulty, tip, true, game.id));
 
             const bool hasExecutable = !game.executablePath.empty() && QFileInfo::exists(qs(game.executablePath));
             const bool built = nativeBuildIsCurrent(game) && hasExecutable;
@@ -8706,25 +8722,26 @@ private:
             auto* buildLayout = new QHBoxLayout(buildActions);
             buildLayout->setContentsMargins(4, 0, 4, 0);
             buildLayout->setSpacing(6);
+            buildLayout->setAlignment(Qt::AlignVCenter);
             auto* native = new QPushButton(built ? "REBUILD" : (hasExecutable ? "UPDATE" : "BUILD"));
             native->setObjectName(built ? "secondary" : "primary");
             native->setFixedHeight(34);
             native->setMinimumWidth(92);
             native->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            native->setStyleSheet(built
+                ? QStringLiteral(
+                    "QPushButton{background:#344960;border:0;border-radius:0;color:#c5f36b;"
+                    "padding:0 12px;font-size:12px;font-weight:700;min-height:0;}"
+                    "QPushButton:hover{background:#405c73;}")
+                : QStringLiteral(
+                    "QPushButton{background:#c5f36b;border:0;border-radius:0;color:#171a14;"
+                    "padding:0 12px;font-size:12px;font-weight:800;letter-spacing:.6px;min-height:0;}"
+                    "QPushButton:hover{background:#d9ff83;}"));
             native->setEnabled(true);
             native->setToolTip(game.console == "SNES"
                 ? "Scaffold a ROM-specific SNESRecomp project in app data, generate C, and compile its native game host."
                 : "Generate C with NESRecomp and compile a native SDL game executable.");
             connect(native, &QPushButton::clicked, this, [this, id = game.id] { enqueueBuild(id, false); });
-            const bool gameHasOptions = hasGameOptions(game.title);
-            QPushButton* optionsBtn = nullptr;
-            if (gameHasOptions) {
-                optionsBtn = new QPushButton("⚙");
-                optionsBtn->setFixedSize(34, 34);
-                optionsBtn->setToolTip(QString("Configure options for %1").arg(qs(game.title)));
-                optionsBtn->setStyleSheet("QPushButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;padding:0;} QPushButton:hover{background:#374d67;}");
-                connect(optionsBtn, &QPushButton::clicked, this, [this, id = game.id] { openGameOptionsDialog(id); });
-            }
             auto* more = new QToolButton;
             more->setText("⋯");
             more->setToolTip("More build & test actions");
@@ -8732,12 +8749,10 @@ private:
             more->setPopupMode(QToolButton::InstantPopup);
             more->setStyleSheet("QToolButton{background:#2a3c52;border:1px solid #3c526b;color:#c5f36b;font-size:15px;font-weight:800;} QToolButton:hover{background:#374d67;}");
             auto* buildMenu = new QMenu(more);
-            if (gameHasOptions) {
-                auto* optionsAction = buildMenu->addAction("GAME OPTIONS…");
-                optionsAction->setToolTip(QString("Configure options for %1").arg(qs(game.title)));
-                connect(optionsAction, &QAction::triggered, this, [this, id = game.id] { openGameOptionsDialog(id); });
-                buildMenu->addSeparator();
-            }
+            auto* optionsAction = buildMenu->addAction("GAME OPTIONS…");
+            optionsAction->setToolTip(QString("Configure options for %1").arg(qs(game.title)));
+            connect(optionsAction, &QAction::triggered, this, [this, id = game.id] { openGameOptionsDialog(id); });
+            buildMenu->addSeparator();
             auto* practiceAction = buildMenu->addAction("PRACTICE THIS GAME (1 STAGE)");
             practiceAction->setEnabled(built);
             practiceAction->setToolTip(built
@@ -8759,7 +8774,6 @@ private:
             connect(decompile, &QAction::triggered, this, [this, id = game.id] { enqueueBuild(id, true); });
             more->setMenu(buildMenu);
             buildLayout->addWidget(native);
-            if (optionsBtn) buildLayout->addWidget(optionsBtn);
             buildLayout->addWidget(more);
             table_->setCellWidget(row, GameColumnBuild, buildActions);
 
@@ -11117,9 +11131,6 @@ private:
         run->show();
         seedInput_->setText(generatedSeed());
     }
-    static bool hasGameOptions(const std::string& title) {
-        return title == "Tetris" || title == "Super Bomberman 3";
-    }
     void openGameOptionsDialog(const std::string& id) {
         const rr::Game* targetGame = nullptr;
         for (const auto& game : games_) {
@@ -11128,7 +11139,7 @@ private:
                 break;
             }
         }
-        if (!targetGame || !hasGameOptions(targetGame->title)) return;
+        if (!targetGame) return;
 
         QDialog dlg(this);
         dlg.setWindowTitle(QString("%1 — Game Options").arg(qs(targetGame->title)));
@@ -11144,6 +11155,25 @@ private:
         auto* titleLabel = new QLabel(QString("%1 OPTIONS").arg(qs(targetGame->title).toUpper()));
         titleLabel->setStyleSheet("font-size:13px;font-weight:800;letter-spacing:.8px;color:#c5f36b;");
         root->addWidget(titleLabel);
+
+        auto* includeInPoolCheck = new QCheckBox("Include in Roulette Pool");
+        const auto selectedIt = useSelection_.find(targetGame->id);
+        includeInPoolCheck->setChecked(selectedIt == useSelection_.end() || selectedIt->second);
+        includeInPoolCheck->setStyleSheet("font-weight:600;");
+        root->addWidget(includeInPoolCheck);
+
+        auto* weightRow = new QHBoxLayout;
+        auto* weightLabel = new QLabel("SELECTION WEIGHT");
+        weightLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
+        auto* weightSpin = new QSpinBox;
+        weightSpin->setRange(0, 500);
+        weightSpin->setSuffix("%");
+        weightSpin->setValue(std::clamp(targetGame->selectionWeight, 0, 500));
+        styleInput(weightSpin);
+        weightRow->addWidget(weightLabel);
+        weightRow->addStretch(1);
+        weightRow->addWidget(weightSpin);
+        root->addLayout(weightRow);
 
         QSettings settings;
         QSpinBox* tetrisTimeLimit = nullptr;
@@ -11195,6 +11225,11 @@ private:
             hint->setWordWrap(true);
             hint->setStyleSheet("color:#8f9fb2;font-size:11px;");
             root->addWidget(hint);
+        } else {
+            auto* hint = new QLabel("No additional game-specific runner options for this title.");
+            hint->setWordWrap(true);
+            hint->setStyleSheet("color:#8f9fb2;font-size:11px;");
+            root->addWidget(hint);
         }
 
         auto* actions = new QHBoxLayout;
@@ -11202,9 +11237,17 @@ private:
         auto* cancelBtn = new QPushButton("CANCEL");
         cancelBtn->setObjectName("secondary");
         cancelBtn->setFixedHeight(34);
+        cancelBtn->setStyleSheet(
+            "QPushButton{background:#344960;border:0;border-radius:0;color:#c5f36b;"
+            "padding:0 16px;font-size:12px;font-weight:700;min-height:0;}"
+            "QPushButton:hover{background:#405c73;}");
         auto* saveBtn = new QPushButton("SAVE");
         saveBtn->setObjectName("primary");
         saveBtn->setFixedHeight(34);
+        saveBtn->setStyleSheet(
+            "QPushButton{background:#c5f36b;border:0;border-radius:0;color:#171a14;"
+            "padding:0 16px;font-size:12px;font-weight:800;letter-spacing:.6px;min-height:0;}"
+            "QPushButton:hover{background:#d9ff83;}");
         connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
         connect(saveBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
         actions->addWidget(cancelBtn);
@@ -11212,6 +11255,10 @@ private:
         root->addLayout(actions);
 
         if (dlg.exec() == QDialog::Accepted) {
+            if (auto* mutableGame = findGame(targetGame->id)) {
+                mutableGame->selectionWeight = weightSpin->value();
+            }
+            useSelection_[targetGame->id] = includeInPoolCheck->isChecked();
             if (tetrisTimeLimit && tetrisGoalLines) {
                 settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
                 settings.setValue("tetris/goalLines", tetrisGoalLines->value());
@@ -11219,6 +11266,8 @@ private:
             if (sb3AllSubstagesCheck) {
                 settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
             }
+            saveLibrary();
+            QTimer::singleShot(0, this, [this] { refreshTable(); });
         }
     }
     void practiceGame(const std::string& id) {

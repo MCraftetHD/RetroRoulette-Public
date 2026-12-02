@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-59"
+_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-60"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -8515,6 +8515,7 @@ static struct {
   int loaded;
   bool enabled;
   bool auto_advance;
+  bool saw_title;
   bool warped;
   bool zone_set;
   bool stage_entered;
@@ -8523,7 +8524,7 @@ static struct {
   int target_zone;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_sb5 = { 0, false, false, false, false, false, false, -1, 0, 0, 0 };
+} s_rr_sb5 = { 0, false, false, false, false, false, false, false, -1, 0, 0, 0 };
 
 static int rr_sb5_zone_for_stage(int stg) {
   if ((stg >= 0x0D && stg <= 0x1B) || stg == 0x67) return 0;
@@ -8539,7 +8540,7 @@ static int rr_sb5_zone_for_stage(int stg) {
 }
 
 static uint8 rr_sb5_store_filter(int off, uint8 value) {
-  if (!s_rr_sb5.warped && s_rr_sb5.field >= 900ull &&
+  if (!s_rr_sb5.warped && (s_rr_sb5.saw_title || s_rr_sb5.field >= 900ull) &&
       off == 0x1046 && value == 0x0Du) {
     s_rr_sb5.warped = true;
     fprintf(stderr, "[rr_sb5] warped to 0x%02X (zone %d) at field=%llu\n",
@@ -8592,12 +8593,16 @@ static void rr_sb5_step(void) {
   rr_sb5_load();
   if (!s_rr_sb5.enabled || !g_snes || !g_snes->ram) return;
   s_rr_sb5.field++;
+  if (!s_rr_sb5.saw_title && g_snes->ram[0x1031] == 0x02u) {
+    s_rr_sb5.saw_title = true;
+  }
   if (s_rr_sb5.warped && !s_rr_sb5.stage_entered &&
       g_snes->ram[0x1031] == (uint8)s_rr_sb5.target) {
     s_rr_sb5.stage_entered = true;
   }
   if (s_rr_sb5.stage_entered && !s_rr_sb5.completed) {
     uint8 stg = g_snes->ram[0x1046];
+    uint8 r102f = g_snes->ram[0x102F];
     uint8 r1031 = g_snes->ram[0x1031];
     uint8 d1a = g_snes->ram[0x1D1A];
     /* $C5:3B33 sets $1031 = $08 on Game Over ($1D23 < 0). Reset gameplay_fields
@@ -8613,10 +8618,15 @@ static void rr_sb5_step(void) {
     if (s_rr_sb5.gameplay_fields >= 30u && s_rr_sb5.auto_advance) {
       /* Clear signals from Super Bomberman 5 ROM:
        * - $7E:6253 == 0x01: stage/boss clear fanfare ($C1:1683, $C3:438A, $C5:6DED)
-       * - $1046 != target in 0x0D..0x73: exited via door to next room ($C5:3ADF)
+       * - $1031 / $102F / $1046 != target in 0x0D..0x73: exited via door to next
+       *   room ($C2:0C29 writes $1031 and $C5:3C02 copies $1031->$102F while $1046
+       *   stays at the entry stage!)
        * - $1031 == 0x02 / 0xAA / 0x74..0xFE (excluding 0xA9 title): map/ending/cutscene */
       bool clear_fanfare = (g_snes->ram[0x6253] == 0x01u);
-      bool door_next_stage = (stg != (uint8)s_rr_sb5.target && stg >= 0x0Du && stg <= 0x73u);
+      bool door_next_stage =
+          ((r1031 != (uint8)s_rr_sb5.target && r1031 >= 0x0Du && r1031 <= 0x73u) ||
+           (r102f != (uint8)s_rr_sb5.target && r102f >= 0x0Du && r102f <= 0x73u) ||
+           (stg != (uint8)s_rr_sb5.target && stg >= 0x0Du && stg <= 0x73u));
       bool exited_won = (r1031 == 0x02u || r1031 == 0xAAu ||
                          (r1031 >= 0x74u && r1031 != 0xA9u));
       if (clear_fanfare || door_next_stage || exited_won) {

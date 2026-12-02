@@ -283,6 +283,28 @@ int main(void) {
   rr_sb5_step();
   assert(s_rr_sb5.completed);
 
+  /* ── SB5 door exit (0x0D -> 0x0E): $1031/$102F advance while $1046 stays 0x0D and $6253 == 0 ── */
+  setenv("RR_SB5_TARGET_STAGE", "0D", 1);
+  setenv("RR_SB5_AUTO_ADVANCE", "1", 1);
+  reset_sb5();
+  rr_sb5_load();
+  /* Early manual boot after seeing Zone map ($1031 == 0x02) warps even before field 900. */
+  s_rr_sb5.field = 500;
+  s_fake.ram[0x1031] = 0x02;
+  rr_sb5_step();
+  assert(s_rr_sb5.saw_title);
+  assert(g_rr_host_store_filter(0x1046, 0x0D) == 0x0D);
+  s_fake.ram[0x1046] = 0x0D;
+  s_fake.ram[0x102F] = 0x0D;
+  s_fake.ram[0x1031] = 0x0D;
+  s_fake.ram[0x1D1A] = 0x42;
+  for (int i = 0; i < 40; ++i) rr_sb5_step();
+  assert(!s_rr_sb5.completed);
+  /* $C2:0C29 writes next stage 0x0E to $1031 while $1046 remains 0x0D and $6253 == 0. */
+  s_fake.ram[0x1031] = 0x0E;
+  rr_sb5_step();
+  assert(s_rr_sb5.completed);
+
   /* ── SB5 final boss (0x70): boss start ($1032==1,$1D50==0) & Game Over don't complete; ending 0xAA does ── */
   setenv("RR_SB5_TARGET_STAGE", "70", 1);
   reset_sb5();
@@ -352,6 +374,7 @@ def main() -> int:
             "[rr_sb3] level_complete",
             "[rr_sb3] level_complete",
             "[rr_sb4] level_complete",
+            "[rr_sb5] level_complete",
             "[rr_sb5] level_complete",
             "[rr_sb5] level_complete",
         ]

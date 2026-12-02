@@ -1573,11 +1573,14 @@ int main() {
             check(buildSnes.find("g_snes->ram[0x8003] & 0x40u") != std::string::npos);
             check(buildSnes.find("RR_SB3_ALL_SUBSTAGES") != std::string::npos);
             check(buildSnes.find("g_snes->ram[0x6253] == 0x01u") != std::string::npos);
+            check(buildSnes.find("g_snes->ram[0x102F]") != std::string::npos);
+            check(buildSnes.find("s_rr_sb5.saw_title") != std::string::npos);
 
             const std::string mainCpp = readSource("src/main.cpp");
             check(mainCpp.find("superBomberman3/allSubstages") != std::string::npos);
             check(mainCpp.find("RR_SB3_ALL_SUBSTAGES") != std::string::npos);
             check(mainCpp.find("openGameOptionsDialog") != std::string::npos);
+            check(mainCpp.find("openGameOptionsDialog(gameId)") != std::string::npos);
             check(mainCpp.find("GAME OPTIONS") != std::string::npos);
 #endif
         }
