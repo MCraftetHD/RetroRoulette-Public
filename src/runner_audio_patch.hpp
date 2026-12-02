@@ -21,4 +21,7 @@ std::optional<std::string> patchWindowInputControllerPassthrough(std::string_vie
 std::optional<std::string> patchRunnerExitRamDump(std::string_view source);
 // Stretch the NES picture to fill its entire window (disable logical-size letterboxing and integer-scale borders).
 std::optional<std::string> patchRunnerFillWindow(std::string_view source);
+// Add full live audio controller (perceptual master volume, cross-game loudness normalization,
+// per-game boost up to 300%, soft-knee limiter, live file polling, and TCP "audio" command).
+std::optional<std::string> patchRunnerAudioController(std::string_view source);
 } // namespace rr

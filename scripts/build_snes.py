@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-exit-ram-dump-64"
+_FRAMEWORK_PATCH_REVISION = "rr-mm-items-66"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -7137,6 +7137,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_exit_ram_dump(temporary)
     patch_framework_rewind_and_savestates(temporary)
     patch_framework_background_controller_input(temporary)
+    patch_framework_audio_controller(temporary)
     patch_framework_super_bomberman_host(temporary)
     patch_framework_new_snes_host(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
@@ -8267,6 +8268,236 @@ def patch_framework_background_controller_input(framework: pathlib.Path) -> None
     path.write_text(source.replace(original, replacement), encoding="utf-8")
 
 
+def patch_framework_audio_controller(framework: pathlib.Path) -> None:
+    """Add live audio controller (master volume, loudness normalization, per-game boost, soft limiter)."""
+    path = framework / "runner/src/desktop/host_main.c"
+    source = path.read_text(encoding="utf-8")
+
+    def replace_once_host(old: str, new: str) -> None:
+        nonlocal source
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        source = source.replace(old, new, 1)
+
+    replace_once_host(
+        "#include <signal.h>",
+        """#include <signal.h>
+#include <math.h>
+
+typedef struct {
+  int inited;
+  int controlled;
+  int master_pct;
+  int game_pct;
+  int normalize;
+  int muted;
+  long long last_seq;
+  unsigned poll_div;
+  float norm_rms;
+  float cur_gain;
+} RrSnesAudioCtrl;
+static RrSnesAudioCtrl s_rr_audio = { 0, 0, 70, 100, 1, 0, -1, 0, 0.145f, 1.0f };
+
+static int rr_audio_clamp(int v, int lo, int hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void rr_audio_init(void) {
+  if (s_rr_audio.inited) return;
+  s_rr_audio.inited = 1;
+  s_rr_audio.master_pct = 100;
+  s_rr_audio.game_pct = 100;
+  s_rr_audio.normalize = 0;
+  s_rr_audio.muted = 0;
+  s_rr_audio.norm_rms = 0.145f;
+  s_rr_audio.cur_gain = 1.0f;
+  const char *m = getenv("RR_AUDIO_MASTER");
+  const char *g = getenv("RR_AUDIO_GAME");
+  const char *nz = getenv("RR_AUDIO_NORMALIZE");
+  const char *mu = getenv("RR_AUDIO_MUTE");
+  const char *cf = getenv("RR_AUDIO_CONTROL_FILE");
+  if (m || g || nz || mu || cf) {
+    s_rr_audio.controlled = 1;
+    s_rr_audio.normalize = 1;
+    if (m && m[0]) s_rr_audio.master_pct = rr_audio_clamp(atoi(m), 0, 100);
+    if (g && g[0]) s_rr_audio.game_pct = rr_audio_clamp(atoi(g), 0, 300);
+    if (nz && nz[0]) s_rr_audio.normalize = atoi(nz) != 0 ? 1 : 0;
+    if (mu && mu[0]) s_rr_audio.muted = atoi(mu) != 0 ? 1 : 0;
+  }
+}
+
+static int rr_audio_is_active(void) {
+  rr_audio_init();
+  return s_rr_audio.controlled;
+}
+
+static float rr_audio_master_gain(int pct) {
+  if (pct <= 0) return 0.0f;
+  if (pct >= 100) return 1.0f;
+  return powf((float)pct / 100.0f, 1.8f);
+}
+
+static float rr_audio_game_gain(int pct) {
+  if (pct <= 0) return 0.0f;
+  if (pct <= 100) return powf((float)pct / 100.0f, 1.6f);
+  if (pct > 300) pct = 300;
+  return 1.0f + ((float)(pct - 100) / 100.0f);
+}
+
+static void rr_audio_process_s16(int16 *pcm, size_t frames, int channels, int sample_rate) {
+  rr_audio_init();
+  if (!s_rr_audio.controlled || !pcm || frames == 0 || channels <= 0) return;
+  size_t total = frames * (size_t)channels;
+  double sum_sq = 0.0;
+  for (size_t i = 0; i < total; ++i) {
+    float x = (float)pcm[i] * (1.0f / 32768.0f);
+    sum_sq += (double)(x * x);
+  }
+  float block_rms = sqrtf((float)(sum_sq / (double)total));
+  float dt = (float)frames / (float)(sample_rate > 0 ? sample_rate : 32040);
+  if (dt < 0.001f) dt = 0.001f;
+  if (dt > 0.1f) dt = 0.1f;
+  if (s_rr_audio.normalize && block_rms >= 0.008f) {
+    float tau = (block_rms > s_rr_audio.norm_rms) ? 0.18f : 1.50f;
+    float alpha = 1.0f - expf(-dt / tau);
+    s_rr_audio.norm_rms += alpha * (block_rms - s_rr_audio.norm_rms);
+  }
+  float target_norm = 1.0f;
+  if (s_rr_audio.normalize) {
+    float denom = (s_rr_audio.norm_rms > 0.025f) ? s_rr_audio.norm_rms : 0.025f;
+    target_norm = 0.145f / denom;
+    if (target_norm < 0.25f) target_norm = 0.25f;
+    if (target_norm > 5.00f) target_norm = 5.00f;
+  }
+  float target_gain = s_rr_audio.muted ? 0.0f
+      : (target_norm * rr_audio_master_gain(s_rr_audio.master_pct) * rr_audio_game_gain(s_rr_audio.game_pct));
+  float g0 = s_rr_audio.cur_gain;
+  float slew = 1.0f - expf(-dt / 0.040f);
+  float g1 = g0 + slew * (target_gain - g0);
+  float g_step = (g1 - g0) / (float)frames;
+  for (size_t f = 0; f < frames; ++f) {
+    float gf = g0 + g_step * (float)f;
+    for (int c = 0; c < channels; ++c) {
+      size_t idx = f * (size_t)channels + (size_t)c;
+      float y = ((float)pcm[idx] * (1.0f / 32768.0f)) * gf;
+      float ay = fabsf(y);
+      if (ay > 0.82f) {
+        float ex = ay - 0.82f;
+        float lim = 0.82f + 0.175f * (ex / (ex + 0.175f));
+        y = (y < 0.0f) ? -lim : lim;
+      }
+      float sc = y * 32767.0f;
+      long iv = (long)(sc >= 0.0f ? sc + 0.5f : sc - 0.5f);
+      if (iv > 32767) iv = 32767;
+      if (iv < -32768) iv = -32768;
+      pcm[idx] = (int16)iv;
+    }
+  }
+  s_rr_audio.cur_gain = g1;
+}""",
+    )
+
+    replace_once_host(
+        "static SDL_mutex *g_audio_mutex;",
+        """static SDL_mutex *g_audio_mutex;
+
+static void rr_audio_poll_file(void) {
+  rr_audio_init();
+  if ((s_rr_audio.poll_div++ & 3u) != 0u) return;
+  const char *cf = getenv("RR_AUDIO_CONTROL_FILE");
+  if (!cf || !cf[0]) return;
+  FILE *fp = fopen(cf, "rb");
+  if (!fp) return;
+  char buf[512];
+  size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);
+  fclose(fp);
+  buf[rd] = '\\0';
+  long long seq = -1;
+  int master = s_rr_audio.master_pct;
+  int game = s_rr_audio.game_pct;
+  int norm = s_rr_audio.normalize;
+  int muted = s_rr_audio.muted;
+  char file_gid[128] = "";
+  const char *env_gid = getenv("RR_AUDIO_GAME_ID");
+  char *p = buf;
+  while (p && *p) {
+    char *nl = strchr(p, '\\n');
+    if (nl) *nl = '\\0';
+    char *cr = strchr(p, '\\r');
+    if (cr) *cr = '\\0';
+    if (strncmp(p, "seq=", 4) == 0) seq = strtoll(p + 4, NULL, 10);
+    else if (strncmp(p, "master=", 7) == 0) master = rr_audio_clamp(atoi(p + 7), 0, 100);
+    else if (strncmp(p, "game=", 5) == 0) game = rr_audio_clamp(atoi(p + 5), 0, 300);
+    else if (strncmp(p, "normalize=", 10) == 0) norm = atoi(p + 10) != 0 ? 1 : 0;
+    else if (strncmp(p, "muted=", 6) == 0) muted = atoi(p + 6) != 0 ? 1 : 0;
+    else if (strncmp(p, "game_id=", 8) == 0) snprintf(file_gid, sizeof(file_gid), "%s", p + 8);
+    p = nl ? (nl + 1) : NULL;
+  }
+  if (seq >= 0 && seq != s_rr_audio.last_seq) {
+    int locked = g_audio_mutex && snesrecomp_sdl_lock_mutex(g_audio_mutex);
+    s_rr_audio.last_seq = seq;
+    s_rr_audio.controlled = 1;
+    s_rr_audio.master_pct = master;
+    s_rr_audio.normalize = norm;
+    s_rr_audio.muted = muted;
+    if (!file_gid[0] || (env_gid && env_gid[0] && strcmp(file_gid, env_gid) == 0))
+      s_rr_audio.game_pct = game;
+    if (locked) SDL_UnlockMutex(g_audio_mutex);
+  }
+}""",
+    )
+
+    replace_once_host(
+        """        RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
+        if (dsp_available(g_snes->apu->dsp) < 4)""",
+        """        RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
+        rr_audio_process_s16((int16 *)g_audiobuffer, (size_t)g_frames_per_block,
+                             (int)g_audio_channels, (int)g_config.audio_freq);
+        if (dsp_available(g_snes->apu->dsp) < 4)""",
+    )
+
+    replace_once_host(
+        "    if (g_sdl_audio_mixer_volume == SNESRECOMP_SDL_MIX_MAXVOLUME) {",
+        "    if (rr_audio_is_active() || g_sdl_audio_mixer_volume == SNESRECOMP_SDL_MIX_MAXVOLUME) {",
+    )
+
+    replace_once_host(
+        "    OverlaySelftestPadMainTick(frameCtr);",
+        "    OverlaySelftestPadMainTick(frameCtr);\n    rr_audio_poll_file();",
+    )
+
+    replace_once_host(
+        """static void HandleVolumeAdjustment(int volume_adjustment) {
+  g_config.volume = IntMin(IntMax(0, g_config.volume + volume_adjustment * 5), 100);
+  ApplyVolume();
+  g_config_dirty = true;
+  /* The bar at the right edge of the frame, for a moment. */
+  snes_osd_note_volume(g_config.volume);
+}""",
+        """static void HandleVolumeAdjustment(int volume_adjustment) {
+  if (rr_audio_is_active()) {
+    int locked = g_audio_mutex && snesrecomp_sdl_lock_mutex(g_audio_mutex);
+    s_rr_audio.master_pct = rr_audio_clamp(s_rr_audio.master_pct + volume_adjustment * 5, 0, 100);
+    s_rr_audio.muted = 0;
+    int shown = s_rr_audio.master_pct;
+    if (locked) SDL_UnlockMutex(g_audio_mutex);
+    snes_osd_note_volume(shown);
+    return;
+  }
+  g_config.volume = IntMin(IntMax(0, g_config.volume + volume_adjustment * 5), 100);
+  ApplyVolume();
+  g_config_dirty = true;
+  /* The bar at the right edge of the frame, for a moment. */
+  snes_osd_note_volume(g_config.volume);
+}""",
+    )
+
+    path.write_text(source, encoding="utf-8")
+
+
 def patch_framework_super_bomberman_host(framework: pathlib.Path) -> None:
     """Hosted Super Bomberman 1-5: stage select and clear signals.
 
@@ -9259,11 +9490,35 @@ static struct {
   bool auto_advance;
   bool warped;
   bool stage_entered;
+  bool items_granted;
   bool completed;
   int target;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_mm7 = { 0, false, false, false, false, false, -1, 0, 0 };
+} s_rr_mm7 = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static void rr_mm7_grant_items(void) {
+  int i;
+  if (!g_snes || !g_snes->ram || s_rr_mm7.items_granted) return;
+  s_rr_mm7.items_granted = true;
+  /* Always grant Rush utilities + Super Adaptor + Beat + R-U-S-H plates so
+   * traversal gaps and Wily/Museum mechanics never softlock. */
+  for (i = 9; i <= 14; ++i) {
+    g_snes->ram[0x0B82 + i * 2] = 0xFFu;
+    g_snes->ram[0x0B83 + i * 2] = 0x9Cu;
+  }
+  g_snes->ram[0x0BA3] = 0x8Fu;
+  g_snes->ram[0x0BA4] |= 0xE0u;
+  /* Robot Museum (0x09) and Wily Fortress 1..4 (0x0A..0x0D): unlock all 8
+   * Robot Master weapons with full 28 energy (leave 0x01..0x08 clear bits
+   * untouched on Robot Master stages so clear detection stays exact). */
+  if (s_rr_mm7.target >= 0x09) {
+    for (i = 1; i <= 8; ++i) {
+      g_snes->ram[0x0B82 + i * 2] = 0xFFu;
+      g_snes->ram[0x0B83 + i * 2] = 0x9Cu;
+    }
+  }
+}
 
 static uint8 rr_mm7_store_filter(int off, uint8 value) {
   extern uint32_t g_interp816_cur_pc;
@@ -9329,6 +9584,7 @@ static void rr_mm7_step(void) {
         g_snes->ram[0x0B73] == (uint8)s_rr_mm7.target &&
         g_snes->ram[0x0C2E] > 0u) {
       if (s_rr_mm7.gameplay_fields < 1000u) s_rr_mm7.gameplay_fields++;
+      if (!s_rr_mm7.items_granted) rr_mm7_grant_items();
     }
   }
 }
@@ -9340,11 +9596,27 @@ static struct {
   bool auto_advance;
   bool warped;
   bool stage_entered;
+  bool items_granted;
   bool completed;
   int target;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_mmx = { 0, false, false, false, false, false, -1, 0, 0 };
+} s_rr_mmx = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static void rr_mmx_grant_items(void) {
+  int i;
+  if (!g_snes || !g_snes->ram || s_rr_mmx.items_granted) return;
+  s_rr_mmx.items_granted = true;
+  /* Foot Parts (0x01 = Dash) are required across stages/gaps in MMX. */
+  g_snes->ram[0x1F99] |= 0x01u;
+  /* Sigma Fortress 1..4 (0x09..0x0C): grant all 4 Armor Parts + all 8 Maverick weapons. */
+  if (s_rr_mmx.target >= 0x09) {
+    g_snes->ram[0x1F99] |= 0x0Fu;
+    for (i = 0; i < 8; ++i) {
+      g_snes->ram[0x1F88 + i * 2] = 0x5Cu;
+    }
+  }
+}
 
 static uint8 rr_mmx_store_filter(int off, uint8 value) {
   extern uint32_t g_interp816_cur_pc;
@@ -9409,6 +9681,7 @@ static void rr_mmx_step(void) {
         g_snes->ram[0x00D3] == 0x04u &&
         g_snes->ram[0x1F7A] == (uint8)s_rr_mmx.target) {
       if (s_rr_mmx.gameplay_fields < 1000u) s_rr_mmx.gameplay_fields++;
+      if (!s_rr_mmx.items_granted) rr_mmx_grant_items();
     }
   }
 }
@@ -9420,11 +9693,27 @@ static struct {
   bool auto_advance;
   bool warped;
   bool stage_entered;
+  bool items_granted;
   bool completed;
   int target;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_mmx2 = { 0, false, false, false, false, false, -1, 0, 0 };
+} s_rr_mmx2 = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static void rr_mmx2_grant_items(void) {
+  int i;
+  if (!g_snes || !g_snes->ram || s_rr_mmx2.items_granted) return;
+  s_rr_mmx2.items_granted = true;
+  /* Foot Parts (0x01 = Air Dash) for traversal gaps across all stages. */
+  g_snes->ram[0x1FD0] |= 0x01u;
+  /* X-Hunter Base 1..4 (0x09..0x0C): grant all 4 Armor Parts + all 8 Maverick weapons. */
+  if (s_rr_mmx2.target >= 0x09) {
+    g_snes->ram[0x1FD0] |= 0x0Fu;
+    for (i = 0; i < 8; ++i) {
+      g_snes->ram[0x1FBB + i * 2] = 0x5Cu;
+    }
+  }
+}
 
 static uint8 rr_mmx2_store_filter(int off, uint8 value) {
   extern uint32_t g_interp816_cur_pc;
@@ -9487,6 +9776,7 @@ static void rr_mmx2_step(void) {
     if (g_snes->ram[0x00D1] == 0x04u && g_snes->ram[0x00D2] == 0x04u &&
         g_snes->ram[0x1FAD] == (uint8)s_rr_mmx2.target) {
       if (s_rr_mmx2.gameplay_fields < 1000u) s_rr_mmx2.gameplay_fields++;
+      if (!s_rr_mmx2.items_granted) rr_mmx2_grant_items();
     }
   }
 }
@@ -9498,11 +9788,31 @@ static struct {
   bool auto_advance;
   bool warped;
   bool stage_entered;
+  bool items_granted;
   bool completed;
   int target;
   unsigned long long field;
   unsigned gameplay_fields;
-} s_rr_mmx3 = { 0, false, false, false, false, false, -1, 0, 0 };
+} s_rr_mmx3 = { 0, false, false, false, false, false, false, -1, 0, 0 };
+
+static void rr_mmx3_grant_items(void) {
+  int i;
+  if (!g_snes || !g_snes->ram || s_rr_mmx3.items_granted) return;
+  s_rr_mmx3.items_granted = true;
+  /* Foot Parts (0x01 = Air Dash + Upward Dash) + all 4 Ride Armors (0x0F in $1FD8)
+   * so wide/high traversal gaps and Ride Armor pads work on every stage. */
+  g_snes->ram[0x1FD7] |= 0x01u;
+  g_snes->ram[0x1FD8] |= 0x0Fu;
+  /* Doppler Lab 1..4, Vile's Stage, Final Stage (0x09..0x0E): grant all 4 Armor Parts,
+   * all 8 Maverick weapons, and Z-Saber. */
+  if (s_rr_mmx3.target >= 0x09) {
+    g_snes->ram[0x1FD7] |= 0x0Fu;
+    g_snes->ram[0x1FD3] |= 0x40u;
+    for (i = 0; i < 8; ++i) {
+      g_snes->ram[0x1FBC + i * 2] = 0x5Cu;
+    }
+  }
+}
 
 static uint8 rr_mmx3_store_filter(int off, uint8 value) {
   extern uint32_t g_interp816_cur_pc;
@@ -9565,6 +9875,7 @@ static void rr_mmx3_step(void) {
     if (g_snes->ram[0x00D1] == 0x04u && g_snes->ram[0x00D2] == 0x04u &&
         g_snes->ram[0x1FAE] == (uint8)s_rr_mmx3.target) {
       if (s_rr_mmx3.gameplay_fields < 1000u) s_rr_mmx3.gameplay_fields++;
+      if (!s_rr_mmx3.items_granted) rr_mmx3_grant_items();
     }
   }
 }

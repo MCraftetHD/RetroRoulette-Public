@@ -20,7 +20,7 @@ import subprocess
 import sys
 import zlib
 
-_GENESIS_PATCH_REVISION = "genesis-stage-hook-v12"
+_GENESIS_PATCH_REVISION = "genesis-stage-hook-v13"
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -841,7 +841,240 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
             1,
         )
 
+    if "/* retro-roulette-audio-poll */" not in patched:
+        poll_anchor = "        if (s_debug_enabled) cmd_cr = cmd_server_poll();"
+        if poll_anchor not in patched:
+            raise RuntimeError(f"Could not locate cmd_server_poll() in {main_c_path}")
+        patched = patched.replace(
+            poll_anchor,
+            "        /* retro-roulette-audio-poll */\n"
+            "        {\n"
+            "            extern void audio_poll_rr_controls(void);\n"
+            "            audio_poll_rr_controls();\n"
+            "        }\n"
+            "        if (s_debug_enabled) cmd_cr = cmd_server_poll();",
+            1,
+        )
+
     main_c_path.write_text(patched, encoding="utf-8")
+
+
+def patch_engine_audio_c(audio_c_path: pathlib.Path) -> None:
+    text = audio_c_path.read_text(encoding="utf-8")
+    if "/* retro-roulette-audio-controller */" in text:
+        return
+    inc_anchor = "#include <string.h>"
+    mix_anchor = (
+        "    /* Master volume — speaker output only (applied after the WAV tap, so paired\n"
+        "     * captures stay bit-deterministic regardless of this setting). */\n"
+        "    if (s_master_vol != 256) {\n"
+        "        for (size_t i = 0; i < psg_frames * 2; i++)\n"
+        "            s_out[i] = (int16_t)((int32_t)s_out[i] * s_master_vol / 256);\n"
+        "    }"
+    )
+    if inc_anchor not in text or mix_anchor not in text:
+        raise RuntimeError(f"Could not locate audio controller anchors in {audio_c_path}")
+
+    dsp_block = (
+        "#include <string.h>\n"
+        "#include <stdlib.h>\n"
+        "#include <math.h>\n\n"
+        "/* retro-roulette-audio-controller */\n"
+        "typedef struct {\n"
+        "    int inited;\n"
+        "    int controlled;\n"
+        "    int master_pct;\n"
+        "    int game_pct;\n"
+        "    int normalize;\n"
+        "    int muted;\n"
+        "    long long last_seq;\n"
+        "    unsigned poll_div;\n"
+        "    float norm_rms;\n"
+        "    float cur_gain;\n"
+        "} RrGenAudioCtrl;\n"
+        "static RrGenAudioCtrl s_rr_audio = { 0, 0, 70, 100, 1, 0, -1, 0, 0.145f, 1.0f };\n\n"
+        "static int rr_audio_clamp(int v, int lo, int hi) {\n"
+        "    return v < lo ? lo : (v > hi ? hi : v);\n"
+        "}\n"
+        "static void rr_audio_init(void) {\n"
+        "    if (s_rr_audio.inited) return;\n"
+        "    s_rr_audio.inited = 1;\n"
+        "    s_rr_audio.master_pct = 100;\n"
+        "    s_rr_audio.game_pct = 100;\n"
+        "    s_rr_audio.normalize = 0;\n"
+        "    s_rr_audio.muted = 0;\n"
+        "    s_rr_audio.norm_rms = 0.145f;\n"
+        "    s_rr_audio.cur_gain = 1.0f;\n"
+        "    const char *m = getenv(\"RR_AUDIO_MASTER\");\n"
+        "    const char *g = getenv(\"RR_AUDIO_GAME\");\n"
+        "    const char *nz = getenv(\"RR_AUDIO_NORMALIZE\");\n"
+        "    const char *mu = getenv(\"RR_AUDIO_MUTE\");\n"
+        "    const char *cf = getenv(\"RR_AUDIO_CONTROL_FILE\");\n"
+        "    if (m || g || nz || mu || cf) {\n"
+        "        s_rr_audio.controlled = 1;\n"
+        "        s_rr_audio.normalize = 1;\n"
+        "        if (m && m[0]) s_rr_audio.master_pct = rr_audio_clamp(atoi(m), 0, 100);\n"
+        "        if (g && g[0]) s_rr_audio.game_pct = rr_audio_clamp(atoi(g), 0, 300);\n"
+        "        if (nz && nz[0]) s_rr_audio.normalize = atoi(nz) != 0 ? 1 : 0;\n"
+        "        if (mu && mu[0]) s_rr_audio.muted = atoi(mu) != 0 ? 1 : 0;\n"
+        "    }\n"
+        "}\n"
+        "void audio_set_rr_controls(int master, int game, int normalize, int muted) {\n"
+        "    rr_audio_init();\n"
+        "    s_rr_audio.controlled = 1;\n"
+        "    if (master >= 0) s_rr_audio.master_pct = rr_audio_clamp(master, 0, 100);\n"
+        "    if (game >= 0) s_rr_audio.game_pct = rr_audio_clamp(game, 0, 300);\n"
+        "    if (normalize >= 0) s_rr_audio.normalize = normalize != 0 ? 1 : 0;\n"
+        "    if (muted >= 0) s_rr_audio.muted = muted != 0 ? 1 : 0;\n"
+        "}\n"
+        "void audio_poll_rr_controls(void) {\n"
+        "    rr_audio_init();\n"
+        "    if ((s_rr_audio.poll_div++ & 3u) != 0u) return;\n"
+        "    const char *cf = getenv(\"RR_AUDIO_CONTROL_FILE\");\n"
+        "    if (!cf || !cf[0]) return;\n"
+        "    FILE *fp = fopen(cf, \"rb\");\n"
+        "    if (!fp) return;\n"
+        "    char buf[512];\n"
+        "    size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);\n"
+        "    fclose(fp);\n"
+        "    buf[rd] = '\\0';\n"
+        "    long long seq = -1;\n"
+        "    int master = s_rr_audio.master_pct;\n"
+        "    int game = s_rr_audio.game_pct;\n"
+        "    int norm = s_rr_audio.normalize;\n"
+        "    int muted = s_rr_audio.muted;\n"
+        "    char file_gid[128] = \"\";\n"
+        "    const char *env_gid = getenv(\"RR_AUDIO_GAME_ID\");\n"
+        "    char *p = buf;\n"
+        "    while (p && *p) {\n"
+        "        char *nl = strchr(p, '\\n');\n"
+        "        if (nl) *nl = '\\0';\n"
+        "        char *cr = strchr(p, '\\r');\n"
+        "        if (cr) *cr = '\\0';\n"
+        "        if (strncmp(p, \"seq=\", 4) == 0) seq = strtoll(p + 4, NULL, 10);\n"
+        "        else if (strncmp(p, \"master=\", 7) == 0) master = rr_audio_clamp(atoi(p + 7), 0, 100);\n"
+        "        else if (strncmp(p, \"game=\", 5) == 0) game = rr_audio_clamp(atoi(p + 5), 0, 300);\n"
+        "        else if (strncmp(p, \"normalize=\", 10) == 0) norm = atoi(p + 10) != 0 ? 1 : 0;\n"
+        "        else if (strncmp(p, \"muted=\", 6) == 0) muted = atoi(p + 6) != 0 ? 1 : 0;\n"
+        "        else if (strncmp(p, \"game_id=\", 8) == 0) snprintf(file_gid, sizeof(file_gid), \"%s\", p + 8);\n"
+        "        p = nl ? (nl + 1) : NULL;\n"
+        "    }\n"
+        "    if (seq >= 0 && seq != s_rr_audio.last_seq) {\n"
+        "        s_rr_audio.last_seq = seq;\n"
+        "        s_rr_audio.controlled = 1;\n"
+        "        s_rr_audio.master_pct = master;\n"
+        "        s_rr_audio.normalize = norm;\n"
+        "        s_rr_audio.muted = muted;\n"
+        "        if (!file_gid[0] || (env_gid && env_gid[0] && strcmp(file_gid, env_gid) == 0))\n"
+        "            s_rr_audio.game_pct = game;\n"
+        "    }\n"
+        "}\n"
+        "static float rr_audio_master_gain(int pct) {\n"
+        "    if (pct <= 0) return 0.0f;\n"
+        "    if (pct >= 100) return 1.0f;\n"
+        "    return powf((float)pct / 100.0f, 1.8f);\n"
+        "}\n"
+        "static float rr_audio_game_gain(int pct) {\n"
+        "    if (pct <= 0) return 0.0f;\n"
+        "    if (pct <= 100) return powf((float)pct / 100.0f, 1.6f);\n"
+        "    if (pct > 300) pct = 300;\n"
+        "    return 1.0f + ((float)(pct - 100) / 100.0f);\n"
+        "}\n"
+        "static void rr_audio_process_s16(int16_t *pcm, size_t frames, int channels, int sample_rate) {\n"
+        "    rr_audio_init();\n"
+        "    if (!s_rr_audio.controlled || !pcm || frames == 0 || channels <= 0) return;\n"
+        "    size_t total = frames * (size_t)channels;\n"
+        "    double sum_sq = 0.0;\n"
+        "    for (size_t i = 0; i < total; ++i) {\n"
+        "        float x = (float)pcm[i] * (1.0f / 32768.0f);\n"
+        "        sum_sq += (double)(x * x);\n"
+        "    }\n"
+        "    float block_rms = sqrtf((float)(sum_sq / (double)total));\n"
+        "    float dt = (float)frames / (float)(sample_rate > 0 ? sample_rate : 53267);\n"
+        "    if (dt < 0.001f) dt = 0.001f;\n"
+        "    if (dt > 0.1f) dt = 0.1f;\n"
+        "    if (s_rr_audio.normalize && block_rms >= 0.008f) {\n"
+        "        float tau = (block_rms > s_rr_audio.norm_rms) ? 0.18f : 1.50f;\n"
+        "        float alpha = 1.0f - expf(-dt / tau);\n"
+        "        s_rr_audio.norm_rms += alpha * (block_rms - s_rr_audio.norm_rms);\n"
+        "    }\n"
+        "    float target_norm = 1.0f;\n"
+        "    if (s_rr_audio.normalize) {\n"
+        "        float denom = (s_rr_audio.norm_rms > 0.025f) ? s_rr_audio.norm_rms : 0.025f;\n"
+        "        target_norm = 0.145f / denom;\n"
+        "        if (target_norm < 0.25f) target_norm = 0.25f;\n"
+        "        if (target_norm > 5.00f) target_norm = 5.00f;\n"
+        "    }\n"
+        "    float target_gain = s_rr_audio.muted ? 0.0f\n"
+        "        : (target_norm * rr_audio_master_gain(s_rr_audio.master_pct) * rr_audio_game_gain(s_rr_audio.game_pct));\n"
+        "    float g0 = s_rr_audio.cur_gain;\n"
+        "    float slew = 1.0f - expf(-dt / 0.040f);\n"
+        "    float g1 = g0 + slew * (target_gain - g0);\n"
+        "    float g_step = (g1 - g0) / (float)frames;\n"
+        "    for (size_t f = 0; f < frames; ++f) {\n"
+        "        float gf = g0 + g_step * (float)f;\n"
+        "        for (int c = 0; c < channels; ++c) {\n"
+        "            size_t idx = f * (size_t)channels + (size_t)c;\n"
+        "            float y = ((float)pcm[idx] * (1.0f / 32768.0f)) * gf;\n"
+        "            float ay = fabsf(y);\n"
+        "            if (ay > 0.82f) {\n"
+        "                float ex = ay - 0.82f;\n"
+        "                float lim = 0.82f + 0.175f * (ex / (ex + 0.175f));\n"
+        "                y = (y < 0.0f) ? -lim : lim;\n"
+        "            }\n"
+        "            float sc = y * 32767.0f;\n"
+        "            long iv = (long)(sc >= 0.0f ? sc + 0.5f : sc - 0.5f);\n"
+        "            if (iv > 32767) iv = 32767;\n"
+        "            if (iv < -32768) iv = -32768;\n"
+        "            pcm[idx] = (int16_t)iv;\n"
+        "        }\n"
+        "    }\n"
+        "    s_rr_audio.cur_gain = g1;\n"
+        "}"
+    )
+
+    patched = text.replace(inc_anchor, dsp_block, 1)
+    patched = patched.replace(
+        mix_anchor,
+        "    /* Master volume & Retro Roulette full audio controller — speaker output only\n"
+        "     * (applied after the WAV tap, so paired captures stay bit-deterministic). */\n"
+        "    rr_audio_init();\n"
+        "    if (s_rr_audio.controlled) {\n"
+        "        if (realtime && s_playback_enabled)\n"
+        "            rr_audio_process_s16(s_out, psg_frames, 2, (int)s_mix_rate);\n"
+        "    } else if (s_master_vol != 256) {\n"
+        "        for (size_t i = 0; i < psg_frames * 2; i++)\n"
+        "            s_out[i] = (int16_t)((int32_t)s_out[i] * s_master_vol / 256);\n"
+        "    }",
+        1,
+    )
+    audio_c_path.write_text(patched, encoding="utf-8")
+
+
+def patch_engine_cmd_server_c(cmd_c_path: pathlib.Path) -> None:
+    text = cmd_c_path.read_text(encoding="utf-8")
+    if "/* retro-roulette-tcp-audio */" in text:
+        return
+    online_anchor = '"audio_stats", "frame_performance",'
+    cmd_anchor = '    } else if (strcmp(cmd, "ping") == 0) {'
+    if online_anchor not in text or cmd_anchor not in text:
+        raise RuntimeError(f"Could not locate audio TCP anchors in {cmd_c_path}")
+    patched = text.replace(online_anchor, '"audio", "audio_stats", "frame_performance",', 1)
+    patched = patched.replace(
+        cmd_anchor,
+        '    } else if (strcmp(cmd, "audio") == 0) {\n'
+        '        /* retro-roulette-tcp-audio */\n'
+        '        extern void audio_set_rr_controls(int master, int game, int normalize, int muted);\n'
+        '        int master = json_get_int(json, "master", -1);\n'
+        '        int game = json_get_int(json, "game", -1);\n'
+        '        int normalize = json_get_int(json, "normalize", -1);\n'
+        '        int muted = json_get_int(json, "muted", -1);\n'
+        '        audio_set_rr_controls(master, game, normalize, muted);\n'
+        '        send_ok(id);\n'
+        '    } else if (strcmp(cmd, "ping") == 0) {',
+        1,
+    )
+    cmd_c_path.write_text(patched, encoding="utf-8")
 
 
 def stage_engine_source(
@@ -855,6 +1088,7 @@ def stage_engine_source(
         engine_ref,
         "fill-window-v1",
         "savestate-rewind-gate-v1",
+        "audio-ctrl-v1",
     ]) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return
@@ -876,6 +1110,8 @@ def stage_engine_source(
 
     shutil.copytree(engine_root, staged_engine_root, ignore=ignore_entries, symlinks=False)
     patch_engine_main_c(staged_engine_root / "runner" / "main.c")
+    patch_engine_audio_c(staged_engine_root / "runner" / "audio.c")
+    patch_engine_cmd_server_c(staged_engine_root / "runner" / "cmd_server.c")
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
 
