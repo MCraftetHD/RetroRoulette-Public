@@ -79,6 +79,28 @@ void TwitchIntegration::connectAccount(const QString& clientId, const QHash<QStr
     startAuthorization();
 }
 
+/* Twitch explains itself in the response body; Qt only reports the transport.
+ * "server replied with status code 403" tells a streamer nothing, while
+ * "The broadcaster is not a partner or affiliate" tells them what to do. */
+QString TwitchIntegration::helixError(QNetworkReply* reply) const {
+    /* The caller must not have drained the body: readAll() here is what makes
+     * Twitch's message available, and Qt keeps it buffered for a failed reply. */
+    const QByteArray payload = reply->readAll();
+    QString detail;
+    const auto document = QJsonDocument::fromJson(payload);
+    if (document.isObject()) {
+        detail = document.object().value("message").toString();
+        /* EventSub puts the useful part in a nested error object. */
+        if (detail.isEmpty())
+            detail = document.object().value("error").toString();
+    }
+    if (detail.isEmpty()) detail = reply->errorString();
+    if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 403)
+        return detail + QStringLiteral(" (403: the channel is not an Affiliate or Partner, "
+                                       "or the token lacks the required scope)");
+    return detail;
+}
+
 bool TwitchIntegration::wantsChannelPoints(const QString& action) const {
     /* Bits actions are cheered, not redeemed: they must not get a custom reward,
      * or the streamer would be offering the same effect for sale twice. */
@@ -117,7 +139,11 @@ void TwitchIntegration::startAuthorization() {
     query.addQueryItem("client_id", clientId_);
     query.addQueryItem("redirect_uri", oauthRedirectUri());
     query.addQueryItem("response_type", "token");
-    query.addQueryItem("scope", "channel:manage:redemptions");
+    /* channel.cheer needs bits:read and will answer 403 without it, so the two
+     * scopes are requested together. Both are needed for any configuration that
+     * offers an effect for both currencies. */
+    query.addQueryItem("scope", QStringLiteral("%1 %2")
+        .arg(QStringLiteral("channel:manage:redemptions"), QStringLiteral("bits:read")));
     query.addQueryItem("state", oauthState_);
     query.addQueryItem("force_verify", "true");
     authorize.setQuery(query);
@@ -238,7 +264,11 @@ void TwitchIntegration::validateToken() {
         const QString error = reply->errorString();
         const QJsonArray scopes = object.value("scopes").toArray();
         bool hasManageScope = false;
-        for (const auto& scope : scopes) if (scope.toString() == "channel:manage:redemptions") hasManageScope = true;
+        hasBitsRead_ = false;
+        for (const auto& scope : scopes) {
+            if (scope.toString() == "channel:manage:redemptions") hasManageScope = true;
+            if (scope.toString() == "bits:read") hasBitsRead_ = true;
+        }
         if (reply->error() != QNetworkReply::NoError || object.value("client_id").toString() != clientId_ ||
             object.value("user_id").toString().isEmpty() || !hasManageScope) {
             setStatus("Twitch token validation failed or the channel:manage:redemptions scope was not granted: " + error);
@@ -262,7 +292,7 @@ void TwitchIntegration::loadOrCreateRewards() {
     QUrlQuery query; query.addQueryItem("broadcaster_id", broadcasterId_); url.setQuery(query);
     apiRequest("GET", url, {}, [this](QNetworkReply* reply) {
         if (reply->error() != QNetworkReply::NoError) {
-            setStatus("Could not load channel-point rewards: " + reply->errorString());
+            setStatus("Could not load channel-point rewards: " + helixError(reply));
             return;
         }
         const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
@@ -313,12 +343,19 @@ void TwitchIntegration::ensureRewardAt(int index) {
                                {"should_redemptions_skip_request_queue", false}};
         setStatus("Configuring Twitch reward: " + title + "…");
         apiRequest("PATCH", url, body, [this, effect, title, existing, index](QNetworkReply* reply) {
+            /* The error is taken before the body is parsed: helixError needs
+             * the body, and readAll() consumes it. */
+            if (reply->error() != QNetworkReply::NoError) {
+                setStatus("Could not configure " + title + ": " + helixError(reply));
+                ensureRewardAt(index + 1);
+                return;
+            }
             const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
-            if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
+            if (data.isEmpty()) {
                 /* One reward failing must not strand the rest: report it and
                  * carry on, so a channel left in a half-configured state still
                  * gets every reward it can. */
-                setStatus("Could not configure " + title + ": " + reply->errorString());
+                setStatus("Could not configure " + title + ": Twitch returned no reward.");
                 ensureRewardAt(index + 1);
                 return;
             }
@@ -334,10 +371,15 @@ void TwitchIntegration::ensureRewardAt(int index) {
         {"should_redemptions_skip_request_queue", false}};
     setStatus("Creating Twitch reward: " + title + "…");
     apiRequest("POST", url, body, [this, effect, title, index](QNetworkReply* reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus("Could not create " + title + ": " + helixError(reply));
+            ensureRewardAt(index + 1);
+            return;
+        }
         const auto object = QJsonDocument::fromJson(reply->readAll()).object();
         const auto data = object.value("data").toArray();
-        if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
-            setStatus("Could not create " + title + ": " + reply->errorString());
+        if (data.isEmpty()) {
+            setStatus("Could not create " + title + ": Twitch returned no reward.");
             ensureRewardAt(index + 1);
             return;
         }
@@ -437,24 +479,42 @@ void TwitchIntegration::subscribeToReward(const QString& sessionId, const QStrin
         {"transport", QJsonObject{{"method", "websocket"}, {"session_id", sessionId}}}};
     apiRequest("POST", url, body, [this, rewardId](QNetworkReply* reply) {
         if (reply->error() != QNetworkReply::NoError) {
-            setStatus("Could not subscribe to a Retro Roulette reward: " + reply->errorString());
+            setStatus("Could not subscribe to a Retro Roulette reward: " + helixError(reply));
             return;
         }
         subscribedRewardIds_.insert(rewardId);
-        if (subscribedRewardIds_.size() >= rewardIdByAction_.size())
-            setStatus("Connected to Twitch as @" + broadcasterName_ + " · Retro Roulette rewards are active.");
+        if (subscribedRewardIds_.size() >= rewardIdByAction_.size()) {
+            /* Say exactly what is live. Claiming "rewards are active" while the
+             * cheer subscription was skipped is how the last 403 went unnoticed
+             * until a viewer tried to buy something. */
+            const bool bitsPending = !bitsActions_.isEmpty() && !hasBitsRead_;
+            setStatus("Connected to Twitch as @" + broadcasterName_
+                + (bitsPending
+                    ? " · Channel Points rewards are active. Bits effects need bits:read: reconnect to grant it."
+                    : " · Retro Roulette rewards are active."));
+        }
     });
 }
 
 void TwitchIntegration::subscribeToCheers(const QString& sessionId) {
     if (sessionId.isEmpty() || !authorized_) return;
+    /* Without bits:read Twitch refuses this subscription with 403, and nothing
+     * the app does can change that -- the token was minted without it. Report
+     * the actual remedy once instead of attempting a request that cannot
+     * succeed. Disconnecting and reconnecting grants it, because the authorize
+     * URL now asks for both scopes. */
+    if (!hasBitsRead_) {
+        setStatus(QStringLiteral("Bits effects need the bits:read permission. "
+                                 "Press DISCONNECT, then CONNECT & CREATE REWARDS to grant it."));
+        return;
+    }
     QUrl url("https://api.twitch.tv/helix/eventsub/subscriptions");
     QJsonObject body{{"type", "channel.cheer"}, {"version", "1"},
         {"condition", QJsonObject{{"broadcaster_user_id", broadcasterId_}}},
         {"transport", QJsonObject{{"method", "websocket"}, {"session_id", sessionId}}}};
     apiRequest("POST", url, body, [this](QNetworkReply* reply) {
         if (reply->error() != QNetworkReply::NoError) {
-            setStatus("Could not subscribe to cheers: " + reply->errorString());
+            setStatus("Could not subscribe to cheers: " + helixError(reply));
             return;
         }
         cheersSubscribed_ = true;

@@ -53,6 +53,8 @@ private:
     void ensureRewardAt(int index);
     void rewardReady(const QString& action, const QString& rewardId);
     bool wantsChannelPoints(const QString& action) const;
+    /* Twitch's own explanation for a failed Helix call, falling back to Qt's. */
+    QString helixError(QNetworkReply* reply) const;
     int costFor(const QString& action) const;
     void openEventSub(const QUrl& url = QUrl());
     void handleEventSubMessage(QWebSocket* socket, const QString& message);
@@ -95,6 +97,9 @@ private:
     QSet<QString> enabled_;
     QSet<QString> bitsActions_;
     bool cheersSubscribed_ = false;
+    /* Whether the token carries bits:read. Set by validateToken, because the
+     * cheer subscription needs it and fails with 403 without it. */
+    bool hasBitsRead_ = false;
     bool disconnecting_ = false;
     bool authorized_ = false;
     QSet<QString> seenMessageIds_;
