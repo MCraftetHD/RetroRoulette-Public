@@ -75,3 +75,59 @@ The launcher matches on size and SHA-1; the gbcllr build additionally verifies S
 Three of these cartridges copy a routine into RAM and execute it there (Donkey Kong Land 2 and III at `0xFF80`, Wario Land II at `0xD800`). Static recompilation cannot reach code that only exists at run time, so their builds allow interpreter fallback at those sites; `scripts/build_gb.py` reports the split. The other three run fully native.
 
 The `sml2sixcoins` name is deliberate. gbcllr's `sml2` profile selects a qualified DX colour presentation that requires a different cartridge (a DX romhack) plus 32 hand-made save-state checkpoints; under that name the build refuses to configure without them. Under `sml2sixcoins` the cartridge builds as shipped, without the enhanced colour layer.
+
+## Building and playing a Game Boy title from the launcher
+
+Game Boy is a fourth console in the launcher, beside NES, SNES and Genesis. It
+behaves the same way from the library table: import the cartridge, press BUILD
+beside it, and launch it when the build is current. The pieces that differ from
+the other three are worth knowing.
+
+**Importing.** The ROM dialog accepts `*.gb` and `*.gbc`, and the Game Boy
+bucket is one of the console filters. A cartridge in `ROMs/finished/gb/` can
+also be picked up by SCAN FOLDER.
+
+**Building.** A Game Boy build is produced by `scripts/build_gb.py`, not by
+CMake files compiled into the launcher. The launcher stages one private
+directory per cartridge under application data and runs the helper against it,
+so a build is tied to that cartridge's SHA-256 and to the pinned engine. The
+helper's own `--result` file is what the launcher records, and the engine pin it
+reports is checked against the launcher's own: a mismatch refuses the build
+rather than recording one that runs a different engine than this launcher
+expects.
+
+A build is keyed to the engine pin plus `_GB_BUILD_REVISION` in the helper.
+Bumping either retires every Game Boy build, exactly as a SNES or Genesis patch
+revision retires those.
+
+**Playing.** gbcllr is a windowed host, so a Game Boy stage launches
+`gbcllr-run --window --rom <rom> --profile <dir>`. The profile directory
+(`…/RetroRoulette/gameboy/<game id>/`) holds the battery save, the state slots
+and `desktop.cfg`. The launcher writes only the settings it has an opinion
+about -- volume, the shortcut switch, `skip_launcher`, and the colour pass --
+and edits an existing `desktop.cfg` in place rather than replacing it, because
+the engine writes to that file too when the player changes something in its
+in-game menu.
+
+Colour is on by default: palette 1 of gbcllr's presentation options is the
+four-shade DMG green. A cartridge that is not SGB-enhanced would otherwise be
+presented untouched.
+
+**What the launcher does not do for Game Boy yet.** These are limits, not bugs
+waiting to be reported:
+
+* **No TCP debug channel.** gbcllr has none, so the launcher opens no socket
+  for a Game Boy stage and the pause, rewind-overlay and stage-overlay controls
+  that ride it are not available. A Game Boy stage therefore cannot report a
+  stage clear back to the roulette: advance it with the run's own controls.
+* **Rewind is the engine's.** gbcllr keeps a fixed 300-frame ring (five seconds
+  at 60 Hz) and steps back one frame per iteration while Backspace -- or its
+  pad shortcut -- is held, so how far back a player can go is bounded by what
+  the ring still holds. The roulette's own rewind depth setting
+  (`rewind/seconds`) is not wired to it, and the launcher's REWIND control
+  explains that rather than opening an overlay that does not exist.
+* **No invincibility cheats.** There is no Game Boy cheat table, so the
+  invincibility override is inert on these titles.
+* **Builds need SDL2 and OpenGL.** The engine's windowed host requires both, at
+  configure time. `--prefix-path` on the helper takes private installations for
+  a machine without root.

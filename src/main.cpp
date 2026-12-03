@@ -429,6 +429,32 @@ QString sonicRecompSourceRoot(const QString& title) {
     }
     return {};
 }
+/* The Game Boy engine, located the same way as the others: the source tree's
+ * third_party checkout first, then the installed layout. The launcher does not
+ * link gbcllr -- scripts/build_gb.py drives it per cartridge -- but it does need
+ * to know the engine is there before it offers a build. */
+QString gameboyRoot() {
+    QStringList candidates;
+#ifdef RR_GBCLLR_SOURCE_DIR
+    candidates << QString::fromUtf8(RR_GBCLLR_SOURCE_DIR);
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + "/gbcllr";
+    candidates << QDir::cleanPath(appDir + "/share/retro-roulette/gbcllr");
+    candidates << QDir::cleanPath(appDir + "/../share/retro-roulette/gbcllr");
+    for (const auto& candidate : candidates) {
+        if (QFileInfo::exists(candidate + "/cmake/GBCLLRGame.cmake"))
+            return QDir::cleanPath(candidate);
+    }
+    return {};
+}
+QString gameboyEngineRef() {
+#ifdef RR_GBCLLR_REF
+    return QStringLiteral(RR_GBCLLR_REF);
+#else
+    return QStringLiteral("9b106fed6022183f889e809b03bf2c0f6d462280");
+#endif
+}
 QString segagenesisrecompRootFor(const QString& title) {
     const QString gameSource = sonicRecompSourceRoot(title);
     if (!gameSource.isEmpty()) {
@@ -496,6 +522,25 @@ QString supportRoot() {
         if (QFileInfo::exists(candidate + "/cmake/retro_roulette_runner_audio.cmake")) return QDir::cleanPath(candidate);
     }
     return {};
+}
+/* Game Boy builds are produced by scripts/build_gb.py, not by C++ compiled into
+ * the launcher, so "which patches does this build contain" is answered by that
+ * script's revision plus the engine pin it stages against. Both are part of the
+ * flavour, so bumping either retires every GB build instead of launching a
+ * binary built before the change. */
+QString gameboyBuildRevision() {
+    const QString fallback = QStringLiteral("gbcllr-first-light-v1");
+    QFile helper(supportRoot() + "/scripts/build_gb.py");
+    if (!helper.open(QIODevice::ReadOnly | QIODevice::Text)) return fallback;
+    const QStringList lines = QString::fromUtf8(helper.readAll()).split(QLatin1Char('\n'));
+    for (const QString& line : lines) {
+        const int marker = line.indexOf(QStringLiteral("_GB_BUILD_REVISION"));
+        if (marker != 0) continue;
+        const int open = line.indexOf(QLatin1Char('"'));
+        const int close = line.lastIndexOf(QLatin1Char('"'));
+        if (open >= 0 && close > open) return line.mid(open + 1, close - open - 1);
+    }
+    return fallback;
 }
 bool resetBuildDirectoryIfCMakeSourceMoved(const QString& buildDir, const QString& sourceDir,
                                            QString& error) {
@@ -1499,6 +1544,9 @@ PatchDescription& patchDescription(const QString& console) {
  * src/runner_patch_scope.cpp, which carries the same per-title table and the
  * same promise: a step scoped to one title retires that title alone. */
 QString patchFingerprintFor(const rr::Game& game) {
+    /* A GB build is the engine's own compilation of the cartridge; there is no
+     * patch list to fingerprint. The flavour carries the identity instead. */
+    if (game.console == "GB") return gameboyBuildRevision();
     if (game.console == "SNES" || game.console == "Genesis") {
         const QString console = qs(game.console);
         const PatchDescription& description = patchDescription(console);
@@ -1519,6 +1567,7 @@ QString patchFingerprintFor(const rr::Game& game) {
  * is not patch-level (a launcher update, a missing build), so callers can fall
  * back to the revision text rather than claim a patch changed when none did. */
 QStringList patchRebuildReasons(const rr::Game& game) {
+    if (game.console == "GB") return {};
     const QStringList recorded = buildPatchIdentities(game);
     if (recorded.isEmpty()) return {};
     QStringList reasons;
@@ -1566,6 +1615,7 @@ QStringList buildPatchIdentities(const rr::Game& game) {
  * launcher's table, which is the best available answer for a helper too old to
  * report. */
 QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult) {
+    if (game.console == "GB") return QString();
     const QJsonObject reported =
         helperResult.value("patch_identities").toObject();
     QStringList lines;
@@ -1624,6 +1674,13 @@ QString baseBuildFlavorFor(const rr::Game& game) {
         return QStringLiteral("genesisrecomp-%1-sonic-v1-%2")
             .arg(engineRef, patchFingerprintFor(game));
     }
+    if (game.console == "GB") {
+        /* No per-title scopes yet: every GB build is produced by the same
+         * helper against the same engine pin, and the helper's revision is
+         * text in one file, so one identity is enough. */
+        return QStringLiteral("gbcllr-%1-%2")
+            .arg(gameboyEngineRef(), gameboyBuildRevision());
+    }
     /* These per-title branches predate per-title patch scopes and only name the
      * player module a title gets; `patchFingerprintFor` is what decides whether
      * a build is current. Several name titles `src/rom_catalog.cpp` does not
@@ -1665,7 +1722,7 @@ QString baseBuildFlavorFor(const rr::Game& game) {
  * game -- nativeBuildStampFor already catches a changed launcher. */
 QString buildFlavorFor(const rr::Game& game) {
     const QString base = baseBuildFlavorFor(game);
-    if (game.console == "SNES" || game.console == "Genesis") return base;
+    if (game.console == "SNES" || game.console == "Genesis" || game.console == "GB") return base;
     return base + QStringLiteral("-patches-") + patchFingerprintFor(game);
 }
 /* A native build belongs to the inputs that produced it, and the flavour alone
@@ -1708,19 +1765,21 @@ QString genesisPatchVersionNumber() {
 QString requiredRunnerVersionFor(const rr::Game& game) {
     if (game.console == "SNES") return QStringLiteral("v") + snesPatchVersionNumber();
     if (game.console == "Genesis") return QStringLiteral("v") + genesisPatchVersionNumber();
+    if (game.console == "GB") return QStringLiteral("gb-") + gameboyBuildRevision();
     return QStringLiteral("v%1").arg(kNesRunnerBuildVersion);
 }
 QString requiredRunnerSummaryText() {
-    return QStringLiteral("Required Runner: NES v%1 · SNES v%2 · Genesis v%3")
+    return QStringLiteral("Required Runner: NES v%1 · SNES v%2 · Genesis v%3 · GB %4")
         .arg(kNesRunnerBuildVersion)
-        .arg(snesPatchVersionNumber(), genesisPatchVersionNumber());
+        .arg(snesPatchVersionNumber(), genesisPatchVersionNumber(), gameboyBuildRevision());
 }
 QString nativeBuildStampFor(const rr::Game& game) {
     QCryptographicHash digest(QCryptographicHash::Sha256);
     digest.addData(QStringLiteral(RR_VERSION).toUtf8());
     const QString script = game.console == "SNES" ? QStringLiteral("scripts/build_snes.py")
                          : game.console == "Genesis" ? QStringLiteral("scripts/build_genesis.py")
-                                                     : QStringLiteral("scripts/build_bnes.py");
+                         : game.console == "GB" ? QStringLiteral("scripts/build_gb.py")
+                                                : QStringLiteral("scripts/build_bnes.py");
     QFile source(supportRoot() + "/" + script);
     if (source.open(QIODevice::ReadOnly)) digest.addData(source.readAll());
     else digest.addData("<unreadable>");
@@ -1738,7 +1797,9 @@ bool nativeBuildVersionMatches(const rr::Game& game) {
      * NES keeps the numeric gate: `kNesRunnerBuildVersion` is the deliberate
      * whole-console lever, and a player-scoped step changes that title's
      * flavour without touching it. */
-    if (game.console == "SNES" || game.console == "Genesis") return true;
+    /* GB joins them: the flavour carries the engine pin and the helper's
+     * revision, which is the whole of what a GB build contains. */
+    if (game.console == "SNES" || game.console == "Genesis" || game.console == "GB") return true;
     return game.buildVersion == ss(requiredRunnerVersionFor(game));
 }
 // Allow launching whenever the built runner's version and flavor match what
@@ -2082,6 +2143,13 @@ bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& erro
     const bool megaMan5 = game.title == "Mega Man 5";
     const bool megaMan6 = game.title == "Mega Man 6";
     const bool megaMan = megaMan1 || megaMan2 || megaMan3 || megaMan4 || megaMan5 || megaMan6;
+    /* None of these patches is a Game Boy patch. Without this guard a GB title
+     * would fall through to the NES branch below and be handed to the NES
+     * recompiler -- which is exactly the misroute this check exists to stop. */
+    if (game.console == "GB") {
+        runtimePath = QFileInfo(sourcePath).absoluteFilePath();
+        return true;
+    }
     if (!pacman && !dkClassics && !drMario && !smb && !metroid && !ghostsNgUs && !punchOut && !tmnt4 && !zelda2 && !kirby && !megaMan) {
         runtimePath = QFileInfo(sourcePath).absoluteFilePath();
         return true;
@@ -2806,6 +2874,11 @@ bool writeIniMappingSection(const QString& path, const QString& section,
 }
 
 bool prepareGamepadMappings(const rr::Game& game, const QString& executableDirectory, QString& error) {
+    /* gbcllr reads keyboard and pad bindings from its own profile, written by
+     * prepareGameboyProfile. Dropping a keybinds.ini beside it would be a file
+     * nothing reads, and writing into the build tree invites the assumption
+     * that it does. */
+    if (game.console == "GB") return true;
     if (game.console == "NES") {
         const QString path = executableDirectory + "/keybinds.ini";
         QSaveFile output(path);
@@ -2998,6 +3071,10 @@ QString invincibilityControlFilePath() {
 
 QString formatRuntimeInvincibilityHolds(const rr::Game& game, bool enabled, const QSet<QString>& titles) {
     if (!enabled) return {};
+    /* Game Boy RAM addresses are 16-bit and none of the catalogued GB titles has
+     * an invincibility spec; masking with the NES 17-bit form would silently
+     * rewrite an address if one ever did. Refuse instead of guessing. */
+    if (game.console == "GB") return {};
     const QString title = qs(game.title);
     if (!titles.contains(title)) return {};
     const auto* spec = rr::findInvincibilitySpec(game.title);
@@ -3250,6 +3327,119 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
                                    "the stage starts with them unchanged")
                                .arg(configPath),
                            "launcher", true);
+    return true;
+}
+
+/* ── Game Boy ─────────────────────────────────────────────────────────────
+ * gbcllr is a windowed host as well as a recompiler, and everything it needs
+ * to know about a session lives in a profile directory: `desktop.cfg` holds
+ * the key and pad bindings, the volume and the shortcut switch, and the same
+ * directory holds the battery save and the state slots.
+ *
+ * Retro Roulette gives each cartridge its own profile under application data,
+ * keyed by game id, so two Game Boy games never share a save. The profile is
+ * written here rather than left to the engine's own launcher because the
+ * roulette autostarts a stage: the player never sees that launcher.
+ *
+ * Only the keys this launcher actually has an opinion about are written --
+ * volume, the shortcut switch, `skip_launcher`, and the presentation pass that
+ * turns a monochrome cartridge into colour. Everything else (the key and pad
+ * bindings, the scale, the shader effects) is left to the engine's own
+ * defaults, which its DesktopConfig constructor already holds; writing a
+ * scancode table here would duplicate numbers this launcher cannot check
+ * against the engine's SDL build and would silently win over the engine's
+ * better answer.
+ *
+ * A fresh profile is only written when none exists; gbcllr rewrites this file
+ * when the player changes something in its in-game menu, and a launch must not
+ * stamp over that. An existing profile is edited line by line, so a setting the
+ * player chose that this launcher does not manage survives untouched.
+ *
+ * Two limits worth stating plainly:
+ *   * gbcllr's rewind is a fixed 300-frame ring inside the engine -- five
+ *     seconds at 60 Hz -- not rr::rewindDepthForSeconds; the roulette's depth
+ *     setting cannot lengthen it.
+ *   * Its shortcuts are Escape (close), Backspace (hold to rewind), F5 (save
+ *     state) and F8 (load state); `shortcuts 0` disables all four.
+ */
+QString gameboyProfileDirectory(const rr::Game& game) {
+    return appDataRoot() + "/gameboy/" + qs(game.id);
+}
+
+bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, QString& error) {
+    const QString profile = gameboyProfileDirectory(game);
+    if (!QDir().mkpath(profile)) {
+        error = "Could not create the Game Boy profile directory.";
+        return false;
+    }
+    const QString path = profile + "/desktop.cfg";
+    /* The roulette allows a per-game volume up to 300% because the NES and
+     * SNES runners scale digitally; gbcllr's own profile is a SDL_mixer-style
+     * 0..100 and clamps anything above 100 anyway. Clamp here so the number
+     * this launcher writes is the number the engine will use. */
+    const int volume = std::clamp(configuredGameVolumePercent(qs(game.id)), 0, 100);
+    const QString shortcuts = rewindEnabled ? QStringLiteral("1") : QStringLiteral("0");
+    QStringList lines;
+    if (QFileInfo::exists(path)) {
+        QFile existing(path);
+        if (existing.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            lines = QString::fromUtf8(existing.readAll()).split(QLatin1Char('\n'));
+            if (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
+        }
+    }
+    if (lines.isEmpty()) {
+        lines = {
+            QStringLiteral("gbcllr-desktop 1"),
+            QStringLiteral("scale 4"),
+            QStringLiteral("fullscreen 0"),
+            QStringLiteral("volume ") + QString::number(volume),
+            QStringLiteral("audio 1"),
+            QStringLiteral("linear 0"),
+            QStringLiteral("shortcuts ") + shortcuts,
+            QStringLiteral("skip_launcher 1"),
+            /* The engine boots a DMG cartridge in monochrome unless it is asked
+             * for colour, and gbcllr's own launcher is where a player would
+             * normally tick that box; the roulette autostarts, so it is set
+             * here. `enabled 1` switches the presentation layer on, `palette`
+             * picks its colourisation option and `correction` its gamma.
+             *
+             * Palette 1 is gbcllr's "DMG" entry -- the four-shade green the
+             * original hardware's LCD is remembered for. Palette 0 is "Native /
+             * authentic", which is a pass-through and therefore looks untouched
+             * on a monochrome cartridge. The player can change either in the
+             * engine's in-game menu; this file is not rewritten over that. */
+            QStringLiteral("presentation_enabled 1"),
+            QStringLiteral("presentation_palette 1"),
+            QStringLiteral("presentation_correction 0"),
+            /* No `keys` or `shortcut_keys` line on purpose. gbcllr's
+             * DesktopConfig already sets its own defaults (arrows, Z and X,
+             * Return, Right Shift) and only overrides them when the file names
+             * them, so leaving them out is both correct and immune to this
+             * launcher hardcoding a scancode that does not match the engine's
+             * build of SDL. */
+        };
+    } else {
+        auto setLine = [&lines](const QString& key, const QString& value) {
+            const QString prefix = key + QLatin1Char(' ');
+            for (QString& line : lines) {
+                if (line.startsWith(prefix)) { line = prefix + value; return; }
+            }
+            lines << prefix + value;
+        };
+        setLine(QStringLiteral("volume"), QString::number(volume));
+        setLine(QStringLiteral("shortcuts"), shortcuts);
+        setLine(QStringLiteral("skip_launcher"), QStringLiteral("1"));
+    }
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        error = "Could not open the Game Boy profile for writing.";
+        return false;
+    }
+    const QByteArray bytes = (lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8();
+    if (output.write(bytes) != bytes.size() || !output.commit()) {
+        error = "Could not save the Game Boy profile.";
+        return false;
+    }
     return true;
 }
 
@@ -4735,6 +4925,15 @@ public:
             });
             return;
         }
+        if (activeConsoleName() == QStringLiteral("GB")) {
+            /* See triggerCheatRewindSeconds: the engine owns rewind and there is
+             * no channel to ask it for one, so the button explains rather than
+             * opening an overlay that does not exist. */
+            triggerCheatRewindSeconds(5, [this](bool ok, const QString& msg) {
+                if (statusLabel_) statusLabel_->setText(ok ? msg : QStringLiteral("Rewind: ") + msg);
+            });
+            return;
+        }
         if (paused_) {
             paused_ = false;
             pendingPauseDesired_ = false;
@@ -4970,6 +5169,19 @@ public:
             syncRewindControlFile(true, 0);
             if (statusLabel_) statusLabel_->setText(QStringLiteral("Opened Genesis rewind overlay."));
             if (callback) callback(true, QStringLiteral("Opened Genesis rewind overlay."));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("GB")) {
+            /* gbcllr rewinds in place while Backspace (or its pad shortcut) is
+             * held, from a fixed 300-frame ring -- five seconds at 60 Hz. There
+             * is no depth to pass and no overlay to open, and claiming either
+             * would be a promise the engine does not keep. */
+            if (!rewindEnabled) {
+                if (callback) callback(false, QStringLiteral("Rewind is disabled (enable in 1337 menu)."));
+                return;
+            }
+            if (statusLabel_) statusLabel_->setText(QStringLiteral("Rewind · hold Backspace in the game window (5s)"));
+            if (callback) callback(true, QStringLiteral("Game Boy rewind is in the game window: hold Backspace for up to five seconds."));
             return;
         }
         if (!isNesRunnerConnected()) {
@@ -6821,7 +7033,9 @@ private:
         gameSignalTriggered_ = false;
         nextDebugRequestId_ = 1;
         startupPort_ = availableLocalPort();
-        debugConnectionEnabled_ = game.console != "SNES" && startupPort_ > 0;
+        /* gbcllr has no debug TCP channel (unlike the NES and Genesis runners),
+         * so a GB stage must not wait for a connection that cannot arrive. */
+        debugConnectionEnabled_ = game.console != "SNES" && game.console != "GB" && startupPort_ > 0;
         QString runtimeRom;
         QString runtimeRomError;
         if (!prepareRuntimeRom(game, runtimeRom, runtimeRomError)) {
@@ -6839,6 +7053,18 @@ private:
                 return;
             }
             arguments << "--config" << runnerConfig;
+        } else if (game.console == "GB") {
+            /* gbcllr takes its bindings, volume and rewind switch from a
+             * profile directory and needs to be told to open a window. The
+             * profile keeps the battery save and the state slots too, so that
+             * directory -- not the build tree -- is the session boundary. */
+            QString profileError;
+            if (!prepareGameboyProfile(game, rewindEnabled, profileError)) {
+                refuseLaunch(profileError);
+                return;
+            }
+            arguments = {QStringLiteral("--window"), QStringLiteral("--rom"), runtimeRom,
+                         QStringLiteral("--profile"), gameboyProfileDirectory(game)};
         } else {
             prepareConsoleAudioAndRewindConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds);
             if (game.console == "Genesis") {
@@ -10641,7 +10867,8 @@ private:
         static const QStringList kExtensions{
             QStringLiteral("nes"), QStringLiteral("unf"), QStringLiteral("unif"),
             QStringLiteral("sfc"), QStringLiteral("smc"),
-            QStringLiteral("bin"), QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd")
+            QStringLiteral("bin"), QStringLiteral("md"), QStringLiteral("gen"), QStringLiteral("smd"),
+            QStringLiteral("gb"), QStringLiteral("gbc")
         };
         QDirIterator it(dirPath, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
@@ -10652,7 +10879,7 @@ private:
     }
     void importRoms() {
         const auto paths = QFileDialog::getOpenFileNames(this, "Import supported ROMs", QDir::homePath(),
-            "Supported cartridge images (*.nes *.unf *.unif *.sfc *.smc *.bin *.md *.gen *.smd);;NES ROMs (*.nes *.unf *.unif);;SNES ROMs (*.sfc *.smc);;Genesis ROMs (*.bin *.md *.gen *.smd);;All files (*)");
+            "Supported cartridge images (*.nes *.unf *.unif *.sfc *.smc *.bin *.md *.gen *.smd *.gb *.gbc);;NES ROMs (*.nes *.unf *.unif);;SNES ROMs (*.sfc *.smc);;Genesis ROMs (*.bin *.md *.gen *.smd);;Game Boy ROMs (*.gb *.gbc);;All files (*)");
         if (!paths.isEmpty()) importRomPaths(paths, false);
     }
     void scanRomFolder() {
@@ -10662,7 +10889,7 @@ private:
         collectRomFilesInDirectory(folder, found);
         if (found.isEmpty()) {
             QMessageBox::information(this, "No ROM files found",
-                "No .nes, .unf, .unif, .sfc, .smc, .bin, .md, .gen, or .smd files were found inside:\n\n" + folder);
+                "No .nes, .unf, .unif, .sfc, .smc, .bin, .md, .gen, .smd, .gb, or .gbc files were found inside:\n\n" + folder);
             return;
         }
         importRomPaths(found, true);
@@ -11937,6 +12164,185 @@ private:
         (*next)();
     }
 
+    /* A Game Boy cartridge is built by scripts/build_gb.py against the pinned
+     * gbcllr engine. There is no CMake project of this launcher's own in the
+     * path: the helper stages a one-game consumer project under the private
+     * build directory, verifies the cartridge by SHA-256, configures with
+     * GAME=<slug> and compiles. It then reports the built runner and a short
+     * smoke run in a result file, which is what this launcher stores.
+     *
+     * This is deliberately its own path. Before it existed, a GB title reached
+     * the NES branch below -- `console` was never consulted there -- and the
+     * NES recompiler was handed a Game Boy image, failed at
+     * third_party/nesrecomp/runner/cyc/project.cmake, and the launcher reported
+     * it as an unsupported NES mapper. A cartridge must never be described to
+     * the player as a mapper problem when the wrong engine was asked to read it.
+     */
+    void buildNativeGameBoy(const std::string& id, bool decompileOnly,
+                            std::function<void(bool, const QString&)> onJobFinished) {
+        auto* game = findGame(id);
+        if (!game) {
+            if (onJobFinished) onJobFinished(false, QStringLiteral("Game is no longer in library."));
+            return;
+        }
+        const QString gameTitle = qs(game->title);
+        auto failBeforeStart = [this, &onJobFinished](const QString& title, const QString& message) {
+            if (!batchSummaryPending_ && !nativeBuildWorkerMode_) QMessageBox::critical(this, title, message);
+            if (onJobFinished) onJobFinished(false, message);
+        };
+        const QString helper = supportRoot() + "/scripts/build_gb.py";
+        if (supportRoot().isEmpty() || !QFileInfo::exists(helper)) {
+            failBeforeStart("Game Boy build support missing",
+                "scripts/build_gb.py could not be found. Reinstall or update Retro Roulette, then build again.");
+            return;
+        }
+        if (gameboyRoot().isEmpty()) {
+            failBeforeStart("Game Boy engine missing",
+                "The pinned gbcllr engine was not found. Run `python3 scripts/build.py --init-submodules`, "
+                "then reconfigure and rebuild.");
+            return;
+        }
+        const QString python = findPythonExecutable();
+        if (python.isEmpty()) {
+            failBeforeStart("Python 3 is required",
+                "Game Boy recompilation builds need Python 3 to stage and configure this cartridge.");
+            return;
+        }
+        const QString buildFlavor = buildFlavorFor(*game);
+        const QString buildDirKey = buildFlavorDirectoryKey(buildFlavor);
+        const QString buildDir = appDataRoot() + "/native-builds/" + qs(game->id) + "/" + buildDirKey;
+        writeDiagnosticMessage(QString("Game Boy native build directory: %1").arg(buildDir), "native-build");
+        pruneStaleNativeBuilds(qs(game->id), buildDirKey);
+        /* No resetBuildDirectoryIfCMakeSourceMoved() call here, and that is
+         * deliberate. That guard exists for the NES path, where the CMake source
+         * is one fixed framework checkout shared by every build directory, so a
+         * moved checkout leaves a cache pointing at nothing.
+         * The GB CMake source is a consumer project the helper stages *inside*
+         * this directory, and the helper re-writes it -- including its engine
+         * symlink -- on every run, so it cannot be stale. The flavour already
+         * keys the directory to the engine pin and the helper's revision. */
+        if (!QDir().mkpath(buildDir)) {
+            failBeforeStart("Could not prepare Game Boy build", "The private native-build directory could not be created.");
+            return;
+        }
+        const QString resultPath = buildDir + "/retro-roulette-build-result.json";
+        QFile::remove(resultPath);
+        QString envError;
+        const QProcessEnvironment buildEnv = windowsNativeBuildEnvironment(envError);
+        if (!envError.isEmpty()) {
+            writeDiagnosticMessage(envError, "native-build", true);
+            failBeforeStart("Build environment error", envError);
+            return;
+        }
+
+        auto* manager = ensureCompileManager();
+        const QString explanation =
+            "gbcllr recompiles this cartridge's 8-bit code into a native program, verified against its exact "
+            "SHA-256. Builds require Python 3, CMake 3.24+, Ninja, a C/C++ toolchain, and SDL2 and OpenGL "
+            "development libraries on Linux.";
+        const int tabId = manager->createTab(id, gameTitle, decompileOnly, explanation, !nativeBuildWorkerMode_);
+        auto* process = new QProcess;
+        manager->attachProcess(tabId, process);
+        auto completionSent = std::make_shared<bool>(false);
+        auto completeOnce = [completionSent, onJobFinished](bool ok, const QString& err) {
+            if (*completionSent) return;
+            *completionSent = true;
+            if (onJobFinished) onJobFinished(ok, err);
+        };
+        connect(process, &QObject::destroyed, this, [completeOnce] {
+            completeOnce(false, QStringLiteral("Build canceled."));
+        });
+        connect(process, &QProcess::readyReadStandardOutput, process, [process, manager, tabId] {
+            const QByteArray output = process->readAllStandardOutput();
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "GB build stdout");
+        });
+        connect(process, &QProcess::readyReadStandardError, process, [process, manager, tabId] {
+            const QByteArray output = process->readAllStandardError();
+            manager->appendOutput(tabId, QString::fromLocal8Bit(output));
+            writeDiagnosticOutput(output, "GB build stderr", true);
+        });
+        connect(process, &QProcess::errorOccurred, process, [manager, tabId, completeOnce](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart) return;
+            const QString message = "Could not start Python 3 for the Game Boy build.";
+            writeDiagnosticMessage(message, "build", true);
+            manager->finishTab(tabId, false, message);
+            completeOnce(false, message);
+        });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), process,
+            [this, process, manager, tabId, completeOnce, gameId = id, resultPath, decompileOnly](int code, QProcess::ExitStatus status) {
+                const QByteArray stdoutTail = process->readAllStandardOutput();
+                const QByteArray stderrTail = process->readAllStandardError();
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stdoutTail));
+                manager->appendOutput(tabId, QString::fromLocal8Bit(stderrTail));
+                writeDiagnosticOutput(stdoutTail, "GB build stdout");
+                writeDiagnosticOutput(stderrTail, "GB build stderr", true);
+                const bool ok = status == QProcess::NormalExit && code == 0;
+                writeDiagnosticMessage(QString("Game Boy build process finished: %1, exit code %2")
+                    .arg(status == QProcess::NormalExit ? QStringLiteral("normal exit") : QStringLiteral("crashed"))
+                    .arg(code), "build", !ok);
+                QFile resultFile(resultPath);
+                QJsonObject result;
+                if (ok && resultFile.open(QIODevice::ReadOnly))
+                    result = QJsonDocument::fromJson(resultFile.readAll()).object();
+                if (!ok || result.isEmpty()) {
+                    const QString message = QString("Game Boy recompilation build failed (exit %1). Check the output above for a missing tool or build error.").arg(code);
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                if (decompileOnly) {
+                    const QString generated = result.value("generated").toString();
+                    manager->finishTab(tabId, true, "Configuration complete: " + generated);
+                    if (!generated.isEmpty() && !nativeBuildWorkerMode_) QDesktopServices::openUrl(QUrl::fromLocalFile(generated));
+                    completeOnce(true, QString());
+                    return;
+                }
+                const QString executable = result.value("executable").toString();
+                auto* builtGame = findGame(gameId);
+                if (executable.isEmpty() || !QFileInfo::exists(executable) || !builtGame) {
+                    const QString message = "Build finished but the Game Boy runner could not be found.";
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                /* The helper reports the engine pin it built against. A
+                 * mismatch means the bundled script and this binary disagree,
+                 * and a build that silently uses the wrong engine is exactly
+                 * the failure this project cannot afford. */
+                const QString engineRef = result.value("engine_ref").toString();
+                if (!engineRef.isEmpty() && engineRef != gameboyEngineRef()) {
+                    const QString message = QString(
+                        "The Game Boy build helper used engine %1, but this launcher expects %2. "
+                        "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
+                        .arg(engineRef, gameboyEngineRef());
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
+                builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
+                builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
+                builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
+                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
+                builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
+                saveLibrary();
+                refreshTable();
+                manager->finishTab(tabId, true,
+                    QString("Native Game Boy build complete (%1).").arg(qs(builtGame->buildVersion)));
+                completeOnce(true, QString());
+            });
+        QStringList arguments{
+            helper,
+            "--rom", qs(game->romPath),
+            "--title", gameTitle,
+            "--projects-root", buildDir,
+            "--result", resultPath,
+        };
+        if (decompileOnly) arguments << "--generate-only";
+        process->setProcessEnvironment(buildEnv);
+        process->start(python, arguments);
+    }
+
     void buildNative(const std::string& id, bool decompileOnly,
                      std::function<void(bool, const QString&)> onJobFinished) {
         auto* game = findGame(id);
@@ -11982,6 +12388,10 @@ private:
         }
         if (game->console == "Genesis") {
             buildNativeGenesis(id, decompileOnly, std::move(onJobFinished));
+            return;
+        }
+        if (game->console == "GB") {
+            buildNativeGameBoy(id, decompileOnly, std::move(onJobFinished));
             return;
         }
         const QString project = nesrecompRoot() + "/runner/cyc/project";

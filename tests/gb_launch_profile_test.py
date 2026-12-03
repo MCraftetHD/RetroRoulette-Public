@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""The Game Boy launch path: does the launcher actually reach the GB builder?
+
+Two defects shipped together and this test exists for both:
+
+1. **`.gb` was not in the ROM picker.** The filter string went
+   ``*.nes *.unf *.unif *.sfc *.smc *.bin *.md *.gen *.smd``, so a Game Boy
+   cartridge was invisible in the import dialog. The scan-folder list and the
+   "no files found" message were missing it too, which read as "there are no
+   Game Boy ROMs here" rather than "this build cannot see them".
+
+2. **A Game Boy cartridge was dispatched to the NES recompiler.**
+   ``buildNative`` consulted ``console`` for SNES and Genesis and then fell
+   through to the NES branch for *everything else*. A GB title therefore had a
+   NESRecomp cycle project pointed at a Game Boy image, which failed at
+   ``third_party/nesrecomp/runner/cyc/project.cmake`` and surfaced to the player
+   as "This ROM may use an unsupported mapper or board" -- a true statement
+   about an NES cartridge and a lie about a Game Boy one.
+
+Both are read from the source rather than reviewed from memory, because both
+are one missing line away from coming back. The profile half of this file is
+parsed and re-implemented, not grepped: what matters is the content of
+``desktop.cfg``, and that an existing one is edited rather than overwritten.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+MAIN_CPP = (ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
+BUILD_GB = (ROOT / "scripts" / "build_gb.py").read_text(encoding="utf-8")
+
+
+def function_body(source: str, signature: str) -> str:
+    """The text of one C++ function, by brace matching from its signature."""
+    start = source.index(signature)
+    open_brace = source.index("{", start)
+    depth = 0
+    for index in range(open_brace, len(source)):
+        char = source[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_brace:index + 1]
+    raise AssertionError(f"unbalanced braces after {signature!r}")
+
+
+class RomPickerTest(unittest.TestCase):
+    """A Game Boy ROM has to be selectable before anything else can happen."""
+
+    @staticmethod
+    def default_filter() -> str:
+        """The one bucket the dialog opens on, not the whole filter string.
+
+        The Game Boy bucket could be added and still leave the dialog opening on
+        a list without `.gb` -- which is the original defect wearing a
+        different hat -- so this reads the first `;;`-separated group only.
+        """
+        body = function_body(MAIN_CPP, "void importRoms()")
+        list_start = body.index("getOpenFileNames")
+        quoted = body[list_start:].index('"')
+        text = body[list_start + quoted + 1:]
+        return text[: text.index(";;")]
+
+    def test_default_filter_offers_gb(self):
+        default = self.default_filter()
+        self.assertIn("*.gb", default)
+        self.assertIn("*.gbc", default)
+        # And still offers every format that was already there.
+        for extension in ("*.nes", "*.unf", "*.unif", "*.sfc", "*.smc",
+                          "*.bin", "*.md", "*.gen", "*.smd"):
+            with self.subTest(extension=extension):
+                self.assertIn(extension, default)
+
+    def test_filter_has_a_game_boy_bucket(self):
+        body = function_body(MAIN_CPP, "void importRoms()")
+        self.assertIn("Game Boy ROMs (*.gb *.gbc)", body)
+
+    def test_scan_folder_finds_gb(self):
+        body = function_body(MAIN_CPP, "void collectRomFilesInDirectory(")
+        self.assertIn('QStringLiteral("gb")', body)
+        self.assertIn('QStringLiteral("gbc")', body)
+
+    def test_empty_sweep_names_gb(self):
+        body = function_body(MAIN_CPP, "void scanRomFolder()")
+        self.assertIn(".gb", body)
+        self.assertIn(".gbc", body)
+
+
+class BuildDispatchTest(unittest.TestCase):
+    """`buildNative` must route GB to the GB builder and never to NES."""
+
+    def test_gb_has_its_own_branch(self):
+        body = function_body(
+            MAIN_CPP,
+            "void buildNative(const std::string& id, bool decompileOnly,")
+        self.assertIn('if (game->console == "GB")', body)
+        self.assertIn("buildNativeGameBoy(", body)
+
+    def test_gb_branch_returns_before_the_nes_project(self):
+        """Order is the whole point: the NES branch is the fallthrough."""
+        body = function_body(
+            MAIN_CPP,
+            "void buildNative(const std::string& id, bool decompileOnly,")
+        gb = body.index('if (game->console == "GB")')
+        nes = body.index('nesrecompRoot() + "/runner/cyc/project"')
+        self.assertLess(gb, nes,
+                        "the GB branch must come before the NES project lookup, "
+                        "or a Game Boy cartridge reaches NESRecomp again")
+
+    def test_gb_builder_uses_the_gb_helper(self):
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn("/scripts/build_gb.py", body)
+        self.assertIn("--projects-root", body)
+        self.assertIn("--result", body)
+        # Not "nesrecomp" as a word -- the comment above the function explains
+        # the old misroute and must be allowed to say so -- but no code that
+        # could reach the NES engine.
+        self.assertNotIn("nesrecompRoot()", body)
+        self.assertNotIn("runner/cyc", body)
+        self.assertNotIn("cycle-nes", body)
+
+    def test_gb_builder_reports_the_right_console(self):
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn("Game Boy native build directory: %1", body)
+
+    def test_gb_build_fails_loudly_without_the_engine(self):
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn("gameboyRoot()", body)
+        self.assertIn("Game Boy engine missing", body)
+
+    def test_gb_build_rejects_a_foreign_engine_pin(self):
+        """A helper pinned to another engine must not produce a build silently."""
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn('result.value("engine_ref")', body)
+        self.assertIn("gameboyEngineRef()", body)
+
+
+class LaunchPathTest(unittest.TestCase):
+    """A GB stage launches the engine's windowed host, not a runner socket."""
+
+    def test_launch_passes_window_rom_and_profile(self):
+        launch = MAIN_CPP[
+            MAIN_CPP.index('if (game.console == "GB") {\n            /* gbcllr takes its bindings'):
+            MAIN_CPP.index("QString runtimeInvincibilityHolds;")
+        ]
+        for argument in ("--window", "--rom", "--profile"):
+            with self.subTest(argument=argument):
+                self.assertIn(f'QStringLiteral("{argument}")', launch)
+        self.assertIn("prepareGameboyProfile(", launch)
+
+    def test_no_debug_socket_is_opened_for_gb(self):
+        self.assertIn(
+            'debugConnectionEnabled_ = game.console != "SNES" && game.console != "GB"',
+            MAIN_CPP)
+
+    def test_gb_needs_no_nes_keybinds_file(self):
+        body = function_body(
+            MAIN_CPP,
+            "bool prepareGamepadMappings(const rr::Game& game,")
+        head = body[: body.index('if (game.console == "NES")')]
+        self.assertIn('if (game.console == "GB") return true;', head)
+
+    def test_rewind_does_not_promise_a_depth_the_engine_lacks(self):
+        """gbcllr's ring is a fixed 300 frames; the depth control is not wired."""
+        self.assertIn("hold Backspace in the game window (5s)", MAIN_CPP)
+
+
+class FlavourTest(unittest.TestCase):
+    """A GB build must be retired when its engine pin or helper changes."""
+
+    def test_flavour_names_the_engine_pin_and_helper_revision(self):
+        body = function_body(MAIN_CPP, "QString baseBuildFlavorFor(")
+        self.assertIn('"gbcllr-%1-%2"', body)
+        self.assertIn("gameboyEngineRef()", body)
+        self.assertIn("gameboyBuildRevision()", body)
+
+    def test_nes_patch_suffix_is_not_appended_to_gb(self):
+        body = function_body(MAIN_CPP, "QString buildFlavorFor(")
+        self.assertIn('game.console == "GB"', body)
+
+    def test_helper_revision_is_read_from_the_helper(self):
+        self.assertRegex(BUILD_GB, r'(?m)^_GB_BUILD_REVISION = "[^"]+"$')
+
+
+class ProfileWriterTest(unittest.TestCase):
+    """Parse `prepareGameboyProfile` and replay its logic.
+
+    The engine owns `desktop.cfg`, so the two things that matter are that a
+    fresh file states everything the roulette has an opinion about and that an
+    existing file is edited -- a player's own bindings and palettes must survive
+    a relaunch. Reviewing that by eye is how the wrong scancodes went in once
+    already; this runs the shape of it.
+    """
+
+    GAME_VOLUME = 70
+
+    @staticmethod
+    def fresh_lines(volume: int, shortcuts: int) -> list[str]:
+        source = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        block = source[source.index("lines = {"):]
+        block = block[: block.index("};")]
+        lines = []
+        for match in re.finditer(r'QStringLiteral\("([^"]*)"\)', block):
+            lines.append(match.group(1))
+        # Two entries concatenate a value at runtime.
+        lines = [line.replace("volume ", f"volume {volume} ")
+                 if line.startswith("volume ") else line for line in lines]
+        lines = [line.replace("shortcuts ", f"shortcuts {shortcuts} ")
+                 if line.startswith("shortcuts ") else line for line in lines]
+        return [line.rstrip() for line in lines]
+
+    def test_fresh_profile_states_the_launcher_opinions(self):
+        lines = self.fresh_lines(self.GAME_VOLUME, 1)
+        joined = "\n".join(lines)
+        self.assertTrue(lines[0].startswith("gbcllr-desktop "),
+                        "gbcllr's loader does not check the header, but writing "
+                        "it keeps the file honest about its format")
+        for key in ("volume", "shortcuts", "skip_launcher"):
+            with self.subTest(key=key):
+                self.assertTrue(any(line.startswith(key + " ") for line in lines),
+                                f"{key} missing from a fresh profile")
+        self.assertIn(f"volume {self.GAME_VOLUME}", joined)
+        self.assertIn("skip_launcher 1", joined)
+
+    def test_fresh_profile_leaves_bindings_to_the_engine(self):
+        """A scancode table here cannot be checked against the engine's SDL."""
+        lines = self.fresh_lines(self.GAME_VOLUME, 1)
+        self.assertFalse(any(line.startswith("keys ") for line in lines))
+        self.assertFalse(any(line.startswith("shortcut_keys ") for line in lines))
+
+    def test_fresh_profile_enables_colour(self):
+        joined = "\n".join(self.fresh_lines(self.GAME_VOLUME, 1))
+        # Palette 1 is gbcllr's "DMG" green; palette 0 is a pass-through.
+        self.assertIn("presentation_enabled 1", joined)
+        self.assertIn("presentation_palette 1", joined)
+
+    def test_rewind_switch_follows_the_setting(self):
+        for unlock, expected in ((True, "shortcuts 1"), (False, "shortcuts 0")):
+            with self.subTest(expected=expected):
+                joined = "\n".join(self.fresh_lines(self.GAME_VOLUME, int(unlock)))
+                self.assertIn(expected, joined)
+
+    def test_existing_profile_is_edited_not_overwritten(self):
+        """The engine rewrites desktop.cfg; a launch must not stamp over it."""
+        source = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        self.assertIn("QFileInfo::exists(path)", source)
+        # The edit path must set, not replace, each managed key.
+        self.assertIn('setLine(QStringLiteral("volume")', source)
+        self.assertIn('setLine(QStringLiteral("shortcuts")', source)
+        self.assertIn('setLine(QStringLiteral("skip_launcher")', source)
+        # And it must append only keys that are absent.
+        self.assertIn("lines << prefix + value;", source)
+
+    def test_profile_is_keyed_per_cartridge(self):
+        """Two cartridges must never share a battery save."""
+        body = function_body(MAIN_CPP, "QString gameboyProfileDirectory(")
+        self.assertIn('"/gameboy/"', body)
+        self.assertIn("game.id", body)
+
+
+class InstallTest(unittest.TestCase):
+    """An installed launcher must be able to reach the GB helper and engine.
+
+    The first version of the GB support was mergeable, compiled and correct on
+    a source checkout, and useless from an install: `scripts/build_gb.py` was
+    never in the install(FILES) list, and the engine was never installed at all,
+    so `gameboyRoot()` would have returned empty on every real machine. Neither
+    a build nor a ctest run says anything about that.
+    """
+
+    def test_helper_is_installed(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        line = next(line for line in cmake.splitlines()
+                    if line.startswith("install(FILES scripts/build_snes.py"))
+        self.assertIn("scripts/build_gb.py", line)
+
+    def test_engine_is_installed(self):
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('install(DIRECTORY "${GBCLLR_SOURCE_DIR}/" '
+                      'DESTINATION share/retro-roulette/gbcllr', cmake)
+
+    def test_engine_search_paths_match_the_install_destination(self):
+        """`gameboyRoot()` looks where `install()` puts it."""
+        body = function_body(MAIN_CPP, "QString gameboyRoot()")
+        self.assertIn('"/share/retro-roulette/gbcllr"', body)
+        # And it must not search for a different engine file than the one the
+        # helper checks for, or a checkout would look absent.
+        self.assertIn('"/cmake/GBCLLRGame.cmake"', body)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

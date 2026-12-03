@@ -217,7 +217,8 @@ def write_boxart(path: pathlib.Path) -> None:
 
 
 def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
-          rom: pathlib.Path, prefix_path: list[pathlib.Path] | None = None) -> pathlib.Path:
+          rom: pathlib.Path, prefix_path: list[pathlib.Path] | None = None,
+          generate_only: bool = False) -> pathlib.Path | None:
     """Create a one-game consumer project and build it.
 
     gbcllr is driven through cmake/GBCLLRGame.cmake, which reads a games.json
@@ -316,6 +317,13 @@ def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
     if result.returncode != 0:
         raise BuildError("gbcllr configure failed:\n" + (result.stderr or result.stdout))
 
+    if generate_only:
+        # Configure is enough to prove the engine accepted the cartridge and to
+        # produce the recompiled program; the launcher's decompile-only path
+        # wants exactly that, without paying for a full compile.
+        log(f"configuring only (generate-only): {title}")
+        return None
+
     log(f"compiling {title} (this is the slow part)")
     result = subprocess.run(
         [sys.executable, "-m", "cmake", "--build", str(project / "build"), "-j",
@@ -363,7 +371,8 @@ def smoke_test(runner: pathlib.Path, rom: pathlib.Path, frames: int = 300) -> di
 
 def build_one(support_root: pathlib.Path, rom: pathlib.Path, title: str,
               build_dir: pathlib.Path,
-              prefix_path: list[pathlib.Path] | None = None) -> dict:
+              prefix_path: list[pathlib.Path] | None = None,
+              generate_only: bool = False) -> dict:
     spec = GB_TITLES.get(title)
     if spec is None:
         raise BuildError(f"unknown Game Boy title: {title}")
@@ -375,12 +384,27 @@ def build_one(support_root: pathlib.Path, rom: pathlib.Path, title: str,
             f"but {rom} is {actual}"
         )
 
-    runner = stage(support_root, build_dir, title, rom, prefix_path)
+    project = build_dir / spec["slug"]
+    runner = stage(support_root, build_dir, title, rom, prefix_path, generate_only)
+    payload = {
+        "project": str(project),
+        "generated": str(project / "build"),
+        "rom_sha256": spec["sha256"],
+        "gb_build_revision": _GB_BUILD_REVISION,
+        "engine_ref": GBCLLR_REF,
+        "cache_key": cache_key(engine_root(support_root), title),
+        "title": title,
+    }
+    if runner is None:
+        return payload
     report = smoke_test(runner, rom)
-    report["runner"] = str(runner)
-    report["title"] = title
-    report["cache_key"] = cache_key(engine_root(support_root), title)
-    return report
+    payload["executable"] = str(runner)
+    payload["smoke"] = {
+        "native": report.get("native", 0),
+        "fallback": report.get("fallback", 0),
+        "cycles": report.get("cycles", 0),
+    }
+    return payload
 
 
 def main(argv: list[str]) -> int:
@@ -391,8 +415,15 @@ def main(argv: list[str]) -> int:
                         help="the original cartridge; required unless --list")
     parser.add_argument("--title",
                         help="catalogued game title, e.g. \"Super Mario Land 2: 6 Golden Coins\"")
-    parser.add_argument("--build-dir", type=pathlib.Path,
-                        default=pathlib.Path.cwd() / "build-all" / "gb")
+    parser.add_argument("--build-dir", "--projects-root", dest="build_dir",
+                        type=pathlib.Path,
+                        default=pathlib.Path.cwd() / "build-all" / "gb",
+                        help="where to stage and build; the launcher passes one "
+                             "private directory per game")
+    parser.add_argument("--result", type=pathlib.Path,
+                        help="write a JSON build result here, for the launcher")
+    parser.add_argument("--generate-only", action="store_true",
+                        help="configure and generate the recompiled program, then stop")
     parser.add_argument("--prefix-path", type=pathlib.Path, action="append",
                         help="extra CMAKE_PREFIX_PATH entry; repeat for several "
                              "(a private ZLIB and/or SDL2 install). CMake also "
@@ -411,17 +442,25 @@ def main(argv: list[str]) -> int:
     try:
         report = build_one(args.support_root, args.rom.resolve(), args.title,
                            args.build_dir.resolve(),
-                           [q.resolve() for q in args.prefix_path] if args.prefix_path else None)
+                           [q.resolve() for q in args.prefix_path] if args.prefix_path else None,
+                           args.generate_only)
     except BuildError as error:
         print(f"[gb] error: {error}", file=sys.stderr)
         return 1
 
-    native = report.get("native", 0)
-    fallback = report.get("fallback", 0)
+    smoke = report.get("smoke") or {}
+    native = smoke.get("native", 0)
+    fallback = smoke.get("fallback", 0)
     total = native + fallback
-    share = (100.0 * native / total) if total else 0.0
-    log(f"{args.title}: {native} native, {fallback} interpreted ({share:.1f}% native)")
-    log(f"runner: {report['runner']}")
+    if total:
+        share = 100.0 * native / total
+        log(f"{args.title}: {native} native, {fallback} interpreted ({share:.1f}% native)")
+    if report.get("executable"):
+        log(f"runner: {report['executable']}")
+    if args.result:
+        args.result.parent.mkdir(parents=True, exist_ok=True)
+        args.result.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        log(f"result written to {args.result}")
     print(json.dumps(report))
     return 0
 

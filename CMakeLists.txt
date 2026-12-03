@@ -23,9 +23,10 @@ set(RR_SEGAGENESISRECOMP_REF "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b")
 set(RR_SONIC1RECOMP_REF "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
 set(RR_SONIC2RECOMP_REF "7278237add61a313dac6e9c7472252471e93b7b2")
 set(RR_SONIC3KRECOMP_REF "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
-# Game Boy engine. Only present so app-data cache keys and the submodule
-# bootstrapper agree with the gitlink; the launcher does not link it, because a
-# Game Boy build is produced per cartridge by scripts/build_gb.py.
+# Game Boy engine. The launcher does not link it -- a Game Boy build is produced
+# per cartridge by scripts/build_gb.py -- but RR_GBCLLR_REF is compiled in,
+# because the launcher keys every GB build flavour to it and refuses a build
+# from a helper pinned to a different engine.
 set(RR_GBCLLR_REF "9b106fed6022183f889e809b03bf2c0f6d462280")
 set(RR_SONIC1_ENGINE_REF "efd2c20fb5e2a3a10fce00906df39a25037de9d0")
 set(RR_SONIC2_ENGINE_REF "7f364512879d9a13e63c1bcc7611cf907d57e9a0")
@@ -150,6 +151,7 @@ target_compile_definitions(retro-roulette PRIVATE
   RR_SONIC2_ENGINE_REF="${RR_SONIC2_ENGINE_REF}"
   RR_SONIC3K_ENGINE_REF="${RR_SONIC3K_ENGINE_REF}"
   RR_GENESIS_PATCH_REVISION="${RR_GENESIS_PATCH_REVISION}"
+  RR_GBCLLR_REF="${RR_GBCLLR_REF}"
 )
 
 if(MSVC)
@@ -198,6 +200,11 @@ if(BUILD_TESTING)
     # a pixelate.
     add_test(NAME viewer-effects
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer_effects_test.py)
+    # Game Boy reachability: `.gb` must be in the ROM picker, and a GB cartridge
+    # must reach scripts/build_gb.py instead of the NES recompiler. Both defects
+    # shipped together once and neither is visible from a successful build.
+    add_test(NAME gb-launch-profile
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gb_launch_profile_test.py)
   endif()
 endif()
 
@@ -242,6 +249,21 @@ install(DIRECTORY "${SEGAGENESISRECOMP_SOURCE_DIR}/" DESTINATION share/retro-rou
   PATTERN "*.gen" EXCLUDE
   PATTERN "*.smd" EXCLUDE
 )
+# Game Boy projects are staged per cartridge in app data by scripts/build_gb.py,
+# the same way SNES projects are. The engine's own submodules are part of the
+# build, so they ship with it; its git metadata, docs and test trees do not.
+if(EXISTS "${GBCLLR_SOURCE_DIR}/cmake/GBCLLRGame.cmake")
+  install(DIRECTORY "${GBCLLR_SOURCE_DIR}/" DESTINATION share/retro-roulette/gbcllr COMPONENT RuntimeSupport
+    PATTERN ".git" EXCLUDE
+    PATTERN ".github" EXCLUDE
+    PATTERN "docs" EXCLUDE
+    PATTERN "tests" EXCLUDE
+    PATTERN "__pycache__" EXCLUDE
+    PATTERN "*.pyc" EXCLUDE
+    PATTERN "*.gb" EXCLUDE
+    PATTERN "*.gbc" EXCLUDE
+  )
+endif()
 foreach(_genesis_game_spec
   "sonicthehedgehogrecomp:${SONIC1RECOMP_SOURCE_DIR}"
   "sonicthehedgehog2recomp:${SONIC2RECOMP_SOURCE_DIR}"
@@ -263,4 +285,4 @@ foreach(_genesis_game_spec
     PATTERN "*.smd" EXCLUDE
   )
 endforeach()
-install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/patch_scope.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
+install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/build_gb.py scripts/patch_scope.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)

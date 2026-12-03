@@ -439,11 +439,21 @@ class LauncherSourceTests(unittest.TestCase):
         self.assertIn('QStringLiteral("-patches-")', source)
 
     def test_the_console_wide_revision_is_not_a_gate_for_snes_or_genesis(self):
-        """Keeping it would restore "one bump retires everything"."""
+        """Keeping it would restore "one bump retires everything".
+
+        The check names the consoles it covers, because SNES and Genesis are not
+        the only ones whose flavour is authoritative: a Game Boy build carries
+        its engine pin and helper revision in the flavour too, and gating it on
+        a version string would be the same mistake in a fourth place. Matching
+        the literal ``return true;`` after that exact condition is what makes the
+        assertion about the gate rather than about how many consoles the line
+        happens to list.
+        """
         source = self.source()
-        self.assertIn(
-            'if (game.console == "SNES" || game.console == "Genesis") return true;',
-            source)
+        self.assertRegex(
+            source,
+            r'if \(game\.console == "SNES" \|\| game\.console == "Genesis"'
+            r'(?: \|\| game\.console == "GB")?\) return true;')
 
     def test_the_nes_build_path_does_not_reference_a_missing_result(self):
         """The NES completion lambda has no helper result payload."""

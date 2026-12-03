@@ -1771,6 +1771,22 @@ int main() {
             check(mainCpp.find("RR_AUDIO_MUTE") != std::string::npos);
             check(mainCpp.find("audio-v2") != std::string::npos);
 
+            /* Game Boy routing. These four assertions exist because a Game Boy
+             * cartridge once reached the NES recompiler, and the launcher told
+             * the player it was an unsupported mapper: `buildNative` consulted
+             * `console` for SNES and Genesis and then fell through to NES for
+             * everything else. Each string below is the dispatch that stops it. */
+            check(mainCpp.find("if (game->console == \"GB\") {") != std::string::npos);
+            check(mainCpp.find("void buildNativeGameBoy(") != std::string::npos);
+            check(mainCpp.find("Game Boy native build directory: %1") != std::string::npos);
+            check(mainCpp.find("scripts/build_gb.py") != std::string::npos);
+            /* The picker must offer .gb, or a Game Boy ROM is invisible before
+             * any of the above can run. */
+            check(mainCpp.find("*.gb *.gbc") != std::string::npos);
+            /* And a GB stage must not wait for a debug socket the engine does
+             * not open. */
+            check(mainCpp.find("game.console != \"SNES\" && game.console != \"GB\"") != std::string::npos);
+
             // Raster mid-frame CGRAM + V=0 HDMAEN baseline & JB warp regression checks.
             check(buildSnes.find("def patch_framework_raster_cgram_and_hdma(") != std::string::npos);
             check(buildSnes.find("patch_framework_raster_cgram_and_hdma(temporary)") != std::string::npos);
@@ -1873,7 +1889,7 @@ int main() {
             check(mainCpp.find("buildPatchIdentities") != std::string::npos);
             // And it must not keep the console-wide revision as a gate, or the
             // per-title fingerprint would be undone by the version check.
-            check(mainCpp.find("if (game.console == \"SNES\" || game.console == \"Genesis\") return true;") != std::string::npos);
+            check(mainCpp.find("if (game.console == \"SNES\" || game.console == \"Genesis\" || game.console == \"GB\") return true;") != std::string::npos);
             check(buildGenesis.find("rr_genesis_invinc_tick()") != std::string::npos);
             const std::string rewindPatch = readSource("src/runner_rewind_patch.cpp");
             check(rewindPatch.find("RR_REWIND_UNLOCKED") != std::string::npos);
