@@ -75,8 +75,22 @@ _PATCH_LABELS = {
 }
 
 
-def _genesis_registry(ref: str = "") -> "patch_scope.Registry":
+def _genesis_registry(ref: str = "",
+                      per_title_refs: dict[str, str] | None = None
+                      ) -> "patch_scope.Registry":
+    """One ``Registry`` for Genesis.
+
+    ``ref`` is the engine commit every title would use. Genesis does not work
+    that way: each title is staged from its own engine pin
+    (``RR_SONIC1_ENGINE_REF``, ``RR_SONIC2_ENGINE_REF``, ``RR_SONIC3K_ENGINE_REF``),
+    and that pin is part of the title's fingerprint. ``per_title_refs`` is how
+    the launcher hands those over -- see ``--describe`` below. Without it every
+    title fingerprints against one ref, which is what made the launcher and the
+    helper disagree on every Sonic build.
+    """
     registry = patch_scope.Registry("Genesis", ref, _GENESIS_PATCH_REVISION)
+    if per_title_refs:
+        registry.set_title_refs(per_title_refs)
     for name in ("stage_game_source", "patch_engine_main_c", "patch_engine_audio_c",
                  "patch_engine_cmd_server_c", "patch_spec_file",
                  "patch_kis2_resources", "patch_cmake_file"):
@@ -1315,13 +1329,29 @@ def main() -> int:
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--describe", action="store_true",
                         help="print per-title patch scopes and fingerprints as JSON")
+    parser.add_argument("--engine-refs", action="append", default=[], metavar="TITLE=REF",
+                        help="per-title engine pin, repeatable; required for the "
+                             "fingerprints to match what a build reports")
     args = parser.parse_args()
 
     if sys.version_info < (3, 10):
         raise RuntimeError("Genesis recompilation builds need Python 3.10 or newer.")
     if args.describe:
-        print(json.dumps(_genesis_registry(args.engine_ref or "unpinned")
-                         .describe(GENESIS_TITLES), indent=2))
+        per_title: dict[str, str] = {}
+        for pair in args.engine_refs:
+            title, _, ref = pair.partition("=")
+            if not title or not ref:
+                raise RuntimeError(
+                    f"--engine-refs expects TITLE=REF, got {pair!r}")
+            per_title[title.strip()] = ref.strip()
+        unknown = sorted(set(per_title) - set(GENESIS_TITLES))
+        if unknown:
+            raise RuntimeError(
+                "--engine-refs names titles this helper cannot build: "
+                + ", ".join(unknown))
+        print(json.dumps(
+            _genesis_registry(args.engine_ref or "unpinned", per_title)
+            .describe(GENESIS_TITLES), indent=2))
         return 0
     if args.title not in _GAME_CONFIGS:
         raise RuntimeError(f"Unsupported Genesis game title: {args.title}")

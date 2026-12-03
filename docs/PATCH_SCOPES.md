@@ -120,7 +120,13 @@ The risks and their guards:
 * **A helper and launcher that disagree** produce a build the launcher would
   refuse anyway: both helpers report their fingerprint in the result JSON, and
   the launcher refuses to record a build whose fingerprint it does not expect,
-  saying which one it got.
+  saying which one it got. That guard is only useful if the two agree, so the
+  argv matters: **Genesis has one engine pin per title**, and the launcher has
+  to describe each title with its own pin (`--engine-refs TITLE=REF`, one per
+  title). Describing all four titles with the single console-wide pin made the
+  expectation differ from every build's report, and the guard then refused four
+  correct builds. `tests/patch_scope_test.py` compares the two paths title by
+  title and pins the argv itself.
 
 ## What the launcher shows
 

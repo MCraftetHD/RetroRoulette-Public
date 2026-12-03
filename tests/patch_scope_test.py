@@ -449,6 +449,140 @@ class LauncherSourceTests(unittest.TestCase):
                          "the NES path has no `result` in scope")
 
 
+class LauncherAgreementTests(unittest.TestCase):
+    """The launcher's expectation must equal what a build reports.
+
+    This is the failure that made every Genesis build refuse to be recorded: the
+    launcher asked each helper for its fingerprints, but passed one console-wide
+    engine pin to Genesis, whose titles are each staged from their own pin. The
+    launcher and the helper then disagreed on every Sonic title, and the guard
+    that exists to stop a stale binary would not let a correct one be saved
+    either.
+
+    So the test reconstructs *the launcher's* argv -- including the per-title
+    ``--engine-refs`` a Genesis describe needs -- and compares its answer with
+    what the build helper reports for the same title. Two code paths producing
+    one number is the property; a compile check cannot see it.
+    """
+
+    # src/main.cpp's genesisTitles() + genesisEngineRefFor(), read from source so
+    # the test notices if either list drifts.
+    def launcher_genesis_refs(self) -> list[tuple[str, str]]:
+        import re  # noqa: PLC0415
+
+        main = (pathlib.Path(__file__).resolve().parent.parent
+                / "src" / "main.cpp").read_text(encoding="utf-8")
+        titles_block = main[main.index("QStringList genesisTitles() {"):
+                            main.index("QString genesisEngineRefFor(const QString& title) {")]
+        titles = re.findall(r'QStringLiteral\("((?:[^"\\]|\\.)*)"\)', titles_block)
+        refs = {}
+        ref_fn = main[main.index("QString genesisEngineRefFor(const QString& title) {"):]
+        ref_fn = ref_fn[:ref_fn.index("\n}\n")]
+        # Each branch: an if-chain naming one or more titles then a ref macro.
+        for chunk in re.split(r'\n    if \(', ref_fn)[1:]:
+            named = re.findall(r'title == QStringLiteral\("((?:[^"\\]|\\.)*)"\)', chunk)
+            macro = re.search(r'return QStringLiteral\((RR_[A-Z0-9_]+)\)', chunk)
+            fallback = re.search(r'return QStringLiteral\("([0-9a-f]{40})"\)', chunk)
+            if not named:
+                continue
+            value = ("macro", macro.group(1)) if macro else ("literal", fallback.group(1))
+            for title in named:
+                refs[title] = value
+        self.assertTrue(titles, "could not read genesisTitles() from main.cpp")
+        self.assertTrue(refs, "could not read genesisEngineRefFor() from main.cpp")
+        return [(title, refs[title]) for title in titles]
+
+    def cmake_setting(self, name: str) -> str:
+        import re  # noqa: PLC0415
+
+        cmake = (pathlib.Path(__file__).resolve().parent.parent
+                 / "CMakeLists.txt").read_text(encoding="utf-8")
+        found = re.search(rf'set\({name} "([0-9a-f]{{40}})"\)', cmake)
+        self.assertIsNotNone(found, f"{name} is not pinned in CMakeLists.txt")
+        return found.group(1)
+
+    def resolved_ref(self, key) -> str:
+        kind, value = key
+        return value if kind == "literal" else self.cmake_setting(value)
+
+    def test_the_launcher_and_the_build_helper_agree_on_every_genesis_title(self):
+        import build_genesis  # noqa: PLC0415
+
+        refs = self.launcher_genesis_refs()
+        arguments = [sys.executable, str(SCRIPTS / "build_genesis.py"), "--describe"]
+        for title, key in refs:
+            arguments += ["--engine-refs", f"{title}={self.resolved_ref(key)}"]
+        described = json.loads(subprocess.run(arguments, capture_output=True,
+                                              text=True, check=True, timeout=300).stdout)
+
+        for title, key in refs:
+            with self.subTest(title=title):
+                # What the launcher expects.
+                expected = described["games"][title]["fingerprint"]
+                # What a real build reports: the helper fingerprints with the
+                # single --engine-ref it was actually given.
+                reported = json.loads(subprocess.run(
+                    [sys.executable, str(SCRIPTS / "build_genesis.py"), "--describe",
+                     "--engine-ref", self.resolved_ref(key)],
+                    capture_output=True, text=True, check=True, timeout=300).stdout
+                )["games"][title]["fingerprint"]
+                self.assertEqual(expected, reported,
+                                 f"{title}: launcher and build helper disagree")
+
+    def test_the_launcher_passes_per_title_refs_for_genesis(self):
+        """The agreement test above is only as good as this argv being real.
+
+        Reconstructing the argv in a test proves the *helper* agrees with a
+        correctly-formed request; it cannot see the launcher sending a different
+        one, which is exactly how this broke. So pin the argv itself: Genesis
+        describe must send one ``--engine-refs`` per title and must not fall
+        back to the single console-wide ``--engine-ref``.
+        """
+        main = (pathlib.Path(__file__).resolve().parent.parent
+                / "src" / "main.cpp").read_text(encoding="utf-8")
+        body = main[main.index("PatchDescription& patchDescription(const QString& console) {"):]
+        body = body[:body.index("\n}\n")]
+        self.assertIn("--engine-refs", body,
+                      "Genesis describe must send per-title engine pins")
+        self.assertNotIn('"--engine-ref"', body,
+                         "Genesis describe must not send one console-wide pin: "
+                         "each title is staged from its own")
+        # It must drive the argument list from the title list, not a literal.
+        self.assertIn("genesisTitles()", body)
+        self.assertIn("genesisEngineRefFor(title)", body)
+
+    def test_the_launcher_title_list_matches_the_helpers(self):
+        import build_genesis  # noqa: PLC0415
+
+        described_titles = [title for title, _ in self.launcher_genesis_refs()]
+        self.assertEqual(described_titles, list(build_genesis.GENESIS_TITLES),
+                         "genesisTitles() in main.cpp drifted from the helper")
+
+    def test_snes_needs_no_per_title_ref(self):
+        """Every SNES title shares one framework pin, so one ref is right there."""
+        import build_snes  # noqa: PLC0415
+
+        described = json.loads(subprocess.run(
+            [sys.executable, str(SCRIPTS / "build_snes.py"), "--describe",
+             "--framework-ref", "80a41241e39bfffd384506fbe7ca65b386e03050"],
+            capture_output=True, text=True, check=True, timeout=300).stdout)
+        for title, game in described["games"].items():
+            with self.subTest(title=title):
+                self.assertEqual(game["ref"], "80a41241e39bfffd384506fbe7ca65b386e03050")
+
+    def test_genesis_titles_name_unique_engine_pins_where_they_should(self):
+        """Sonic 2's pin must not be reused by Sonic 3, or a fix would not move it."""
+        refs = dict(self.launcher_genesis_refs())
+        resolved = {title: self.resolved_ref(key) for title, key in refs.items()}
+        self.assertNotEqual(resolved["Knuckles in Sonic 2"],
+                            resolved["Sonic 3 & Knuckles"])
+        self.assertNotEqual(resolved["Sonic the Hedgehog"],
+                            resolved["Sonic 3 & Knuckles"])
+        # Sonic 3 and S3&K really do share one engine pin; that is upstream's choice.
+        self.assertEqual(resolved["Sonic 3 & Knuckles"],
+                         resolved["Sonic the Hedgehog 3"])
+
+
 class ShippedHelperTests(unittest.TestCase):
     """The real helpers must expose the registry, or none of the above ships."""
 
