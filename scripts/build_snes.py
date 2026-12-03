@@ -11911,6 +11911,25 @@ def main() -> int:
     def scaffold_project() -> None:
         if project.exists():
             raise RuntimeError(f"Refusing to overwrite an incomplete project directory: {project}")
+        # Tell the wizard which interpreter to use instead of letting it
+        # re-detect. Its own loop is
+        #     for p in python3 python; do "$p" -c ... >/dev/null 2>&1; ...
+        # which tests exit status only. On Windows, Git Bash resolves `python3`
+        # to the Microsoft Store App Execution Alias at
+        # %LOCALAPPDATA%\Microsoft\WindowsApps\python3 -- a file that exists and
+        # cannot execute. The loop moves past it and leaves PYTHON pointing at
+        # the stub, so the failure surfaces hundreds of lines later and in the
+        # wrong place:
+        #     setup_project.sh: line 678: .../WindowsApps/python3:
+        #     Permission denied
+        # at the first fill() call, long after the ROM probe (which ran fine)
+        # made it look like Python worked. Hand it the interpreter we already
+        # verified, so there is nothing left to guess about.
+        wizard_env = dict(os.environ)
+        # tool_path for the same reason CMake gets it: Git Bash is an MSYS
+        # program, and a backslash path handed to it as a command is parsed as
+        # escapes rather than as a path.
+        wizard_env["PYTHON"] = tool_path(sys.executable)
         run([
             bash,
             tool_path(wizard),
@@ -11927,7 +11946,7 @@ def main() -> int:
             "--no-generate",
             "--no-build",
             "--yes",
-        ], projects_root)
+        ], projects_root, wizard_env)
         marker.write_text(rom_digest + "\n", encoding="ascii")
 
     if not marker.is_file() or marker.read_text(encoding="ascii").strip().lower() != rom_digest:
