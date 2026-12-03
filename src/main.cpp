@@ -2368,15 +2368,6 @@ QString controllerMappingValue(const QString& console, const QString& action) {
     const QString key = QStringLiteral("controller/") + console.toLower() + QStringLiteral("/") + action;
     return QSettings().value(key, defaultControllerMappingValue(console, action)).toString();
 }
-bool configuredRewindEnabled() {
-    QSettings settings;
-    if (!settings.contains(QStringLiteral("rewind/secretMenuDefaultOffMigrated"))) {
-        settings.setValue(QStringLiteral("rewind/enabled"), false);
-        settings.setValue(QStringLiteral("rewind/secretMenuDefaultOffMigrated"), true);
-        settings.sync();
-    }
-    return settings.value(QStringLiteral("rewind/enabled"), false).toBool();
-}
 bool configuredAutoAdvanceEnabled() {
     QSettings settings;
     if (!settings.contains(QStringLiteral("experimental/autoAdvanceDefaultOnMigrated"))) {
@@ -2649,6 +2640,47 @@ bool writeLiveAudioControlFile(int masterPercent, int gamePercent, bool normaliz
         .arg(muted ? 1 : 0)
         .arg(gameId)
         .toUtf8();
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
+QString invincibilityControlFilePath() {
+    const QString root = appDataRoot();
+    QDir().mkpath(root);
+    return root + QStringLiteral("/invincibility-live.cfg");
+}
+
+QString formatRuntimeInvincibilityHolds(const rr::Game& game, bool enabled, const QSet<QString>& titles) {
+    if (!enabled) return {};
+    const QString title = qs(game.title);
+    if (!titles.contains(title)) return {};
+    const auto* spec = rr::findInvincibilitySpec(game.title);
+    if (!spec || spec->console != game.console) return {};
+    const auto cheats = rr::invincibilityCheatsForStage(game.title);
+    QStringList parts;
+    for (const auto& cheat : cheats) {
+        const uint32_t addr = (game.console == "Genesis")
+            ? (static_cast<uint32_t>(cheat.address) & 0xFFFFu)
+            : (static_cast<uint32_t>(cheat.address) & 0x1FFFFu);
+        parts.push_back(QString("%1:%2")
+            .arg(addr, 4, 16, QLatin1Char('0'))
+            .arg(static_cast<unsigned>(cheat.value), 2, 16, QLatin1Char('0')));
+    }
+    return parts.join(QLatin1Char(','));
+}
+
+bool writeLiveInvincibilityControlFile(const QString& holds) {
+    static std::atomic<qint64> nextSeq{QDateTime::currentMSecsSinceEpoch()};
+    const qint64 seq = nextSeq.fetch_add(1, std::memory_order_relaxed);
+    const QString path = invincibilityControlFilePath();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QByteArray payload = QStringLiteral("seq=%1\nholds=%2\n").arg(seq).arg(holds).toUtf8();
     if (file.write(payload) != payload.size()) {
         file.cancelWriting();
         return false;
@@ -4129,7 +4161,7 @@ public:
     bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
         if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
             games_.at(stages_.at(stage_).gameIndex).console != "NES" ||
-            !configuredRewindEnabled() || !runnerConnected_ ||
+            !rewindUnlocked_ || !runnerConnected_ ||
             startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running ||
             rewindRequestId_ > 0) return false;
         rewindCompletion_ = std::move(completion);
@@ -4143,6 +4175,9 @@ public:
         });
         statusLabel_->setText(QString("Twitch reward · rewinding up to %1 seconds…").arg(seconds));
         return true;
+    }
+    void setRewindUnlocked(bool unlocked) {
+        rewindUnlocked_ = unlocked;
     }
     void setSavestatesUnlocked(bool unlocked) {
         savestatesUnlocked_ = unlocked;
@@ -4269,14 +4304,32 @@ public:
     void setInvincibilityOverride(bool enabled, const QSet<QString>& titles) {
         invincibilityEnabled_ = enabled;
         invincibilityTitles_ = titles;
-        if (stage_ >= stages_.size() || !runnerConnected_ ||
-            startupSocket_.state() != QAbstractSocket::ConnectedState ||
-            process_.state() != QProcess::Running) {
+        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
             return;
         }
         const auto& stage = stages_.at(stage_);
         const auto& game = games_.at(stage.gameIndex);
-        if (game.console != "NES") return;
+        if (game.console == "SNES" || game.console == "Genesis") {
+            const QString holds = formatRuntimeInvincibilityHolds(game, invincibilityEnabled_, invincibilityTitles_);
+            writeLiveInvincibilityControlFile(holds);
+            if (!holds.isEmpty()) {
+                writeDiagnosticMessage(QStringLiteral("Invincibility override active for %1 (%2)")
+                    .arg(qs(game.title), holds));
+                if (statusLabel_ && !statusLabel_->text().contains(QStringLiteral("INVINCIBLE"))) {
+                    statusLabel_->setText(statusLabel_->text() + QStringLiteral(" · INVINCIBLE"));
+                }
+            } else {
+                if (statusLabel_) {
+                    statusLabel_->setText(statusLabel_->text().replace(QStringLiteral(" · INVINCIBLE"), QString()));
+                }
+                writeDiagnosticMessage(QStringLiteral("Invincibility override disabled for %1").arg(qs(game.title)));
+            }
+            return;
+        }
+        if (game.console != "NES" || !runnerConnected_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) {
+            return;
+        }
         const bool shouldHold = invincibilityEnabled_ && invincibilityTitles_.contains(qs(game.title));
         if (shouldHold) {
             clearActiveInvincibilityHolds();
@@ -6173,7 +6226,7 @@ private:
             return;
         }
         QStringList arguments{runtimeRom};
-        const bool rewindEnabled = configuredRewindEnabled();
+        const bool rewindEnabled = rewindUnlocked_;
         const int rewindSeconds = configuredRewindSeconds();
         if (game.console == "NES") {
             QString runnerConfig;
@@ -6245,6 +6298,17 @@ private:
             gameEnvironment.insert(QStringLiteral("RR_AUDIO_NORMALIZE"), audioNormalize ? QStringLiteral("1") : QStringLiteral("0"));
             gameEnvironment.insert(QStringLiteral("RR_AUDIO_MUTE"), audioMuted ? QStringLiteral("1") : QStringLiteral("0"));
             gameEnvironment.insert(QStringLiteral("RR_AUDIO_CONTROL_FILE"), audioControlFilePath());
+        }
+        QString runtimeInvincibilityHolds;
+        if (game.console == "SNES" || game.console == "Genesis") {
+            runtimeInvincibilityHolds = formatRuntimeInvincibilityHolds(game, invincibilityEnabled_, invincibilityTitles_);
+            writeLiveInvincibilityControlFile(runtimeInvincibilityHolds);
+            gameEnvironment.insert(QStringLiteral("RR_INVINCIBILITY_HOLDS"), runtimeInvincibilityHolds);
+            gameEnvironment.insert(QStringLiteral("RR_INVINCIBILITY_CONTROL_FILE"), invincibilityControlFilePath());
+            if (!runtimeInvincibilityHolds.isEmpty()) {
+                writeDiagnosticMessage(QStringLiteral("Invincibility override active for %1 (%2)")
+                    .arg(qs(game.title), runtimeInvincibilityHolds));
+            }
         }
         if (verboseLogging) {
             gameEnvironment.insert(QStringLiteral("RR_VERBOSE"), QStringLiteral("1"));
@@ -6543,9 +6607,13 @@ private:
         gameWindowTrackTimer_.setInterval(50);
         gameWindowTrackTimer_.start();
 #endif
-        statusLabel_->setText(debugConnectionEnabled_ ? "Starting game · connecting state helper…" : "Starting native game…");
+        statusLabel_->setText((debugConnectionEnabled_
+            ? QStringLiteral("Starting game · connecting state helper…")
+            : QStringLiteral("Starting native game…")) +
+            (runtimeInvincibilityHolds.isEmpty() ? QString() : QStringLiteral(" · INVINCIBLE")));
     }
     void stopGame() {
+        writeLiveInvincibilityControlFile(QString());
         setRunClockActive(false);
         if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
         if (zelda2CompletionMonitoring_ || kirbyCompletionMonitoring_ || megaManCompletionMonitoring_) sendStageOverlay(false);
@@ -6949,6 +7017,7 @@ private:
     int zelda2Enemy0Hp_ = 0;
     int zelda2Enemy5State_ = 0;
     rr::Zelda2ClearDetector zelda2ClearDetector_;
+    bool rewindUnlocked_ = false;
     bool savestatesUnlocked_ = false;
     bool invincibilityEnabled_ = false;
     QSet<QString> invincibilityTitles_;
@@ -8464,11 +8533,14 @@ private:
             maxSimultaneousBuilds_ = settings.value("library/nativeBuildMode", 0).toInt() == 1 ? 2 : 1;
         }
         hideMissingGames_ = settings.value("library/hideMissingGames", false).toBool();
-        // Invincibility and save-state unlocks are session-only and must never
-        // persist across launches. Purge any legacy QSettings keys on startup.
+        // Invincibility, rewind, and save-state unlocks are session-only and must
+        // never persist across launches. Purge any legacy QSettings keys on startup.
+        settings.remove("rewind/enabled");
+        settings.remove("rewind/secretMenuDefaultOffMigrated");
         settings.remove("cheats/invincibilityEnabled");
         settings.remove("cheats/invincibilityCustomized");
         settings.remove("cheats/invincibilityGames");
+        rewindUnlocked_ = false;
         savestatesUnlocked_ = false;
         invincibilityEnabled_ = false;
         invincibilityCustomized_ = false;
@@ -12621,6 +12693,7 @@ private:
     void attachActiveRun(RunWindow* run, bool allowPlayAgain = true) {
         run->setAttribute(Qt::WA_DeleteOnClose);
         activeRun_ = run;
+        run->setRewindUnlocked(rewindUnlocked_);
         run->setSavestatesUnlocked(savestatesUnlocked_);
         run->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
         run->onOpenCheatMenu = [this] { openSecretInvincibilityDialog(); };
@@ -12763,8 +12836,8 @@ private:
         rewindHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
         rewindBoxLayout->addWidget(rewindHeader);
 
-        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (NES, SNES & Genesis · applies on next game launch)");
-        rewindEnableCheck->setChecked(configuredRewindEnabled());
+        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (this session · NES, SNES & Genesis · applies on next game launch)");
+        rewindEnableCheck->setChecked(rewindUnlocked_);
         rewindEnableCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
         rewindBoxLayout->addWidget(rewindEnableCheck);
 
@@ -12792,7 +12865,7 @@ private:
         rewindDepthRow->addWidget(rewindSpin);
         rewindBoxLayout->addLayout(rewindDepthRow);
 
-        auto* rewindHint = new QLabel("Both rewind and save states are locked by default. Save states reset to locked when Retro Roulette closes (checkpoint resumes stay automatic). Live NES rewind buttons:");
+        auto* rewindHint = new QLabel("Both rewind and save states are locked by default and reset to locked when Retro Roulette closes (checkpoint resumes stay automatic). Live NES rewind buttons:");
         rewindHint->setWordWrap(true);
         rewindHint->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
         rewindBoxLayout->addWidget(rewindHint);
@@ -12852,7 +12925,7 @@ private:
         forceClearBtn->setEnabled(hasActiveRun);
         auto* reapplyInvincBtn = new QPushButton("RE-APPLY INVINCIBILITY");
         reapplyInvincBtn->setObjectName("secondary");
-        reapplyInvincBtn->setEnabled(nesConnected);
+        reapplyInvincBtn->setEnabled(hasActiveRun);
         quickCheatRow->addWidget(listHoldsBtn);
         quickCheatRow->addWidget(unholdAllBtn);
         quickCheatRow->addWidget(forceClearBtn);
@@ -13085,6 +13158,7 @@ private:
 
         connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
         connect(saveBtn, &QPushButton::clicked, &dialog, [this, &dialog, rewindEnableCheck, savestateUnlockCheck, rewindSpin, masterToggle, &rows] {
+            rewindUnlocked_ = rewindEnableCheck->isChecked();
             savestatesUnlocked_ = savestateUnlockCheck->isChecked();
             invincibilityEnabled_ = masterToggle->isChecked();
             invincibilityCustomized_ = true;
@@ -13097,20 +13171,21 @@ private:
                 }
             }
             QSettings settings;
-            settings.setValue("rewind/enabled", rewindEnableCheck->isChecked());
+            settings.remove("rewind/enabled");
+            settings.remove("rewind/secretMenuDefaultOffMigrated");
             settings.setValue("rewind/seconds", rr::clampRewindSeconds(rewindSpin->value()));
             settings.setValue("rewind/default20Migrated", true);
-            settings.setValue("rewind/secretMenuDefaultOffMigrated", true);
             settings.remove("cheats/invincibilityEnabled");
             settings.remove("cheats/invincibilityCustomized");
             settings.remove("cheats/invincibilityGames");
             settings.sync();
             if (activeRun_) {
+                activeRun_->setRewindUnlocked(rewindUnlocked_);
                 activeRun_->setSavestatesUnlocked(savestatesUnlocked_);
                 activeRun_->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
             }
             statusBar()->showMessage(QString("1337 menu saved · Rewind %1 (%2s) · Savestates %3 · Invincibility %4 (%5 game(s)).")
-                .arg(rewindEnableCheck->isChecked() ? QStringLiteral("ON") : QStringLiteral("OFF"))
+                .arg(rewindUnlocked_ ? QStringLiteral("ON") : QStringLiteral("OFF"))
                 .arg(rr::clampRewindSeconds(rewindSpin->value()))
                 .arg(savestatesUnlocked_ ? QStringLiteral("UNLOCKED") : QStringLiteral("LOCKED"))
                 .arg(invincibilityEnabled_ ? QStringLiteral("ON") : QStringLiteral("OFF"))
@@ -13146,6 +13221,7 @@ private:
     QLabel* runnerVersionLabel_ = nullptr;
     QLabel* versionBadge_ = nullptr;
     bool invincibilitySessionUnlocked_ = false;
+    bool rewindUnlocked_ = false;
     bool savestatesUnlocked_ = false;
     bool invincibilityEnabled_ = false;
     bool invincibilityCustomized_ = false;

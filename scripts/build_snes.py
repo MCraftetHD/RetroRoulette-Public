@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-mm-items-66"
+_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-68"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -1363,6 +1363,222 @@ void ppu_rasterRenderBegin(Ppu *ppu) {
         v = 0;
         ppu_rasterFieldVisible();
         snes->rdnmiPending = false;
+""",
+    )
+
+
+def patch_framework_raster_cgram_and_hdma(framework: pathlib.Path) -> None:
+    """Journal mid-frame CGRAM writes and seed the V=0 HDMAEN baseline.
+
+    Two raster bugs share the same frame-model boundary:
+    1. Mid-frame palette splits (e.g. Kirby Super Star's IRQ at V=168 writing
+       CGRAM via $2121/$2122) left $2121/$2122 out of the raster journal and
+       outside PpuRasterField, so the entire frame rendered with the post-split
+       HUD palette instead of restoring the V=0 palette before line 1.
+    2. HDMA enable ($420C) at V=0 was not pushed to the DMA unit before
+       dma_initHdma/dma_doHdma ran at the top of draw_ppu_frame, so mid-frame
+       HDMA channels left active from the previous frame's split (e.g. Super
+       Ghouls 'N Ghosts at V=38) fired at V=0 and overwrote the top HUD.
+    """
+    def replace_once(relative: str, old: str, new: str) -> None:
+        path = framework / relative
+        source = path.read_text(encoding="utf-8")
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site in {path}, found {count}"
+            )
+        path.write_text(source.replace(old, new), encoding="utf-8")
+
+    # 1. Journal $2121/$2122 (CGADD/CGDATA) writes in the raster field journal.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """    case 0x2118: case 0x2119:
+    case 0x2121: case 0x2122:                          /* CGRAM port */
+      return 0;
+""",
+        """    case 0x2118: case 0x2119:
+      return 0;
+""",
+    )
+
+    # 2. Snapshot and restore CGRAM + write-latch state with the field baseline.
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  uint8_t scrollPrev, scrollPrev2, m7prev;
+  uint8_t hdmaen;
+""",
+        """  uint8_t scrollPrev, scrollPrev2, m7prev;
+  uint8_t hdmaen;
+  uint16_t cgram[256];
+  uint8_t cgramPointer, cgramSecondWrite, cgramBuffer;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  f->m7prev = ppu->m7prev;
+  f->hdmaen = g_snesrecomp_last_hdmaen;
+  f->skip = 0;
+""",
+        """  f->m7prev = ppu->m7prev;
+  f->hdmaen = g_snesrecomp_last_hdmaen;
+  memcpy(f->cgram, ppu->cgram, sizeof(f->cgram));
+  f->cgramPointer = ppu->cgramPointer;
+  f->cgramSecondWrite = ppu->cgramSecondWrite;
+  f->cgramBuffer = ppu->cgramBuffer;
+  f->skip = 0;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  f->m7prev = ppu->m7prev;
+  f->hdmaen = g_snesrecomp_last_hdmaen;
+  f->skip = f->count;
+""",
+        """  f->m7prev = ppu->m7prev;
+  f->hdmaen = g_snesrecomp_last_hdmaen;
+  memcpy(f->cgram, ppu->cgram, sizeof(f->cgram));
+  f->cgramPointer = ppu->cgramPointer;
+  f->cgramSecondWrite = ppu->cgramSecondWrite;
+  f->cgramBuffer = ppu->cgramBuffer;
+  f->skip = f->count;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  uint8_t oamAdr, oamInHigh, oamSecondWrite, oamBuffer;
+} s_raster_port;
+""",
+        """  uint8_t oamAdr, oamInHigh, oamSecondWrite, oamBuffer;
+  uint16_t cgram[256];
+  uint8_t cgramPointer, cgramSecondWrite, cgramBuffer;
+} s_raster_port;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  s_raster_port.oamAdr = ppu->oamAdr;
+  s_raster_port.oamInHigh = ppu->oamInHigh;
+  s_raster_port.oamSecondWrite = ppu->oamSecondWrite;
+  s_raster_port.oamBuffer = ppu->oamBuffer;
+  memcpy(&ppu->inidisp, f->regs, PPU_SAVESTATE_REGS_SIZE);
+  ppu->scrollPrev = f->scrollPrev;
+  ppu->scrollPrev2 = f->scrollPrev2;
+  ppu->m7prev = f->m7prev;
+  s_raster_render = f;
+  s_raster_hdmaen_pending = 0;
+  /* Retro Roulette: what was filed before the visible area is in the baseline
+   * already. HDMAEN is not display state -- the host owns HDMA -- so it is
+   * forwarded even from there. */
+  {
+    int i;
+    for (i = 0; i < f->skip && i < f->count; i++)
+      if (f->e[i].reg == 0x420C) {
+        s_raster_hdmaen = f->e[i].val;
+        s_raster_hdmaen_pending = 1;
+      }
+    s_raster_next = f->skip < f->count ? f->skip : f->count;
+  }
+""",
+        """  s_raster_port.oamAdr = ppu->oamAdr;
+  s_raster_port.oamInHigh = ppu->oamInHigh;
+  s_raster_port.oamSecondWrite = ppu->oamSecondWrite;
+  s_raster_port.oamBuffer = ppu->oamBuffer;
+  memcpy(s_raster_port.cgram, ppu->cgram, sizeof(s_raster_port.cgram));
+  s_raster_port.cgramPointer = ppu->cgramPointer;
+  s_raster_port.cgramSecondWrite = ppu->cgramSecondWrite;
+  s_raster_port.cgramBuffer = ppu->cgramBuffer;
+  memcpy(&ppu->inidisp, f->regs, PPU_SAVESTATE_REGS_SIZE);
+  ppu->scrollPrev = f->scrollPrev;
+  ppu->scrollPrev2 = f->scrollPrev2;
+  ppu->m7prev = f->m7prev;
+  memcpy(ppu->cgram, f->cgram, sizeof(ppu->cgram));
+  ppu->cgramPointer = f->cgramPointer;
+  ppu->cgramSecondWrite = f->cgramSecondWrite;
+  ppu->cgramBuffer = f->cgramBuffer;
+  s_raster_render = f;
+  /* Always forward the V=0 HDMAEN baseline to the host before dma_initHdma
+   * runs, including when $420C is 0 at V=0 after a mid-frame split. */
+  s_raster_hdmaen = f->hdmaen;
+  s_raster_hdmaen_pending = 1;
+  s_raster_next = f->skip < f->count ? f->skip : f->count;
+""",
+    )
+
+    replace_once(
+        "runner/src/snes/ppu.c",
+        """  if (s_raster_have_completed) {
+    f = &s_field[s_raster_cur];
+    for (i = 0; i < f->count; i++)
+      if (f->e[i].reg != 0x420C)
+        raster_replay(ppu, f->e[i].reg, f->e[i].val);
+  }
+  ppu->oamAdr = s_raster_port.oamAdr;
+  ppu->oamInHigh = s_raster_port.oamInHigh;
+  ppu->oamSecondWrite = s_raster_port.oamSecondWrite;
+  ppu->oamBuffer = s_raster_port.oamBuffer;
+""",
+        """  if (s_raster_have_completed) {
+    f = &s_field[s_raster_cur];
+    for (i = 0; i < f->count; i++)
+      if (f->e[i].reg != 0x420C && f->e[i].reg != 0x2121 && f->e[i].reg != 0x2122)
+        raster_replay(ppu, f->e[i].reg, f->e[i].val);
+  }
+  ppu->oamAdr = s_raster_port.oamAdr;
+  ppu->oamInHigh = s_raster_port.oamInHigh;
+  ppu->oamSecondWrite = s_raster_port.oamSecondWrite;
+  ppu->oamBuffer = s_raster_port.oamBuffer;
+  memcpy(ppu->cgram, s_raster_port.cgram, sizeof(ppu->cgram));
+  ppu->cgramPointer = s_raster_port.cgramPointer;
+  ppu->cgramSecondWrite = s_raster_port.cgramSecondWrite;
+  ppu->cgramBuffer = s_raster_port.cgramBuffer;
+""",
+    )
+
+    # 3. Apply the V=0 HDMAEN baseline before dma_initHdma/dma_doHdma and
+    # preserve live DMA HDMA channel state across the render pass.
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  snes_set_hdma_beam_enabled(g_snes, false);
+  ppu_rasterRenderBegin(g_ppu);
+  rr_frame_trace_state(g_ppu, "raster-baseline");
+  dma_initHdma(g_snes->dma);
+""",
+        """  snes_set_hdma_beam_enabled(g_snes, false);
+  DmaChannel rr_saved_dma_ch[8];
+  uint8_t rr_saved_hdma_pending = 0;
+  if (g_snes && g_snes->dma) {
+    memcpy(rr_saved_dma_ch, g_snes->dma->channel, sizeof(rr_saved_dma_ch));
+    rr_saved_hdma_pending = g_snes->dma->hdmaPendingInit;
+  }
+  ppu_rasterRenderBegin(g_ppu);
+  rr_frame_trace_state(g_ppu, "raster-baseline");
+  {
+    uint8_t hdmaen;
+    if (g_snes && g_snes->dma && ppu_rasterTakeHdmaen(&hdmaen)) {
+      dma_startDma(g_snes->dma, hdmaen, true);
+      g_snes->dma->hdmaPendingInit = 0;
+    }
+  }
+  dma_initHdma(g_snes->dma);
+""",
+    )
+
+    replace_once(
+        "runner/src/beam_frame_driver.c",
+        """  rr_frame_trace_pixels(g_ppu);
+  ppu_rasterRenderEnd(g_ppu);
+""",
+        """  rr_frame_trace_pixels(g_ppu);
+  ppu_rasterRenderEnd(g_ppu);
+  if (g_snes && g_snes->dma) {
+    memcpy(g_snes->dma->channel, rr_saved_dma_ch, sizeof(rr_saved_dma_ch));
+    g_snes->dma->hdmaPendingInit = rr_saved_hdma_pending;
+  }
 """,
     )
 
@@ -7005,13 +7221,19 @@ def patch_framework_rewind_and_savestates(framework: pathlib.Path) -> None:
   return v && v[0] == '1';
 }
 
+static bool SnesRewindUnlocked(void) {
+  const char *v = HostGetenv("RR_REWIND_UNLOCKED");
+  return v && v[0] == '1';
+}
+
 static void RunRewindLoop(bool *running) {
   uint32 prev_pad = OverlayNavInputs();""",
     )
 
     # 2. Clear g_rewind_hotkey BEFORE RunRewindLoop; previously `continue;`
     # skipped `g_rewind_hotkey = 0`, causing rewind to reopen on the very next
-    # frame whenever the player tried to close or commit it.
+    # frame whenever the player tried to close or commit it. Also gate rewind
+    # behind 1337 (RR_REWIND_UNLOCKED) just like save states.
     replace_once(
         "runner/src/desktop/host_main.c",
         """    if ((g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
@@ -7032,8 +7254,9 @@ static void RunRewindLoop(bool *running) {
       if (!snes_savestate_menu_is_open())
         (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
     }""",
-        """    if ((g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) && !snes_rewind_is_open() &&
-        !snes_savestate_menu_is_open()) {
+        """    if (SnesRewindUnlocked() &&
+        (g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) &&
+        !snes_rewind_is_open() && !snes_savestate_menu_is_open()) {
       g_rewind_hotkey = 0;
       /* Refused during netplay by snes_rewind_open() itself: one machine
        * cannot move its own clock backwards while a peer is watching. */
@@ -7131,6 +7354,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_off_rails(temporary)
     patch_framework_frame_cycle_trace(temporary)
     patch_framework_field_baseline(temporary)
+    patch_framework_raster_cgram_and_hdma(temporary)
     patch_framework_superfx_and_ppu(temporary)
     patch_framework_yi_host(temporary)
     patch_framework_windows_stack(temporary)
@@ -7138,6 +7362,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
     patch_framework_rewind_and_savestates(temporary)
     patch_framework_background_controller_input(temporary)
     patch_framework_audio_controller(temporary)
+    patch_framework_invincibility(temporary)
     patch_framework_super_bomberman_host(temporary)
     patch_framework_new_snes_host(temporary)
     (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
@@ -8498,6 +8723,109 @@ static void rr_audio_poll_file(void) {
     path.write_text(source, encoding="utf-8")
 
 
+def patch_framework_invincibility(framework: pathlib.Path) -> None:
+    """Apply live WRAM invincibility holds from RR_INVINCIBILITY_CONTROL_FILE / RR_INVINCIBILITY_HOLDS."""
+    path = framework / "runner" / "src" / "desktop" / "host_main.c"
+    source = path.read_text(encoding="utf-8")
+    if "/* retro-roulette-snes-invincibility */" in source:
+        return
+
+    def replace_once_host(old: str, new: str) -> None:
+        nonlocal source
+        count = source.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one invincibility patch site in {path}, found {count}"
+            )
+        source = source.replace(old, new, 1)
+
+    replace_once_host(
+        "static int rr_audio_is_active(void) {",
+        r"""/* retro-roulette-snes-invincibility */
+typedef struct {
+  uint32 addr;
+  uint8 val;
+} RrSnesInvincHold;
+
+static struct {
+  int inited;
+  long long last_seq;
+  unsigned poll_div;
+  int count;
+  RrSnesInvincHold holds[16];
+} s_rr_invinc = { 0, -1, 0, 0, {{0, 0}} };
+
+static void rr_invinc_parse(const char *spec) {
+  s_rr_invinc.count = 0;
+  if (!spec || !*spec) return;
+  const char *p = spec;
+  while (*p && s_rr_invinc.count < 16) {
+    while (*p == ',' || *p == ' ' || *p == '\t') p++;
+    if (!*p) break;
+    char *colon = NULL;
+    unsigned long addr = strtoul(p, &colon, 16);
+    if (!colon || *colon != ':') break;
+    char *end = NULL;
+    unsigned long val = strtoul(colon + 1, &end, 16);
+    if (end == colon + 1) break;
+    s_rr_invinc.holds[s_rr_invinc.count].addr = (uint32)(addr & 0x1FFFFu);
+    s_rr_invinc.holds[s_rr_invinc.count].val = (uint8)(val & 0xFFu);
+    s_rr_invinc.count++;
+    p = end;
+  }
+}
+
+static void rr_invinc_tick(void) {
+  if (!s_rr_invinc.inited) {
+    s_rr_invinc.inited = 1;
+    rr_invinc_parse(HostGetenv("RR_INVINCIBILITY_HOLDS"));
+  }
+  if ((s_rr_invinc.poll_div++ & 7u) == 0u) {
+    const char *cf = HostGetenv("RR_INVINCIBILITY_CONTROL_FILE");
+    if (cf && cf[0]) {
+      FILE *fp = fopen(cf, "rb");
+      if (fp) {
+        char buf[512];
+        size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        buf[rd] = '\0';
+        long long seq = -1;
+        const char *holds = NULL;
+        char *p = buf;
+        while (p && *p) {
+          char *nl = strchr(p, '\n');
+          if (nl) *nl = '\0';
+          char *cr = strchr(p, '\r');
+          if (cr) *cr = '\0';
+          if (strncmp(p, "seq=", 4) == 0) seq = strtoll(p + 4, NULL, 10);
+          else if (strncmp(p, "holds=", 6) == 0) holds = p + 6;
+          p = nl ? (nl + 1) : NULL;
+        }
+        if (seq >= 0 && seq != s_rr_invinc.last_seq) {
+          s_rr_invinc.last_seq = seq;
+          rr_invinc_parse(holds ? holds : "");
+        }
+      }
+    }
+  }
+  if (g_snes && g_snes->ram) {
+    for (int i = 0; i < s_rr_invinc.count; ++i) {
+      g_snes->ram[s_rr_invinc.holds[i].addr] = s_rr_invinc.holds[i].val;
+    }
+  }
+}
+
+static int rr_audio_is_active(void) {""",
+    )
+
+    replace_once_host(
+        "    rr_audio_poll_file();",
+        "    rr_audio_poll_file();\n    rr_invinc_tick();",
+    )
+
+    path.write_text(source, encoding="utf-8")
+
+
 def patch_framework_super_bomberman_host(framework: pathlib.Path) -> None:
     """Hosted Super Bomberman 1-5: stage select and clear signals.
 
@@ -9326,9 +9654,10 @@ static struct {
 } s_rr_dkc2 = { 0, false, false, false, false, false, -1, 0, 0 };
 
 static uint8 rr_dkc2_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_dkc2.warped && off == 0x08A8 && pc23 == 0x35D47Cu) {
+  if (!s_rr_dkc2.warped && off == 0x08A8 &&
+      (g_snes->ram[0x06A4] & 0x40u) != 0u &&
+      (g_snes->ram[0x06A6] & 0x40u) != 0u &&
+      g_snes->ram[0x0024] == 0xD9u && g_snes->ram[0x0025] == 0x87u) {
     s_rr_dkc2.warped = true;
     s_rr_dkc2.stage_entered = true;
     g_snes->ram[0x00D3] = (uint8)s_rr_dkc2.target;
@@ -9340,7 +9669,7 @@ static uint8 rr_dkc2_store_filter(int off, uint8 value) {
   }
   if (s_rr_dkc2.warped && !s_rr_dkc2.completed && s_rr_dkc2.auto_advance &&
       s_rr_dkc2.gameplay_fields >= 30u &&
-      off == 0x06D7 && pc23 == 0x3BC112u &&
+      off == 0x06D7 && value == (uint8)(g_snes->ram[0x06D7] + 1u) &&
       g_snes->ram[0x00D3] == (uint8)s_rr_dkc2.target &&
       g_snes->ram[0x059D] != 0xFFu) {
     s_rr_dkc2.completed = true;
@@ -9406,32 +9735,41 @@ static struct {
 } s_rr_dkc3 = { 0, false, false, false, false, false, -1, 0, 0 };
 
 static uint8 rr_dkc3_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_dkc3.warped && off == 0x004B && pc23 == 0x00838Bu &&
-      value == 0x83u && g_snes->ram[0x004A] == 0x62u &&
-      g_snes->ram[0x00C0] == 0x01u) {
-    s_rr_dkc3.warped = true;
-    s_rr_dkc3.stage_entered = true;
-    g_snes->ram[0x00C0] = (uint8)s_rr_dkc3.target;
-    g_snes->ram[0x00C1] = 0u;
-    g_snes->ram[0x004E] = 0x93u;
-    g_snes->ram[0x004F] = 0x84u;
-    g_snes->ram[0x0050] = 0x80u;
-    g_snes->ram[0x004A] = 0x48u;
-    g_snes->ram[0x004B] = 0x83u;
-    g_snes->ram[0x004C] = 0x48u;
-    g_snes->ram[0x004D] = 0x83u;
-    fprintf(stderr, "[rr_dkc3] warped to 0x%02X at field=%llu\n",
-            s_rr_dkc3.target, (unsigned long long)s_rr_dkc3.field);
-    fflush(stderr);
-    return 0x83u;
+  if (!s_rr_dkc3.warped && (off == 0x004A || off == 0x004C) &&
+      (value == 0x62u || value == 0x70u || value == 0x44u)) {
+    const bool overworld_or_save_cb =
+        (g_snes->ram[0x0050] == 0xB4u && g_snes->ram[0x004F] == 0x80u &&
+         (g_snes->ram[0x004E] == 0x09u || g_snes->ram[0x004E] == 0x00u)) ||
+        (g_snes->ram[0x0050] == 0x80u && g_snes->ram[0x004F] == 0xB3u &&
+         g_snes->ram[0x004E] == 0x78u) ||
+        (g_snes->ram[0x0050] == 0x80u && g_snes->ram[0x004F] == 0xB6u &&
+         g_snes->ram[0x004E] == 0x05u);
+    const bool matching_pair =
+        (off == 0x004C && g_snes->ram[0x004A] == value && g_snes->ram[0x004B] == 0x83u) ||
+        (off == 0x004A && g_snes->ram[0x004C] == value && g_snes->ram[0x004D] == 0x83u);
+    if (overworld_or_save_cb && matching_pair) {
+      s_rr_dkc3.warped = true;
+      s_rr_dkc3.stage_entered = true;
+      g_snes->ram[0x00C0] = (uint8)s_rr_dkc3.target;
+      g_snes->ram[0x00C1] = 0u;
+      g_snes->ram[0x004E] = 0x93u;
+      g_snes->ram[0x004F] = 0x84u;
+      g_snes->ram[0x0050] = 0x80u;
+      g_snes->ram[0x004A] = 0x48u;
+      g_snes->ram[0x004B] = 0x83u;
+      g_snes->ram[0x004C] = 0x48u;
+      g_snes->ram[0x004D] = 0x83u;
+      fprintf(stderr, "[rr_dkc3] warped to 0x%02X at field=%llu\n",
+              s_rr_dkc3.target, (unsigned long long)s_rr_dkc3.field);
+      fflush(stderr);
+      return 0x48u;
+    }
   }
   if (s_rr_dkc3.warped && !s_rr_dkc3.completed && s_rr_dkc3.auto_advance &&
       s_rr_dkc3.gameplay_fields >= 30u &&
       g_snes->ram[0x00C0] == (uint8)s_rr_dkc3.target &&
-      ((off == 0x05E7 && pc23 == 0x3BA358u) ||
-       (off == 0x0655 && pc23 == 0x3BA3A6u))) {
+      ((off == 0x05E8 && (g_snes->ram[0x05E8] & 0x80u) == 0u && (value & 0x80u) != 0u) ||
+       (off == 0x0655 && (g_snes->ram[0x0655] & 0x02u) == 0u && (value & 0x02u) != 0u))) {
     s_rr_dkc3.completed = true;
     printf("[rr_dkc3] level_complete\n");
     fflush(stdout);
@@ -9521,9 +9859,8 @@ static void rr_mm7_grant_items(void) {
 }
 
 static uint8 rr_mm7_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_mm7.warped && off == 0x0B73 && pc23 == 0x400C54u) {
+  if (!s_rr_mm7.warped && off == 0x0B73 && value == 0u &&
+      g_snes->ram[0x00DF] == 0x04u) {
     s_rr_mm7.warped = true;
     s_rr_mm7.stage_entered = true;
     fprintf(stderr, "[rr_mm7] warped to 0x%02X at field=%llu\n",
@@ -9531,14 +9868,21 @@ static uint8 rr_mm7_store_filter(int off, uint8 value) {
     fflush(stderr);
     return (uint8)s_rr_mm7.target;
   }
+  if (s_rr_mm7.warped && s_rr_mm7.target == 0 && off == 0x0B75 && value == 0x01u &&
+      g_snes->ram[0x00DF] == 0x06u && g_snes->ram[0x0B73] == 0x00u) {
+    /* $C1:2539 plays the Intro Stage Roll/Auto/Wily cutscene iff $0B75 == 1.
+     * Substituting 2 keeps $C0:0EBA retry initialization intact while skipping it. */
+    return 0x02u;
+  }
   if (s_rr_mm7.warped && !s_rr_mm7.completed && s_rr_mm7.auto_advance &&
       s_rr_mm7.gameplay_fields >= 30u &&
       g_snes->ram[0x00DF] == 0x06u &&
       g_snes->ram[0x0B73] == (uint8)s_rr_mm7.target &&
-      ((off == 0x0B79 && pc23 == 0x400DA8u) ||
-       (off == (0x0B83 + s_rr_mm7.target * 2) && pc23 == 0x400DCDu) ||
-       (off == 0x0B7A && pc23 == 0x400DD7u) ||
-       (off == 0x0B7C && pc23 == 0x400DFCu))) {
+      ((off == 0x0BCB && (g_snes->ram[0x0BCB] & 0x80u) == 0u && (value & 0x80u) != 0u) ||
+       (off == 0x00E0 && value == 0x06u && g_snes->ram[0x00E0] == 0x02u) ||
+       (g_snes->ram[0x00E0] == 0x06u &&
+        (off == 0x0B79 || off == (0x0B83 + s_rr_mm7.target * 2) ||
+         off == 0x0B7A || off == 0x0B7C)))) {
     s_rr_mm7.completed = true;
     printf("[rr_mm7] level_complete\n");
     fflush(stdout);
@@ -9568,10 +9912,10 @@ static void rr_mm7_load(void) {
 uint32 rr_mm7_boot_press(void) {
   rr_mm7_load();
   if (!s_rr_mm7.enabled || s_rr_mm7.warped || s_rr_mm7.stage_entered) return 0u;
-  if (s_rr_mm7.field < 120ull || s_rr_mm7.field >= 2400ull) return 0u;
-  unsigned ph = (unsigned)((s_rr_mm7.field - 120ull) % 60ull);
-  if (ph < 6u) return RR_SB_PAD_START;
-  if (ph >= 30u && ph < 36u) return RR_SB_PAD_A;
+  if (s_rr_mm7.field < 12ull || s_rr_mm7.field >= 2400ull) return 0u;
+  unsigned ph = (unsigned)((s_rr_mm7.field - 12ull) % 30ull);
+  if (ph < 4u) return RR_SB_PAD_START;
+  if (ph >= 15u && ph < 19u) return RR_SB_PAD_A;
   return 0u;
 }
 
@@ -9619,9 +9963,9 @@ static void rr_mmx_grant_items(void) {
 }
 
 static uint8 rr_mmx_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_mmx.warped && off == 0x1F7A && pc23 == 0x009567u) {
+  if (!s_rr_mmx.warped && off == 0x1F7A && value == 0u &&
+      g_snes->ram[0x00D1] == 0x02u && g_snes->ram[0x00D2] == 0x00u &&
+      g_snes->ram[0x00D3] == 0x01u && g_snes->ram[0x1F9B] == 0x00u) {
     s_rr_mmx.warped = true;
     s_rr_mmx.stage_entered = true;
     fprintf(stderr, "[rr_mmx] warped to 0x%02X at field=%llu\n",
@@ -9633,9 +9977,8 @@ static uint8 rr_mmx_store_filter(int off, uint8 value) {
       s_rr_mmx.gameplay_fields >= 30u &&
       g_snes->ram[0x00D1] == 0x02u &&
       g_snes->ram[0x1F7A] == (uint8)s_rr_mmx.target &&
-      ((off == 0x00D3 && value == 0x0Au &&
-        (pc23 == 0x009AF6u || pc23 == 0x009B88u)) ||
-       (off == 0x1F82 && pc23 == 0x009B9Cu))) {
+      ((off == 0x00D3 && value == 0x0Au && g_snes->ram[0x00D2] == 0x04u) ||
+       (off == 0x1F82 && value == 0x00u && g_snes->ram[0x00D2] == 0x0Au))) {
     s_rr_mmx.completed = true;
     printf("[rr_mmx] level_complete\n");
     fflush(stdout);
@@ -9716,9 +10059,9 @@ static void rr_mmx2_grant_items(void) {
 }
 
 static uint8 rr_mmx2_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_mmx2.warped && off == 0x1FAD && pc23 == 0x0096D6u) {
+  if (!s_rr_mmx2.warped && off == 0x1FAD && value == 0u &&
+      g_snes->ram[0x00D0] == 0x02u && g_snes->ram[0x00D1] == 0x00u &&
+      g_snes->ram[0x00D2] == 0x01u && g_snes->ram[0x1FD2] == 0x00u) {
     s_rr_mmx2.warped = true;
     s_rr_mmx2.stage_entered = true;
     fprintf(stderr, "[rr_mmx2] warped to 0x%02X at field=%llu\n",
@@ -9730,8 +10073,8 @@ static uint8 rr_mmx2_store_filter(int off, uint8 value) {
       s_rr_mmx2.gameplay_fields >= 30u &&
       g_snes->ram[0x00D1] == 0x04u &&
       g_snes->ram[0x1FAD] == (uint8)s_rr_mmx2.target &&
-      ((off == 0x00D2 && value == 0x0Au && pc23 == 0x009A08u) ||
-       (off == 0x1FB5 && pc23 == 0x009A36u))) {
+      ((off == 0x00D2 && value == 0x0Au) ||
+       (off == 0x1FB5 && value == 0x00u && g_snes->ram[0x00D2] == 0x0Au))) {
     s_rr_mmx2.completed = true;
     printf("[rr_mmx2] level_complete\n");
     fflush(stdout);
@@ -9815,9 +10158,9 @@ static void rr_mmx3_grant_items(void) {
 }
 
 static uint8 rr_mmx3_store_filter(int off, uint8 value) {
-  extern uint32_t g_interp816_cur_pc;
-  const uint32_t pc23 = (uint32_t)g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_mmx3.warped && off == 0x1FAE && pc23 == 0x009A21u) {
+  if (!s_rr_mmx3.warped && off == 0x1FAE && value == 0u &&
+      g_snes->ram[0x00D0] == 0x02u && g_snes->ram[0x00D1] == 0x00u &&
+      g_snes->ram[0x00D2] == 0x01u && g_snes->ram[0x1FD3] == 0x00u) {
     s_rr_mmx3.warped = true;
     s_rr_mmx3.stage_entered = true;
     fprintf(stderr, "[rr_mmx3] warped to 0x%02X at field=%llu\n",
@@ -9829,8 +10172,8 @@ static uint8 rr_mmx3_store_filter(int off, uint8 value) {
       s_rr_mmx3.gameplay_fields >= 30u &&
       g_snes->ram[0x00D1] == 0x04u &&
       g_snes->ram[0x1FAE] == (uint8)s_rr_mmx3.target &&
-      ((off == 0x00D2 && value == 0x0Au && pc23 == 0x009D74u) ||
-       (off == 0x1FB6 && pc23 == 0x009DA2u))) {
+      ((off == 0x00D2 && value == 0x0Au) ||
+       (off == 0x1FB6 && value == 0x00u && g_snes->ram[0x00D2] == 0x0Au))) {
     s_rr_mmx3.completed = true;
     printf("[rr_mmx3] level_complete\n");
     fflush(stdout);
@@ -10002,8 +10345,8 @@ static struct {
 
 static uint8 rr_sgng_store_filter(int off, uint8 value) {
   if (!s_rr_sgng.enabled) return value;
-  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
-  if (off == 0x028D && pc23 == 0x01AADEu && !s_rr_sgng.warped && g_snes && g_snes->ram) {
+  if (off == 0x028D && value == 0u && !s_rr_sgng.warped && g_snes && g_snes->ram &&
+      g_snes->ram[0x0278] == 0x01u && g_snes->ram[0x1FC6] == 0x00u) {
     s_rr_sgng.warped = 1;
     if (s_rr_sgng.target == 9) g_snes->ram[0x0291] = 1u;
     fprintf(stderr, "[rr_sgng] warped stage=0x%02X\n", s_rr_sgng.target);
@@ -10011,8 +10354,10 @@ static uint8 rr_sgng_store_filter(int off, uint8 value) {
     return (uint8)s_rr_sgng.target;
   }
   if (off == 0x0278 && s_rr_sgng.warped && !s_rr_sgng.completed &&
-      s_rr_sgng.gameplay_fields >= 30u &&
-      (pc23 == 0x01DC08u || pc23 == 0x039DC4u || pc23 == 0x03D095u)) {
+      s_rr_sgng.auto_advance && s_rr_sgng.gameplay_fields >= 30u &&
+      g_snes && g_snes->ram && g_snes->ram[0x0278] == 0x04u &&
+      (value == 0x02u || value == 0x07u || value == 0x0Bu) &&
+      g_snes->ram[0x1FD4] > 0u) {
     s_rr_sgng.completed = 1;
     printf("[rr_sgng] level_complete stage=0x%02X\n", s_rr_sgng.target);
     fflush(stdout);
@@ -10069,8 +10414,11 @@ static struct {
 
 static uint8 rr_sciv_store_filter(int off, uint8 value) {
   if (!s_rr_sciv.enabled) return value;
-  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
-  if (off == 0x0086 && pc23 == 0x0094D5u && !s_rr_sciv.warped && g_snes && g_snes->ram) {
+  if (off == 0x0086 && value == 0u && !s_rr_sciv.warped && g_snes && g_snes->ram &&
+      s_rr_sciv.field >= 30ull &&
+      g_snes->ram[0x007E] == 0x00u && g_snes->ram[0x007F] == 0x20u &&
+      g_snes->ram[0x13C2] == 0x00u && g_snes->ram[0x13C4] == 0x00u &&
+      g_snes->ram[0x1E02] == 0x00u) {
     s_rr_sciv.warped = 1;
     g_snes->ram[0x0087] = 0u;
     fprintf(stderr, "[rr_sciv] warped block=0x%02X\n", s_rr_sciv.target);
@@ -10078,8 +10426,8 @@ static uint8 rr_sciv_store_filter(int off, uint8 value) {
     return (uint8)s_rr_sciv.target;
   }
   if (off == 0x0070 && value == 0x0Bu && s_rr_sciv.warped && !s_rr_sciv.completed &&
-      s_rr_sciv.gameplay_fields >= 30u &&
-      (pc23 == 0x02BB69u || pc23 == 0x04E813u || pc23 == 0x05FF43u || pc23 == 0x06C19Au)) {
+      s_rr_sciv.auto_advance && s_rr_sciv.gameplay_fields >= 30u &&
+      g_snes && g_snes->ram && g_snes->ram[0x0070] == 0x06u) {
     s_rr_sciv.completed = 1;
     printf("[rr_sciv] level_complete block=0x%02X\n", s_rr_sciv.target);
     fflush(stdout);
@@ -10136,19 +10484,20 @@ static struct {
 
 static uint8 rr_jb_store_filter(int off, uint8 value) {
   if (!s_rr_jb.enabled) return value;
-  uint32 pc23 = g_interp816_cur_pc & 0x7FFFFFu;
-  if (!s_rr_jb.warped && g_snes && g_snes->ram &&
-      ((off == 0x015F && pc23 == 0x008085u) ||
-       (off == 0x014F && (pc23 == 0x00804Fu || pc23 == 0x00E5F2u || pc23 == 0x00E5FFu)))) {
+  /* AOT-safe replacement for 0x00E2BDu / 0x00E5F2u / 0x00E5FFu PC checks:
+   * cold-boot reset clears $014F while field < 10 and $010F == 0x03. */
+  if (!s_rr_jb.warped && off == 0x014F && value == 0u && g_snes && g_snes->ram &&
+      s_rr_jb.field >= 30ull && g_snes->ram[0x010F] != 0x03u) {
     s_rr_jb.warped = 1;
     g_snes->ram[0x014F] = (uint8)s_rr_jb.target;
     g_snes->ram[0x0150] = 0u;
     fprintf(stderr, "[rr_jb] warped level=0x%02X\n", s_rr_jb.target);
     fflush(stderr);
-    if (off == 0x014F) return (uint8)s_rr_jb.target;
+    return (uint8)s_rr_jb.target;
   }
-  if (off == 0x015E && s_rr_jb.warped && !s_rr_jb.completed &&
-      s_rr_jb.gameplay_fields >= 30u && (pc23 == 0x00F185u || pc23 == 0x00F34Fu)) {
+  if (off == 0x015E && value == 0u && s_rr_jb.warped && !s_rr_jb.completed &&
+      s_rr_jb.auto_advance && s_rr_jb.gameplay_fields >= 30u &&
+      g_snes && g_snes->ram && g_snes->ram[0x010F] == 0x00u) {
     s_rr_jb.completed = 1;
     printf("[rr_jb] level_complete level=0x%02X\n", s_rr_jb.target);
     fflush(stdout);
