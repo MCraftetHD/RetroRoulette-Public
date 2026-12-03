@@ -6340,6 +6340,13 @@ static uint8_t rr_spc_lost_byte(const Apu *apu, uint16_t adr) {
   return apu->ram[adr];
 }
 
+/* An indirect dispatch: `JMP [abs+X]` ($1F) or `CALL [abs+X]` ($3F). The
+ * recorder below and the ring scan in the report ask the same question, so it
+ * is answered once and by name. */
+static int rr_spc_lost_is_dispatch(uint8_t op) {
+  return op == 0x1fu || op == 0x3fu;
+}
+
 static void rr_spc_lost_note(Apu *apu) {
   /* Nothing here writes to the SPC: the -76 probe only reads. */
   const Spc *spc = apu->spc;
@@ -6404,7 +6411,7 @@ static void rr_spc_lost_note(Apu *apu) {
    * [spc_lost] state line cannot do this job: it prints after the slide, and
    * the slide is what overwrites these addresses ($44 is $8B at the jump and
    * $4F eight NOPs later). Record, and let the report compare. */
-  if (spc->op == 0x1fu) {
+  if (rr_spc_lost_is_dispatch(spc->op)) {
     RrSpcDispatch *d =
         &s_rr_spc_lost_dispatches[s_rr_spc_lost_dispatch_n++ %
                                   RR_SPC_LOST_DISPATCH_RING];
@@ -6470,7 +6477,7 @@ static void rr_spc_lost_note(Apu *apu) {
           ? s_rr_spc_lost_n : RR_SPC_LOST_RING;
       for (j = 0; j < ring_n; j++) {
         const unsigned at = (s_rr_spc_lost_n - ring_n + j) % RR_SPC_LOST_RING;
-        if (s_rr_spc_lost[at].op == 0x1fu || s_rr_spc_lost[at].op == 0x3fu) {
+        if (rr_spc_lost_is_dispatch(s_rr_spc_lost[at].op)) {
           jump_at = at;
           entry_at = j;
           ++indirect;

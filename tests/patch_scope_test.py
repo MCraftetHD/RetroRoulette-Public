@@ -630,6 +630,49 @@ class SourceAssertionTests(unittest.TestCase):
                            "the assertion scanner found almost nothing; the "
                            "pattern in core_test.cpp probably changed shape")
 
+    def test_negative_assertions_do_not_forbid_live_text(self):
+        """A `== npos` assertion must not ban text the sources actually contain.
+
+        The positive assertions were checked from the start; the negative ones
+        were not, and that gap shipped a broken build. `-74` banned the literal
+        `if (spc->op == 0x1fu) {` everywhere, on the sound reasoning that its
+        report must not key on the losing opcode -- and then `-76` needed that
+        exact gate for its dispatch recorder. The ban outlived its reason, the
+        new code satisfied the bug it was meant to prevent, and ctest failed on
+        the user's machine instead of here.
+
+        A negative assertion is a statement about code that should not exist.
+        When that code appears, the assertion is either stale or the code is
+        wrong; both need a human, so fail loudly and name the text.
+        """
+        import re  # noqa: PLC0415
+
+        cpp = (self.ROOT / "tests" / "core_test.cpp").read_text(encoding="utf-8")
+        sources = {name: (self.ROOT / path).read_text(encoding="utf-8")
+                   for name, path in self.SOURCES.items()}
+        pattern = re.compile(
+            r'check\((buildSnes|buildGenesis|mainCpp)\.find\("'
+            r'((?:[^"\\]|\\.)*)"\) == std::string::npos\)')
+        checked = 0
+        for match in pattern.finditer(cpp):
+            source_name = match.group(1)
+            needle = match.group(2).replace('\\"', '"').replace("\\\\", "\\")
+            if not needle:
+                continue
+            checked += 1
+            # assertTrue, not assertNotIn: the haystack is a 12,000-line
+            # build script and the failure message must be the needle.
+            with self.subTest(needle=needle[:70]):
+                self.assertTrue(
+                    needle not in sources[source_name],
+                    f"core_test forbids {needle!r}, but it is present in "
+                    f"{self.SOURCES[source_name]}. Either the ban is stale or "
+                    f"the new code is: decide, and say which in the comment.")
+        self.assertGreater(checked, 3,
+                           "the negative-assertion scanner found almost "
+                           "nothing; the pattern in core_test.cpp probably "
+                           "changed shape")
+
     def test_negative_assertions_use_the_readable_form(self):
         """`!(x.find(y) == npos)` is a double negative waiting to go stale."""
         cpp = (self.ROOT / "tests" / "core_test.cpp").read_text(encoding="utf-8")
