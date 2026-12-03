@@ -20,12 +20,72 @@ const QByteArray overlayHtml = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;font-family:Arial,sans-serif;color:#fff}
+/* Centre banner: the big, unmissable one. */
 #alert{position:absolute;left:50%;top:12%;transform:translate(-50%,-20px) scale(.96);opacity:0;transition:opacity .25s,transform .25s;background:rgba(13,20,31,.94);border:2px solid #c5f36b;box-shadow:0 8px 40px #0008;padding:20px 34px;min-width:340px;text-align:center}
-#alert.show{opacity:1;transform:translate(-50%,0) scale(1)}#action{font-weight:800;font-size:25px;color:#c5f36b;letter-spacing:1px}#detail{font-size:18px;margin-top:8px;text-shadow:0 2px 4px #000}
-</style></head><body><div id="alert"><div id="action"></div><div id="detail"></div></div>
+#alert.show{opacity:1;transform:translate(-50%,0) scale(1)}
+#action{font-weight:800;font-size:25px;color:#c5f36b;letter-spacing:1px}
+#detail{font-size:18px;margin-top:8px;text-shadow:0 2px 4px #000}
+/* Bottom-right toasts: a short, persistent record of who bought what. The
+   container is anchored bottom-right and grows upward, so the newest entry is
+   always the one closest to the corner. */
+#toasts{position:absolute;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;max-width:360px}
+.toast{background:rgba(13,20,31,.92);border-left:4px solid #c5f36b;box-shadow:0 6px 24px #000a;padding:10px 14px;min-width:200px;transform:translateX(24px);opacity:0;transition:opacity .2s,transform .2s}
+.toast.in{transform:translateX(0);opacity:1}
+.toast .who{font-weight:800;font-size:14px;color:#fff}
+.toast .what{font-size:13px;color:#c5f36b;margin-top:2px;letter-spacing:.4px}
+</style></head><body>
+<div id="alert"><div id="action"></div><div id="detail"></div></div>
+<div id="toasts"></div>
 <script>
-const box=document.getElementById('alert'), action=document.getElementById('action'), detail=document.getElementById('detail');let timer;
-const events=new EventSource('/events');events.addEventListener('alert',e=>{try{const d=JSON.parse(e.data);action.textContent=d.action==='rewind'?'TIME REWIND':'GAME RESET';detail.textContent=`${d.viewer} redeemed ${d.reward}`;box.classList.add('show');clearTimeout(timer);timer=setTimeout(()=>box.classList.remove('show'),7000)}catch(_){}});
+const box=document.getElementById('alert'),action=document.getElementById('action'),detail=document.getElementById('detail'),toasts=document.getElementById('toasts');
+let timer;
+/* Every effect gets a label and a colour. Keyed by the catalogue's action
+   string, which is what the launcher sends; an unknown action still shows,
+   just with its raw name, so adding an effect cannot silently render
+   nothing. */
+const EFFECTS={
+  reset:{label:'GAME RESET',color:'#c5f36b'},
+  rewind:{label:'TIME REWIND',color:'#7fd1ff'},
+  skip:{label:'SKIP THIS GAME',color:'#ffb86b'},
+  invincible:{label:'INVINCIBILITY',color:'#ffe066'},
+  slowmo:{label:'SLOW MOTION',color:'#9d8bff'},
+  chaos:{label:'CONTROLLER CHAOS',color:'#ff6b9d'},
+  pixelate:{label:'PIXELATE',color:'#6bffd1'},
+  ink:{label:'INK SPLAT',color:'#8b6bff'},
+  zoom:{label:'ZOOM AND SHAKE',color:'#ff9a6b'}
+};
+/* The action may carry a validated value, e.g. "rewind:15". */
+function lookup(action){
+  const name=String(action||'').split(':')[0];
+  return EFFECTS[name]||{label:String(name||'EFFECT').toUpperCase(),color:'#c5f36b'};
+}
+function toast(data){
+  const e=lookup(data.action);
+  const el=document.createElement('div');
+  el.className='toast';
+  el.style.borderLeftColor=e.color;
+  const who=document.createElement('div');who.className='who';who.textContent=data.viewer||'viewer';
+  const what=document.createElement('div');what.className='what';what.textContent=e.label;
+  what.style.color=e.color;
+  el.appendChild(who);el.appendChild(what);
+  toasts.appendChild(el);
+  requestAnimationFrame(()=>el.classList.add('in'));
+  setTimeout(()=>{el.classList.remove('in');setTimeout(()=>el.remove(),220);},8000);
+  while(toasts.children.length>5)toasts.removeChild(toasts.firstChild);
+}
+const events=new EventSource('/events');
+events.addEventListener('alert',ev=>{
+  try{
+    const d=JSON.parse(ev.data),e=lookup(d.action);
+    action.textContent=e.label;
+    action.style.color=e.color;
+    box.style.borderColor=e.color;
+    detail.textContent=`${d.viewer} redeemed ${d.reward}`;
+    box.classList.add('show');
+    clearTimeout(timer);timer=setTimeout(()=>box.classList.remove('show'),7000);
+    toast(d);
+  }catch(_){}
+});
 </script></body></html>)HTML";
 
 QByteArray reasonForStatus(int status) {
@@ -67,7 +127,8 @@ void TwitchIntegration::setStatus(const QString& status) {
 
 void TwitchIntegration::connectAccount(const QString& clientId, const QHash<QString, int>& costs,
                                       const QSet<QString>& enabled,
-                                      const QSet<QString>& bitsActions) {
+                                      const QSet<QString>& bitsActions,
+                                      const QHash<QString, QString>& titles) {
     const QString trimmed = clientId.trimmed();
     if (trimmed.isEmpty()) { setStatus("Enter a Twitch Developer Application Client ID first."); return; }
     disconnectAccount();
@@ -75,6 +136,7 @@ void TwitchIntegration::connectAccount(const QString& clientId, const QHash<QStr
     costs_ = costs;
     enabled_ = enabled;
     bitsActions_ = bitsActions;
+    titles_ = titles;
     disconnecting_ = false;
     startAuthorization();
 }
@@ -112,6 +174,19 @@ int TwitchIntegration::costFor(const QString& action) const {
     const auto* effect = rr::findViewerEffect(action);
     const int fallback = effect ? effect->defaultCost : 1000;
     return qBound(1, configured > 0 ? configured : fallback, 1000000);
+}
+
+/* The reward name the streamer chose, clamped to what Twitch accepts: a
+ * custom reward title must be 1-45 characters. Trailing and leading space is
+ * trimmed because Twitch rejects a title that is only whitespace, and an empty
+ * result falls back to the catalogue name rather than failing the whole setup. */
+QString TwitchIntegration::titleFor(const QString& action) const {
+    const auto* effect = rr::findViewerEffect(action);
+    const QString fallback = effect ? effect->title : action;
+    QString chosen = titles_.value(action).trimmed();
+    if (chosen.isEmpty()) chosen = fallback;
+    if (chosen.size() > 45) chosen = chosen.left(45).trimmed();
+    return chosen.isEmpty() ? fallback : chosen;
 }
 
 void TwitchIntegration::disconnectAccount() {
@@ -325,7 +400,7 @@ void TwitchIntegration::ensureRewardAt(int index) {
     }
 
     const auto& effect = catalogue.at(index);
-    const QString title = effect.title;
+    const QString title = titleFor(effect.action);
     const int cost = costFor(effect.action);
     const QString existing = existingRewards_.value(title);
 
@@ -460,6 +535,31 @@ void TwitchIntegration::handleEventSubMessage(QWebSocket* socket, const QString&
     }
 }
 
+/* One report of what Twitch will actually deliver. The old test was
+ * `subscribedRewardIds_.size() >= rewardIdByAction_.size()`, which silently
+ * failed whenever the two disagreed -- and they disagree constantly, because
+ * rewardIdByAction_ also holds every reward created by an earlier run, and
+ * effects that are now disabled or sold for Bits are never subscribed. The
+ * status then stayed on "connecting EventSub" forever even though the
+ * subscriptions that did succeed were working. */
+void TwitchIntegration::reportSubscriptionState() {
+    int expected = 0;
+    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+        if (enabled_.contains(it.key()) && wantsChannelPoints(it.key())) ++expected;
+    }
+    if (subscribedRewardIds_.size() < expected) return;
+    const bool bitsPending = !bitsActions_.isEmpty() && !hasBitsRead_;
+    if (bitsPending) {
+        setStatus("Connected to Twitch as @" + broadcasterName_
+            + " · Channel Points rewards are active. Bits effects need bits:read: reconnect to grant it.");
+    } else if (!bitsActions_.isEmpty() && !cheersSubscribed_) {
+        setStatus("Connected to Twitch as @" + broadcasterName_
+            + " · Channel Points rewards are active. Bits effects are not subscribed yet.");
+    } else {
+        setStatus("Connected to Twitch as @" + broadcasterName_ + " · Retro Roulette rewards are active.");
+    }
+}
+
 void TwitchIntegration::subscribeToRedemptions(const QString& sessionId) {
     if (sessionId.isEmpty() || !authorized_) return;
     subscribedRewardIds_.clear();
@@ -483,16 +583,7 @@ void TwitchIntegration::subscribeToReward(const QString& sessionId, const QStrin
             return;
         }
         subscribedRewardIds_.insert(rewardId);
-        if (subscribedRewardIds_.size() >= rewardIdByAction_.size()) {
-            /* Say exactly what is live. Claiming "rewards are active" while the
-             * cheer subscription was skipped is how the last 403 went unnoticed
-             * until a viewer tried to buy something. */
-            const bool bitsPending = !bitsActions_.isEmpty() && !hasBitsRead_;
-            setStatus("Connected to Twitch as @" + broadcasterName_
-                + (bitsPending
-                    ? " · Channel Points rewards are active. Bits effects need bits:read: reconnect to grant it."
-                    : " · Retro Roulette rewards are active."));
-        }
+        reportSubscriptionState();
     });
 }
 
@@ -518,6 +609,7 @@ void TwitchIntegration::subscribeToCheers(const QString& sessionId) {
             return;
         }
         cheersSubscribed_ = true;
+        reportSubscriptionState();
     });
 }
 
@@ -528,11 +620,26 @@ void TwitchIntegration::handleCheer(const QString& messageId, const QJsonObject&
     while (seenMessageOrder_.size() > 2048) {
         seenMessageIds_.remove(seenMessageOrder_.takeFirst());
     }
-    const QString message = event.value("message").toString();
+    /* channel.cheer carries `message` as an OBJECT ({"text":...}), not a string.
+     * toString() on it returns an empty QString, so reading it directly made
+     * every cheer parse to no effect and every Bits purchase silently vanish.
+     * Fall back to the object's text and then to the old flat form. */
+    const QJsonValue messageValue = event.value("message");
+    const QString message = messageValue.isObject()
+        ? messageValue.toObject().value("text").toString()
+        : messageValue.toString();
     const int bits = event.value("bits").toInt();
     if (bits <= 0) return;
     const QString action = rr::effectForCheer(message);
-    if (action.isEmpty() || !bitsActions_.contains(action)) return;
+    if (action.isEmpty() || !bitsActions_.contains(action)) {
+        /* A cheer that names no effect, or names one sold for Channel Points,
+         * is not a purchase. Say so rather than leaving the viewer wondering
+         * why their Bits did nothing. */
+        if (!action.isEmpty())
+            setStatus(QStringLiteral("Ignored a cheer for %1: that effect is sold for Channel Points, not Bits.")
+                          .arg(action));
+        return;
+    }
     /* Cheers cannot be refunded: Twitch has no "give bits back" API, and a cheer
      * is already public. So the cost is checked before anything happens, and a
      * cheer that is too small buys nothing rather than half an effect. */
@@ -563,28 +670,27 @@ void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonOb
     for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
         if (it.value() == rewardId) { action = it.key(); break; }
     }
-    if (action.isEmpty()) return;
+    if (action.isEmpty()) {
+        /* The reward exists in the channel but no action maps to it: it was
+         * disabled or never created by this session. Never leave a viewer's
+         * points hanging on a redemption nobody will act on. */
+        const QString orphanId = event.value("id").toString();
+        if (!orphanId.isEmpty()) {
+            redemptionRewardIds_.insert(orphanId, rewardId);
+            completeAction(orphanId, QStringLiteral("unknown reward"), false);
+        }
+        setStatus(QStringLiteral("Refunded a redemption for \"%1\": no Retro Roulette effect matches it.").arg(title));
+        return;
+    }
     const QString redemptionId = event.value("id").toString();
     if (!redemptionId.isEmpty()) redemptionRewardIds_.insert(redemptionId, rewardId);
 
-    /* A reward whose effect takes viewer input carries the viewer's text here.
-     * It is validated against the catalogue's range rather than trusted: a
-     * viewer can type anything, and an out-of-range rewind must be refused and
-     * refunded, not clamped into something the streamer never agreed to give. */
-    QString input = event.value("user_input").toString().trimmed();
-    const auto* effect = rr::findViewerEffect(action);
-    if (effect && effect->takesViewerInput) {
-        const int value = rr::clampViewerDuration(*effect, input);
-        if (value < 0) {
-            if (!redemptionId.isEmpty()) completeAction(redemptionId, action, false);
-            setStatus(QString("Refunded a %1 redemption: \"%2\" is not a valid value.")
-                .arg(action, input));
-            return;
-        }
-        /* The validated number travels with the action so the handler does not
-         * have to re-parse viewer text. */
-        action = QString("%1:%2").arg(action).arg(value);
-    }
+    /* No Retro Roulette reward prompts for viewer input: the duration is the
+     * streamer's, and every viewer gets the same one. A streamer's own reward
+     * may still be configured to ask, so any text is dropped rather than
+     * validated -- refusing a redemption over input the app never asked for
+     * would refund a viewer for typing something harmless.
+     */
 
     const QString viewer = event.value("user_name").toString(event.value("user_login").toString("viewer"));
     broadcastOverlayAlert(action, viewer, title);

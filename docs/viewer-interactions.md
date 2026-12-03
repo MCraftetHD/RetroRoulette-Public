@@ -9,10 +9,14 @@ grammar works, and what to do when something does not fire.
 Nine effects. The two old rewards (`Reset Game`, `Rewind`) keep their names and
 channel ids, so an existing channel keeps working after the update.
 
+**Every reward name is yours to change** in *Settings → Twitch* — the titles
+below are only the defaults. Names are matched to rewards by title, so renamed
+rewards are created and updated under the new name.
+
 | Action string | Reward title | What it does | Channel Points | Bits |
 | --- | --- | --- | :-: | :-: |
 | `reset` | Reset Game | Restarts the current game | ✓ | ✓ |
-| `rewind` | Rewind | Rewinds the run; viewers may pick 1–60 s | ✓ | ✓ |
+| `rewind` | Rewind | Rewinds the run by the configured amount | ✓ | ✓ |
 | `skip` | Skip This Game | Ends the run early and moves on | ✓ | ✓ |
 | `invincible` | Temporary Invincibility | Invulnerability; **queues** if the current game cannot use it | ✓ | ✓ |
 | `slowmo` | Slow Motion | Slows gameplay, then restores it | ✓ | ✓ |
@@ -21,16 +25,21 @@ channel ids, so an existing channel keeps working after the update.
 | `ink` | Ink Splat | Ink splats over the screen | ✓ | ✓ |
 | `zoom` | Zoom and Shake | Zoom plus camera shake | ✓ | ✓ |
 
-Every effect has its own **on/off switch, price, currency and duration** in
+Every effect has its own **name, on/off switch, price, currency and duration** in
 *Settings → Twitch*.
+
+**Durations belong to the streamer.** A viewer cannot choose how long an effect
+lasts or how far to rewind — every viewer gets the amount you configured, and no
+reward prompts for a number. A changed duration applies to the next
+redemption; nothing is stored on the reward itself.
 
 ## Setting it up
 
 1. Create a Twitch application and put its Client ID in *Settings → Twitch*.
    Add `http://localhost:43870/twitch-auth/` as a redirect URL in the Twitch
    developer console.
-2. For each effect, tick **On**, set a **Price**, choose **Currency**, and set a
-   **Duration** where the row offers one.
+2. For each effect, set the **Reward name**, tick **On**, set a **Price**, choose
+   **Currency**, and set a **Duration** where the row offers one.
 3. Press **CONNECT & CREATE REWARDS**. Every enabled Channel Points reward is
    created or updated in your channel in one pass; any reward that fails is
    reported and the rest still get created.
@@ -40,6 +49,24 @@ Channel Points rewards are created by Retro Roulette, so you do not need to add
 them by hand. If you disable an effect, its reward is simply not created — an
 existing reward with that title is left alone but no longer subscribed, so it
 will not fire.
+
+## The OBS overlay
+
+The overlay URL is `http://127.0.0.1:43871/overlay`. Add it as an OBS Browser
+Source with a transparent background. It shows two things, both driven by the
+same event stream:
+
+- A **centre banner** naming the effect and the viewer, in that effect's own
+  colour. Every effect is labelled individually (`TIME REWIND`, `PIXELATE`,
+  `CONTROLLER CHAOS`, …), so a viewer can see what was bought without reading
+  the chat.
+- A **bottom-right notification** for each redemption, which stays for about
+  eight seconds and stacks up to five entries, newest nearest the corner. It is
+  a short record of who bought what, so a burst of redemptions does not
+  overwrite itself.
+
+The overlay works for every effect and both currencies. It is served from
+localhost only and needs Retro Roulette running.
 
 ## Bits
 
@@ -80,9 +107,9 @@ The rule is uniform and visible on stream:
   supports one. The alert says `INVINCIBILITY QUEUED` rather than implying it
   started. It is fulfilled, not refunded, so the viewer cannot keep the points
   and still receive the effect later.
-- **Invalid viewer input is refunded.** A rewind prompt answered with `999` or
-  `abc` is refused and cancelled rather than silently clamped to something you
-  never agreed to give.
+- **Leftover viewer text is ignored, not refunded.** No Retro Roulette reward
+  asks for input any more, so digits that arrive anyway are discarded. Refunding
+  a viewer for typing something harmless would cost them their points.
 
 ## Known limitations
 
