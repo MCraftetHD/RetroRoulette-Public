@@ -465,12 +465,14 @@ int main() {
     const auto rewindUiHeader = rr::patchRunnerRewindStateUiHeader(
         "bool cyc_state_ui_open(int rewind);\nvoid cyc_state_ui_close(void);\n");
     check(rewindUiHeader && rewindUiHeader->find("cyc_state_ui_rewind_seconds(int seconds)") != std::string::npos);
+    check(rewindUiHeader && rewindUiHeader->find("cyc_state_ui_set_rewind_enabled(int on)") != std::string::npos);
     const auto rewindUi = rr::patchRunnerRewindStateUi(
         "extern \"C\" bool cyc_state_ui_open(int rewind) {\n    return true;\n}\n");
     check(rewindUi && rewindUi->find("history[chosen].frame") != std::string::npos);
     check(rewindUi && rewindUi->find("rbe_snap_ring_drop_after(ring, tick)") != std::string::npos);
     check(rewindUi && rewindUi->find("RR_SAVESTATES_UNLOCKED") != std::string::npos);
     check(rewindUi && rewindUi->find("if (rewind && !enabled)") != std::string::npos);
+    check(rewindUi && rewindUi->find("cyc_state_ui_set_rewind_enabled") != std::string::npos);
 
     const auto savestateGate = rr::patchRunnerSavestateGate(
         "static bool save_state_slot(void)\n{\n    return true;\n}\n"
@@ -481,6 +483,8 @@ int main() {
         "static void tcp_setup(void)\n{\n}\n"
         "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);\n");
     check(rewindTcp && rewindTcp->find("cyc_tcp_register(\"rewind\"") != std::string::npos);
+    check(rewindTcp && rewindTcp->find("cyc_tcp_register(\"rewind_config\"") != std::string::npos);
+    check(rewindTcp && rewindTcp->find("RR_REWIND_CONTROL_FILE") != std::string::npos);
     check(rewindTcp && rewindTcp->find("seconds < 1 || seconds > 60") != std::string::npos);
     check(rewindTcp && rewindTcp->find("RrRewindSlot s_rr_rw_slots") != std::string::npos);
     check(rewindTcp && rewindTcp->find("rr_rw_rewind_seconds") != std::string::npos);
@@ -490,6 +494,7 @@ int main() {
         "            cyc_run_frame();\n"
         "            cyc_host_frame_done(++s_frames_done);\n"
         "        }\n");
+    check(nativeRewindPrePause && nativeRewindPrePause->find("rr_rw_poll_control_file();") != std::string::npos);
     check(nativeRewindPrePause && nativeRewindPrePause->find("rr_rw_step_back();") != std::string::npos);
     check(nativeRewindPrePause && nativeRewindPrePause->find("rr_rw_maybe_capture(s_frames_done);") != std::string::npos);
     check(nativeRewindPrePause && nativeRewindPrePause->find("if (!s_rr_rw_active && (online || (!open && !inactive)))") != std::string::npos);

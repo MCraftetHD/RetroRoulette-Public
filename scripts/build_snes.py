@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-70"
+_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-71"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -5654,16 +5654,16 @@ static int rr_interrupt_diag(void) {
         '''/* Retro Roulette: end the current suspension record. Every path that ends a
 ''',
         '''/* Retro Roulette: how many fields a suspended handler may be continued
- * before the driver ends it. Eight is long enough for a handler doing real
- * work across a field boundary, and short enough that one which never yields
- * costs ~130 ms instead of the run. RR_SUSPEND_FIELD_CAP overrides it; 0
- * disables the cap. */
+ * without APU port progress before the driver ends it. 180 fields (~3s) is
+ * long enough for multi-field level decompression (e.g. DKC3's $BB86C5) and
+ * still ends a runaway non-APU handler well before the 600-field hard cap.
+ * RR_SUSPEND_FIELD_CAP overrides it; 0 disables the cap. */
 static int s_rr_suspend_cap = -1;
 
 static unsigned rr_suspend_field_cap(void) {
   if (s_rr_suspend_cap < 0) {
     const char *env = getenv("RR_SUSPEND_FIELD_CAP");
-    long value = (env && *env) ? strtol(env, NULL, 10) : 8L;
+    long value = (env && *env) ? strtol(env, NULL, 10) : 180L;
     if (value < 0) value = 0;
     if (value > 100000L) value = 100000L;
     s_rr_suspend_cap = (int)value;
@@ -7212,18 +7212,149 @@ def patch_framework_rewind_and_savestates(framework: pathlib.Path) -> None:
 
     # 1. Seed RunRewindLoop's edge detector from currently held pad buttons so a
     # held A/B press at the moment rewind opens does not exit on pump 0.
+    # Also support live rewind enable/disable & remote trigger polling via
+    # RR_REWIND_CONTROL_FILE (matching RR_AUDIO_CONTROL_FILE / RR_INVINCIBILITY_CONTROL_FILE).
+    replace_once(
+        "runner/src/snes_rewind.h",
+        """void snes_rewind_commit(void);""",
+        """void snes_rewind_commit(void);
+int snes_rewind_back_seconds(int seconds);""",
+    )
+    replace_once(
+        "runner/src/snes_rewind.c",
+        """    if (s_host_enabled == 0) { s_enabled = 0; return; }
+    off = getenv("SNESRECOMP_REWIND");
+    if (off && off[0] == '0') { s_enabled = 0; return; }
+
+    s_depth = env_int("SNESRECOMP_REWIND_DEPTH", def_depth,
+                      RW_DEPTH_MIN, RW_DEPTH_MAX);
+    s_interval = env_int("SNESRECOMP_REWIND_INTERVAL", def_interval,
+                         RW_INTERVAL_MIN, RW_INTERVAL_MAX);""",
+        """    if (s_host_enabled == 0) { s_enabled = 0; return; }
+    if (s_host_enabled < 0) {
+        off = getenv("SNESRECOMP_REWIND");
+        if (off && off[0] == '0') { s_enabled = 0; return; }
+    }
+
+    s_depth = (s_host_enabled > 0 && s_host_depth > 0)
+        ? def_depth
+        : env_int("SNESRECOMP_REWIND_DEPTH", def_depth, RW_DEPTH_MIN, RW_DEPTH_MAX);
+    s_interval = (s_host_enabled > 0 && s_host_interval > 0)
+        ? def_interval
+        : env_int("SNESRECOMP_REWIND_INTERVAL", def_interval, RW_INTERVAL_MIN, RW_INTERVAL_MAX);
+    if (s_depth < RW_DEPTH_MIN) s_depth = RW_DEPTH_MIN;
+    if (s_depth > RW_DEPTH_MAX) s_depth = RW_DEPTH_MAX;
+    if (s_interval < RW_INTERVAL_MIN) s_interval = RW_INTERVAL_MIN;
+    if (s_interval > RW_INTERVAL_MAX) s_interval = RW_INTERVAL_MAX;""",
+    )
+    replace_once(
+        "runner/src/snes_rewind.c",
+        """void snes_rewind_close(void) { s_open = 0; s_sel = 0; }""",
+        """int snes_rewind_back_seconds(int seconds) {
+    int target_sel;
+    int interval = s_interval > 0 ? s_interval : RW_INTERVAL_DEFAULT;
+    if (seconds < 1 || !snes_rewind_open()) return 0;
+    target_sel = (seconds * 60 + (interval / 2)) / interval;
+    if (target_sel < 1) target_sel = 1;
+    if (target_sel >= s_count) target_sel = s_count - 1;
+    s_sel = target_sel;
+    snes_rewind_commit();
+    return 1;
+}
+
+void snes_rewind_close(void) { s_open = 0; s_sel = 0; }""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """  if (game->state_menu_hotkeys) ConfigUseStateMenuDefaults();""",
+        """  ConfigUseStateMenuDefaults();""",
+    )
+    replace_once(
+        "runner/src/desktop/host_main.c",
+        """  if (g_game->state_menu_hotkeys) {""",
+        """  if (1 || g_game->state_menu_hotkeys) {""",
+    )
     replace_once(
         "runner/src/desktop/host_main.c",
         """static void RunRewindLoop(bool *running) {
   uint32 prev_pad = 0;""",
         """static bool SnesSavestatesUnlocked(void) {
-  const char *v = HostGetenv("RR_SAVESTATES_UNLOCKED");
+  const char *v = getenv("RR_SAVESTATES_UNLOCKED");
   return v && v[0] == '1';
 }
 
+static int s_rr_snes_rewind_override = -1;
+static int s_rr_snes_rewind_depth = 0;
+static int s_rr_snes_rewind_interval = 0;
+static long long s_rr_snes_rewind_last_seq = -1;
+static long long s_rr_snes_rewind_last_trigger = 0;
+static unsigned s_rr_snes_rewind_poll_div = 0;
+static int s_rr_snes_rewind_pending_seconds = 0;
+
 static bool SnesRewindUnlocked(void) {
-  const char *v = HostGetenv("RR_REWIND_UNLOCKED");
+  if (s_rr_snes_rewind_override >= 0)
+    return s_rr_snes_rewind_override != 0;
+  const char *v = getenv("RR_REWIND_UNLOCKED");
   return v && v[0] == '1';
+}
+
+static void rr_snes_rewind_poll(void) {
+  if ((s_rr_snes_rewind_poll_div++ & 7u) != 0u) return;
+  const char *cf = getenv("RR_REWIND_CONTROL_FILE");
+  if (!cf || !cf[0]) return;
+  FILE *fp = fopen(cf, "rb");
+  if (!fp) return;
+  char buf[512];
+  size_t rd = fread(buf, 1, sizeof(buf) - 1, fp);
+  fclose(fp);
+  buf[rd] = '\\0';
+  long long seq = -1;
+  int enabled = SnesRewindUnlocked() ? 1 : 0;
+  int depth = s_rr_snes_rewind_depth;
+  int interval = s_rr_snes_rewind_interval;
+  long long trigger = -1;
+  int trigger_seconds = 0;
+  char *p = buf;
+  while (p && *p) {
+    char *nl = strchr(p, '\\n');
+    if (nl) *nl = '\\0';
+    char *cr = strchr(p, '\\r');
+    if (cr) *cr = '\\0';
+    if (strncmp(p, "seq=", 4) == 0) seq = strtoll(p + 4, NULL, 10);
+    else if (strncmp(p, "enabled=", 8) == 0) enabled = atoi(p + 8) ? 1 : 0;
+    else if (strncmp(p, "depth=", 6) == 0) depth = atoi(p + 6);
+    else if (strncmp(p, "interval=", 9) == 0) interval = atoi(p + 9);
+    else if (strncmp(p, "trigger=", 8) == 0) trigger = strtoll(p + 8, NULL, 10);
+    else if (strncmp(p, "trigger_seconds=", 16) == 0) trigger_seconds = atoi(p + 16);
+    p = nl ? (nl + 1) : NULL;
+  }
+  if (seq < 0 || seq == s_rr_snes_rewind_last_seq) return;
+  s_rr_snes_rewind_last_seq = seq;
+  const int prev_enabled = SnesRewindUnlocked() ? 1 : 0;
+  const int prev_depth = s_rr_snes_rewind_depth;
+  const int prev_interval = s_rr_snes_rewind_interval;
+  s_rr_snes_rewind_override = enabled ? 1 : 0;
+  if (depth > 0) s_rr_snes_rewind_depth = depth;
+  if (interval > 0) s_rr_snes_rewind_interval = interval;
+  if (enabled != prev_enabled ||
+      (enabled && (s_rr_snes_rewind_depth != prev_depth ||
+                   s_rr_snes_rewind_interval != prev_interval)) ||
+      (enabled && !snes_rewind_enabled())) {
+    snes_rewind_shutdown();
+    snes_rewind_set_defaults(enabled, s_rr_snes_rewind_depth, s_rr_snes_rewind_interval);
+    if (enabled) snes_rewind_configure();
+  }
+  if (trigger > s_rr_snes_rewind_last_trigger) {
+    s_rr_snes_rewind_last_trigger = trigger;
+    if (SnesRewindUnlocked() && snes_rewind_enabled() &&
+        !snes_rewind_is_open() && !snes_savestate_menu_is_open()) {
+      if (trigger_seconds > 0) {
+        s_rr_snes_rewind_pending_seconds = trigger_seconds;
+      } else {
+        g_rewind_hotkey = 1;
+      }
+    }
+  }
 }
 
 static void RunRewindLoop(bool *running) {
@@ -7254,7 +7385,20 @@ static void RunRewindLoop(bool *running) {
       if (!snes_savestate_menu_is_open())
         (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
     }""",
-        """    if (SnesRewindUnlocked() &&
+        """    rr_snes_rewind_poll();
+    if (SnesRewindUnlocked() && s_rr_snes_rewind_pending_seconds > 0 &&
+        !snes_rewind_is_open() && !snes_savestate_menu_is_open()) {
+      const int secs = s_rr_snes_rewind_pending_seconds;
+      s_rr_snes_rewind_pending_seconds = 0;
+      if (snes_rewind_back_seconds(secs)) {
+        ResetAudioTimeline();
+        g_state_generation = RtlStateGeneration();
+        GameReset();
+        continue;
+      }
+    }
+    s_rr_snes_rewind_pending_seconds = 0;
+    if (SnesRewindUnlocked() &&
         (g_rewind_hotkey || PadGesturePressed(&g_rewind_gesture)) &&
         !snes_rewind_is_open() && !snes_savestate_menu_is_open()) {
       g_rewind_hotkey = 0;
@@ -8783,10 +8927,10 @@ static void rr_invinc_parse(const char *spec) {
 static void rr_invinc_tick(void) {
   if (!s_rr_invinc.inited) {
     s_rr_invinc.inited = 1;
-    rr_invinc_parse(HostGetenv("RR_INVINCIBILITY_HOLDS"));
+    rr_invinc_parse(getenv("RR_INVINCIBILITY_HOLDS"));
   }
   if ((s_rr_invinc.poll_div++ & 7u) == 0u) {
-    const char *cf = HostGetenv("RR_INVINCIBILITY_CONTROL_FILE");
+    const char *cf = getenv("RR_INVINCIBILITY_CONTROL_FILE");
     if (cf && cf[0]) {
       FILE *fp = fopen(cf, "rb");
       if (fp) {
