@@ -422,6 +422,19 @@ QString segagenesisrecompRootFor(const QString& title) {
     }
     return segagenesisrecompRoot();
 }
+/* Every Genesis title this launcher can build, in src/rom_catalog.cpp order.
+ * `patchDescription` needs them one at a time because each has its own engine
+ * pin, and tests/patch_scope_test.py holds both this list and the helper's
+ * GENESIS_TITLES to the catalog. */
+QStringList genesisTitles() {
+    return {
+        QStringLiteral("Sonic the Hedgehog"),
+        QStringLiteral("Knuckles in Sonic 2"),
+        QStringLiteral("Sonic 3 & Knuckles"),
+        QStringLiteral("Sonic the Hedgehog 3"),
+    };
+}
+
 QString genesisEngineRefFor(const QString& title) {
     if (title == QStringLiteral("Sonic the Hedgehog")) {
 #ifdef RR_SONIC1_ENGINE_REF
@@ -1409,9 +1422,16 @@ PatchDescription& patchDescription(const QString& console) {
         arguments << "--framework-ref" << QStringLiteral(RR_SNESRECOMP_REF);
 #endif
     } else {
-#ifdef RR_SEGAGENESISRECOMP_REF
-        arguments << "--engine-ref" << QStringLiteral(RR_SEGAGENESISRECOMP_REF);
-#endif
+        /* Genesis stages each title from its OWN engine pin, and that pin is
+         * part of the title's fingerprint. Passing the console-wide
+         * RR_SEGAGENESISRECOMP_REF here made the launcher's expectation differ
+         * from every build's report, so all four Sonic titles failed to build.
+         * These are the same refs the build path passes, in the same order. */
+        const QStringList titles = genesisTitles();
+        for (const QString& title : titles) {
+            arguments << "--engine-refs"
+                      << (title + QLatin1Char('=') + genesisEngineRefFor(title));
+        }
     }
     /* This runs on the UI thread, so it must never block on a hung child.
      * `--describe` imports the helper and reads its own source: tens of

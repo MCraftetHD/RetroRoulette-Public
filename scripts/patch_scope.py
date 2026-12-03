@@ -180,6 +180,21 @@ class Registry:
         self.ref = ref or "unpinned"
         self.launcher_hint = launcher_hint
         self._patches: list[Patch] = []
+        self._title_refs: dict[str, str] = {}
+
+    def set_title_refs(self, refs: Mapping[str, str]) -> None:
+        """Give titles their own engine pin instead of the console-wide one.
+
+        Genesis stages each title from its own engine commit, and that commit is
+        part of the title's fingerprint. A single ``ref`` for the whole console
+        therefore describes a build that never happens, and the launcher and the
+        build helper disagree on every title. SNES does not need this: every
+        SNES title shares one framework pin.
+        """
+        self._title_refs = {title: (ref or "unpinned") for title, ref in refs.items()}
+
+    def ref_for(self, title: str) -> str:
+        return self._title_refs.get(title, self.ref)
 
     def add(self, name: str, scope, revision: str, function: Callable,
             label: str = "") -> Patch:
@@ -214,7 +229,7 @@ class Registry:
         parts = [f"{patch.name}={identity}"
                  for patch in sorted(self._patches, key=lambda p: p.name)
                  if (identity := patch.identity_for(title)) is not None]
-        return _digest("\n".join([self.console, self.ref, *parts]))[:16]
+        return _digest("\n".join([self.console, self.ref_for(title), *parts]))[:16]
 
     def applicable(self, title: str) -> list[Patch]:
         return [patch for patch in self._patches if patch.applies_to(title)]
@@ -224,6 +239,7 @@ class Registry:
         games = {}
         for title in titles:
             games[title] = {
+                "ref": self.ref_for(title),
                 "fingerprint": self.fingerprint(title),
                 "patches": {
                     patch.name: patch.identity_for(title)
