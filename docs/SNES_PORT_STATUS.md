@@ -113,6 +113,44 @@ C comments, read out of the raw text, inert to the compiler. See
 [PATCH_SCOPES.md](PATCH_SCOPES.md) for the rules, for `--describe`, and for the
 titles each console's table is held to.
 
+### The half-written jump table (rr-spc-lost-75)
+
+`-74` was written to answer "what did the losing instruction consume", and its
+first run answered it even though half the report did not print.
+
+The missing half was a bug in `-74` itself: the jump analysis was gated on
+`spc->op == 0x1fu`, but the report fires on a run of NOPs, so the losing opcode
+is a NOP by definition and the gate could never open. `-75` finds the last
+indirect jump in the ring instead and analyses that.
+
+What the run showed is enough to name the fault. The ring holds both passes
+through the same dispatch, and the jump table is **half populated**:
+
+| pass | X | slot | target | bytes at target |
+|---|---|---|---|---|
+| healthy | `$0A` | `$0FAF` | `$0D34` | real handler |
+| fatal | `$68` | `$100D` | `$ECC4` | erased RAM |
+
+`$100D` is 94 bytes further into the same table than `$0FAF`. Five table slots
+were written; the sixth was not. A corrupt index would send the jump anywhere --
+half a table means the table is half written, i.e. **the driver dispatched while
+its own image was still being uploaded**. The fatal pass then landed at `$ECC4`
+and slid through zeros until the guest's handshake at `$B28489` timed out
+(`[triage]` calls that "sound upload not finishing"; the upload had in fact
+finished and it was the driver that was gone).
+
+So a table slot holding no code is not a value to interpret. `-75` holds the
+dispatch instead: it rewinds the PC to the jump and lets the driver retry, and
+reports each deferral. The bound is 64, because an unbounded hold would mask a
+genuinely corrupt table as a slow upload and hang the run rather than report it.
+
+Note what was ruled out along the way. The upload is not slow and does not
+stall: the `[apu_loader]` lines near the crash are emitted inside `[apu_spin]`
+with TMNT IV's direct-page layout, so for DKC3 they describe whatever the crash
+left behind, not progress. The index is not obviously corrupt either -- a
+plausible pointer (`$134F`) yields the plausible index `$34`. And the handshake
+is healthy up to the jump (`spc_rd=988 spc_wr=247`).
+
 `buildFlavorFor` no longer includes the console-wide revision in the SNES or
 Genesis flavour, and `nativeBuildVersionMatches` no longer gates those consoles
 on `requiredRunnerVersionFor` -- doing either would put the old behaviour back,

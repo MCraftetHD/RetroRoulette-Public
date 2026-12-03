@@ -233,7 +233,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 #
 # The revision is kept, and still bumps, because a deliberate "rebuild
 # everything" is occasionally the right answer. It is no longer the only lever.
-_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-74"
+_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-75"
 
 #: Titles in ``src/rom_catalog.cpp`` with console "SNES", in catalog order.
 #: ``tests/patch_scope_test.py`` fails if this drifts from the catalog.
@@ -6317,13 +6317,18 @@ static int s_rr_spc_lost_driver_seen;
 static unsigned s_rr_spc_lost_nops;
 static int s_rr_spc_lost_in_slide;
 static unsigned s_rr_spc_lost_reports;
+/* Bounded on purpose: an unbounded hold would mask a genuinely corrupt table as
+ * a slow upload, and the run would then hang instead of reporting. */
+static unsigned s_rr_spc_lost_dispatch_deferrals;
 
 static uint8_t rr_spc_lost_byte(const Apu *apu, uint16_t adr) {
   return apu->ram[adr];
 }
 
 static void rr_spc_lost_note(Apu *apu) {
-  const Spc *spc = apu->spc;
+  /* Not const: the rr-spc-lost-75 deferral rewinds spc->pc to the jump it
+   * refuses to take. Everything else here only reads. */
+  Spc *spc = apu->spc;
   if (!spc) return;
   {
     RrSpcStep *s = &s_rr_spc_lost[s_rr_spc_lost_n++ % RR_SPC_LOST_RING];
@@ -6344,6 +6349,53 @@ static void rr_spc_lost_note(Apu *apu) {
     s_rr_spc_lost_in_slide = 0;
   }
   if (!s_rr_spc_lost_driver_seen) return;
+  /* Retro Roulette (rr-spc-lost-75): do not report, and do not let the driver
+   * take an indirect jump, until the upload has finished.
+   *
+   * The driver's dispatch is `$0850 MOV A,$44 / $0852 MOV Y,$54 / MOVW $00,YA
+   * / $0858 MOV A,[$00]+Y / $085F JMP [$0FA5+X]`, and the -74 report caught the
+   * losing pass reading a jump table that is only half populated: slot $0FAF
+   * held $0D34 -- a real handler, the same one the healthy pass reached -- while
+   * slot $100D, 94 bytes further into the same table, held $C4EC, which is
+   * erased RAM. The ring then shows the fatal pass landing at $ECC4 and sliding
+   * through zeros until the guest's handshake at $B28489 timed out.
+   *
+   * A corrupt index would send the jump anywhere. Half a table means the table
+   * is half written: the driver dispatched while its own image was still being
+   * uploaded. (The `[apu_loader]` lines near the crash are not evidence either
+   * way -- that trace is emitted inside `[apu_spin]` with TMNT IV's direct-page
+   * layout, so for DKC3 it describes whatever the crash left behind.)
+   *
+   * So a table slot holding no code is not a value to interpret -- it is a
+   * statement that the table is not loaded. Stop the dispatch instead of
+   * following it into RAM: rewind the PC to the jump and let the driver retry
+   * once the uploader has caught up. Every one of these is reported, because a
+   * bounded stream is what proves the window closes rather than widens. */
+  if (spc->op == 0x1fu && s_rr_spc_lost_dispatch_deferrals < 64u) {
+    const uint16_t base = (uint16_t)(
+        rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 1u)) |
+        ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 2u)) << 8));
+    const uint16_t slot = (uint16_t)(base + spc->x);
+    const uint16_t target = (uint16_t)(
+        rr_spc_lost_byte(apu, slot) |
+        ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(slot + 1u)) << 8));
+    /* A valid slot always points at an instruction. Zero means the uploader has
+     * not written it; the top of the address space is the IPL ROM, which a
+     * driver never needs to jump to from its own table. */
+    if (rr_spc_lost_byte(apu, target) == 0u ||
+        (target >= 0xffc0u && target != 0xffc0u)) {
+      ++s_rr_spc_lost_dispatch_deferrals;
+      fprintf(stderr,
+              "[spc_lost] deferral %u: JMP [$%04X+X] x=$%02X -> $%04X holds"
+              " $%02X -- table not loaded yet, holding the dispatch\n",
+              s_rr_spc_lost_dispatch_deferrals, (unsigned)base,
+              (unsigned)spc->x, (unsigned)target,
+              (unsigned)rr_spc_lost_byte(apu, target));
+      fflush(stderr);
+      spc->pc = spc->opPc;
+      return;
+    }
+  }
   if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;
   if (s_rr_spc_lost_reports >= 4u) return;
   ++s_rr_spc_lost_reports;
@@ -6377,38 +6429,80 @@ static void rr_spc_lost_note(Apu *apu) {
      * the whole question: $085F is `JMP [$0FA5+X]`, a lawful indirect jump that
      * reaches $0D34 when X=$0A and erased RAM at $ECC4 when X=$68. Same code,
      * same operands, one different register -- and that register came from
-     * `MOV A,[$00]+Y` at $0858, i.e. from a table index in RAM. So print the
-     * pointer the jump used, the table window it indexed into, and the two
-     * bytes ($44/$54) the driver copies into that pointer. A stale index shows
-     * as a word outside driver memory; a correct one lands inside it.
+     * `MOV A,[$00]+Y` at $0858, i.e. from a table index in RAM.
+     *
+     * The report fires on a run of NOPs, so the losing opcode is a NOP by
+     * definition and `spc->op` is never the jump. Keying this on `spc->op` was
+     * why the first -74 build printed the state line and no jump line at all.
+     * The jump that lost the PC is the last indirect one in the ring, so find
+     * that and analyse what it read.
      */
-    if (spc->op == 0x1fu) {
-      const uint16_t base = (uint16_t)(rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 1u)) |
-                             (rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 2u)) << 8));
-      const uint16_t slot = (uint16_t)(base + spc->x);
-      const unsigned got = (unsigned)rr_spc_lost_byte(apu, slot) |
-                           ((unsigned)rr_spc_lost_byte(apu, (uint16_t)(slot + 1u)) << 8);
-      unsigned k;
-      /* The target ADDRESS is not the discriminator: DKC3's bad slot points
-       * at $ECC4, which lies inside the address range driver code occupies but
-       * holds nothing but $00. What separates a good jump from a fatal one is
-       * whether the target actually contains an instruction, so print the
-       * first bytes there and say plainly when they are all zero. */
-      fprintf(stderr,
-              "[spc_lost] jump: JMP [$%04X+X] x=$%02X slot=$%04X -> $%04X"
-              " tgt=%02X%02X%02X%s\n",
-              (unsigned)base, (unsigned)spc->x, (unsigned)slot, got,
-              (unsigned)rr_spc_lost_byte(apu, (uint16_t)got),
-              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 1u)),
-              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 2u)),
-              (unsigned)rr_spc_lost_byte(apu, (uint16_t)got) == 0u
-                  ? " (ZEROED - no code here)" : "");
-      fprintf(stderr, "[spc_lost] table $%04X:", (unsigned)(base & 0xfff0u));
-      for (k = 0; k < 24u; k++) {
-        const uint16_t a = (uint16_t)((base & 0xfff0u) + k);
-        fprintf(stderr, " %02X", (unsigned)rr_spc_lost_byte(apu, a));
+    {
+      unsigned j;
+      unsigned jump_at = RR_SPC_LOST_RING;
+      unsigned entry_at = 0;
+      unsigned indirect = 0;
+      const unsigned ring_n = s_rr_spc_lost_n < RR_SPC_LOST_RING
+          ? s_rr_spc_lost_n : RR_SPC_LOST_RING;
+      for (j = 0; j < ring_n; j++) {
+        const unsigned at = (s_rr_spc_lost_n - ring_n + j) % RR_SPC_LOST_RING;
+        if (s_rr_spc_lost[at].op == 0x1fu || s_rr_spc_lost[at].op == 0x3fu) {
+          jump_at = at;
+          entry_at = j;
+          ++indirect;
+        }
       }
-      fprintf(stderr, "\n");
+      if (jump_at == RR_SPC_LOST_RING) {
+        fprintf(stderr,
+                "[spc_lost] jump: no indirect jump in the last %u instructions"
+                " -- the PC was lost some other way\n", ring_n);
+      } else {
+        const RrSpcStep *js = &s_rr_spc_lost[jump_at];
+        const uint16_t base = (uint16_t)(
+            rr_spc_lost_byte(apu, (uint16_t)(js->op_pc + 1u)) |
+            ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(js->op_pc + 2u)) << 8));
+        const uint16_t slot = (uint16_t)(base + js->x);
+        const uint16_t got = (uint16_t)(
+            rr_spc_lost_byte(apu, slot) |
+            ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(slot + 1u)) << 8));
+        /* The target ADDRESS is not the discriminator: DKC3's bad slot points
+         * at $ECC4, which lies inside the address range driver code occupies
+         * but holds nothing but $00. What separates a good jump from a fatal
+         * one is whether the target actually contains an instruction. */
+        fprintf(stderr,
+                "[spc_lost] jump: JMP [$%04X+X] at $%04X x=$%02X slot=$%04X"
+                " -> $%04X tgt=%02X%02X%02X%s (entry %u of %u, %u indirect)\n",
+                (unsigned)base, (unsigned)js->op_pc, (unsigned)js->x,
+                (unsigned)slot, (unsigned)got,
+                (unsigned)rr_spc_lost_byte(apu, got),
+                (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 1u)),
+                (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 2u)),
+                rr_spc_lost_byte(apu, got) == 0u
+                    ? " (ZEROED - no code here)" : "",
+                entry_at, ring_n, indirect);
+        {
+          unsigned k;
+          fprintf(stderr, "[spc_lost] table $%04X:",
+                  (unsigned)(base & 0xfff0u));
+          for (k = 0; k < 24u; k++) {
+            const uint16_t a = (uint16_t)((base & 0xfff0u) + k);
+            fprintf(stderr, " %02X", (unsigned)rr_spc_lost_byte(apu, a));
+          }
+          fprintf(stderr, "\n");
+        }
+      }
+      /* How much of driver memory is populated. A jump table that is half
+       * erased means the driver dispatched into itself while its own upload
+       * was still running -- a sequencing fault, not a corrupt index. */
+      {
+        unsigned k, zero = 0, nonzero = 0;
+        for (k = 0x0200u; k < 0x1000u; k++) {
+          if (rr_spc_lost_byte(apu, (uint16_t)k) == 0u) ++zero; else ++nonzero;
+        }
+        fprintf(stderr,
+                "[spc_lost] ram $0200-$0FFF: %u code bytes, %u zero bytes\n",
+                nonzero, zero);
+      }
     }
     fprintf(stderr, "[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X "
             "slot0FAF=$%02X%02X slot100D=$%02X%02X\n",

@@ -1715,7 +1715,24 @@ int main() {
             // and so reported only after all 32 ring entries were NOPs.
             check(buildSnes.find("if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;") != std::string::npos);
             check(buildSnes.find("\"[spc_lost] #%u nop_run=%u pc=$%04X from=$%04X") != std::string::npos);
-            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-74\"") != std::string::npos);
+            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-75\"") != std::string::npos);
+            // -75: a dispatch whose jump-table slot holds no code is not a
+            // value to interpret -- it says the table is not written yet. The
+            // -74 report proved DKC3's table is half populated (slot $0FAF had
+            // $0D34, slot $100D had $C4EC), so the driver had dispatched while
+            // its own image was still being uploaded. The fix holds the jump
+            // and rewinds the PC instead of following it into RAM.
+            check(buildSnes.find("s_rr_spc_lost_dispatch_deferrals") != std::string::npos);
+            check(buildSnes.find("spc->pc = spc->opPc;") != std::string::npos);
+            check(buildSnes.find("table not loaded yet, holding the dispatch") != std::string::npos);
+            // The deferral must be bounded: an unbounded hold would turn a
+            // genuinely corrupt table into a hang instead of a report.
+            check(buildSnes.find("< 64u) {") != std::string::npos);
+            // -74 must not key on the losing opcode. The report fires on a run
+            // of NOPs, so spc->op is never the jump; the first -74 build printed
+            // the state line and no jump line at all because of exactly that.
+            check(buildSnes.find("no indirect jump in the last") != std::string::npos);
+            check(buildSnes.find("if (spc->op == 0x1fu) {") == std::string::npos);
             // -74: the losing indirect jump must report what it consumed, not
             // just the code that ran. DKC3's $ECC4 target sits inside the
             // driver-code address range but holds only zeros, so the report
