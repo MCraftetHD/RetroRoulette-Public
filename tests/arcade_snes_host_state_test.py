@@ -515,12 +515,19 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D2] = 0x01;
   s_fake_ram[0x1FD2] = 0x00;
   assert(g_rr_host_store_filter(0x1FAD, 0x00) == 0x09);
-  s_fake_ram[0x00D1] = 0x04;
-  s_fake_ram[0x00D2] = 0x04;
   s_fake_ram[0x1FAD] = 0x09;
-  for (int i = 0; i < 35; ++i) rr_mmx2_step();
+  s_fake_ram[0x00D1] = 0x02;
+  rr_mmx2_step();
   assert(s_rr_mmx2.items_granted && (s_fake_ram[0x1FD0] & 0x0Fu) == 0x0Fu);
   for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBB + i * 2] == 0x5Cu);
+  s_fake_ram[0x00D1] = 0x04;
+  s_fake_ram[0x00D2] = 0x04;
+  for (int i = 0; i < 35; ++i) rr_mmx2_step();
+  /* Death ($1F36 == 0) must NOT complete even when $00D2 == 0x0A. */
+  s_fake_ram[0x1F36] = 0x00;
+  g_rr_host_store_filter(0x00D2, 0x0A);
+  assert(!s_rr_mmx2.completed);
+  s_fake_ram[0x1F36] = 0x80;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx2.completed);
 
@@ -536,10 +543,6 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D2] = 0x01;
   s_fake_ram[0x1FD3] = 0x00;
   assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x04);
-  s_fake_ram[0x00D1] = 0x04;
-  s_fake_ram[0x00D2] = 0x04;
-  s_fake_ram[0x1FAE] = 0x04;
-  rr_mmx3_step();
   assert(s_rr_mmx3.items_granted && (s_fake_ram[0x1FD7] & 0x01u) == 0x01u);
   assert((s_fake_ram[0x1FD8] & 0x0Fu) == 0x0Fu);
   assert(s_fake_ram[0x1FBC] == 0x00u);
@@ -556,14 +559,19 @@ static void test_mmx_family(void) {
   s_fake_ram[0x00D2] = 0x01;
   s_fake_ram[0x1FD3] = 0x00;
   assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x0E);
-  s_fake_ram[0x00D1] = 0x04;
-  s_fake_ram[0x00D2] = 0x04;
-  s_fake_ram[0x1FAE] = 0x0E;
-  for (int i = 0; i < 35; ++i) rr_mmx3_step();
   assert((s_fake_ram[0x1FD7] & 0x0Fu) == 0x0Fu);
   assert((s_fake_ram[0x1FD8] & 0x0Fu) == 0x0Fu);
   assert((s_fake_ram[0x1FD3] & 0x40u) == 0x40u);
   for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBC + i * 2] == 0x5Cu);
+  s_fake_ram[0x00D1] = 0x04;
+  s_fake_ram[0x00D2] = 0x04;
+  s_fake_ram[0x1FAE] = 0x0E;
+  for (int i = 0; i < 35; ++i) rr_mmx3_step();
+  /* Death ($1F36 == 0) must NOT complete even when $00D2 == 0x0A. */
+  s_fake_ram[0x1F36] = 0x00;
+  g_rr_host_store_filter(0x00D2, 0x0A);
+  assert(!s_rr_mmx3.completed);
+  s_fake_ram[0x1F36] = 0x80;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx3.completed);
 }
@@ -600,21 +608,23 @@ static void test_sgng(void) {
   rr_sgng_load();
   assert(s_rr_sgng.enabled && s_rr_sgng.target == 9);
   g_interp816_cur_pc = 0xDEADBEEFu;
-  s_fake_ram[0x0278] = 0x01;
+  s_fake_ram[0x0278] = 0x00;
   s_fake_ram[0x1FC6] = 0x00;
-  assert(g_rr_host_store_filter(0x028D, 0x00) == 0x09);
-  assert(s_rr_sgng.warped && s_fake_ram[0x0291] == 1);
+  assert(g_rr_host_store_filter(0x0278, 0x01) == 0x01);
+  assert(s_rr_sgng.warped && s_fake_ram[0x028D] == 0x09 && s_fake_ram[0x0291] == 1);
   s_fake_ram[0x0278] = 0x04;
   for (int i = 0; i < 35; ++i) rr_sgng_step();
-  /* Death ($0278=0x05) or time-over ($0278=0x0B with $1FD4==0) must NOT complete. */
-  s_fake_ram[0x1FD4] = 0x30;
+  assert(s_rr_sgng.items_granted && s_fake_ram[0x02AD] == 0x0Eu && s_fake_ram[0x14D3] == 0x0Eu);
+  /* Death ($0278=0x02 or 0x05) or game-over ($0278=0x0B with $1FD4==0) must NOT complete. */
+  s_fake_ram[0x1FD4] = 0x03;
+  g_rr_host_store_filter(0x0278, 0x02);
   g_rr_host_store_filter(0x0278, 0x05);
   assert(!s_rr_sgng.completed);
   s_fake_ram[0x1FD4] = 0x00;
   g_rr_host_store_filter(0x0278, 0x0B);
   assert(!s_rr_sgng.completed);
-  /* Clear ($0278=0x0B or 0x02 with $1FD4 > 0) completes. */
-  s_fake_ram[0x1FD4] = 0x30;
+  /* Clear ($0278=0x07 or 0x0B with $1FD4 > 0) completes. */
+  s_fake_ram[0x1FD4] = 0x03;
   g_rr_host_store_filter(0x0278, 0x0B);
   assert(s_rr_sgng.completed);
 }
@@ -679,10 +689,20 @@ static void test_jb(void) {
 }
 
 static void test_kss(void) {
+  int sub = 0, lvl = 0, room = 0;
+  rr_kss_decode(0x06, &sub, &lvl, &room);
+  assert(sub == 0 && lvl == 3 && room == 2);
+  rr_kss_decode(0x18, &sub, &lvl, &room);
+  assert(sub == 1 && lvl == 4 && room == 0);
+  rr_kss_decode(0x34, &sub, &lvl, &room);
+  assert(sub == 3 && lvl == 0 && room == 51);
+  rr_kss_decode(0x4C, &sub, &lvl, &room);
+  assert(sub == 4 && lvl == 6 && room == 0);
+
   reset_all();
   unsetenv("RR_KSS_TARGET_STAGE");
   unsetenv("RR_KSS_AUTO_ADVANCE");
-  setenv("RR_KSS_TARGET_STAGE", "5E", 1); /* Subgame 5, lvl 7, room 0 */
+  setenv("RR_KSS_TARGET_STAGE", "5E", 1); /* MWW Galactic Nova (sub 5, lvl 8, room 1) */
   setenv("RR_KSS_AUTO_ADVANCE", "1", 1);
   s_fake_cart.sa1 = &s_fake_sa1;
   rr_kss_load();
@@ -690,12 +710,39 @@ static void test_kss(void) {
   assert(s_fake_sa1.observer == rr_kss_sa1_observer);
   Sa1Observation obs = { 0x00C653u };
   rr_kss_sa1_observer(NULL, &obs);
-  assert(s_rr_kss.warped && s_fake_sa1.iram[0x2EA] == 5 && s_fake_sa1.iram[0x2EC] == 7);
+  assert(!s_rr_kss.warped && s_fake_sa1.bwram[0x1B25] == 1);
+  obs.pc = 0x018000u;
+  rr_kss_sa1_observer(NULL, &obs);
+  assert(s_rr_kss.warped && s_fake_sa1.iram[0x2EA] == 5 && s_fake_sa1.iram[0x2EE] == 8 &&
+         s_fake_sa1.iram[0x2F2] == 1 && s_fake_sa1.bwram[0x1A6D] == 8);
   s_fake_sa1.bwram[0x1390] = 3;
   for (int i = 0; i < 35; ++i) rr_kss_step();
-  obs.pc = 0x00C49Au;
+  assert(s_rr_kss.observer_installed == 2);
+  obs.pc = 0x00C3A8u;
   rr_kss_sa1_observer(NULL, &obs);
   assert(s_rr_kss.completed);
+}
+
+static void test_tlk(void) {
+  reset_all();
+  unsetenv("RR_TLK_TARGET_STAGE");
+  unsetenv("RR_TLK_AUTO_ADVANCE");
+  setenv("RR_TLK_TARGET_STAGE", "09", 1);
+  setenv("RR_TLK_AUTO_ADVANCE", "1", 1);
+  rr_tlk_load();
+  assert(s_rr_tlk.enabled && s_rr_tlk.target == 9 && s_rr_tlk.auto_advance);
+  assert(g_rr_host_store_filter(0x1FF9E, 0x0E) == 0x09);
+  assert(s_rr_tlk.warped);
+  s_fake_ram[0x1FF9E] = 0x09;
+  for (int i = 0; i < 35; ++i) rr_tlk_step();
+  /* Death ($7E:A692 = 0xFFFF) must NOT complete. */
+  s_fake_ram[0xA692] = 0xFF;
+  g_rr_host_store_filter(0xA693, 0xFF);
+  assert(!s_rr_tlk.completed);
+  /* Clear ($7E:A692 = 0x0001) completes. */
+  s_fake_ram[0xA692] = 0x01;
+  g_rr_host_store_filter(0xA693, 0x00);
+  assert(s_rr_tlk.completed);
 }
 
 static void test_smas(void) {
@@ -771,6 +818,7 @@ int main(void) {
   test_sgng();
   test_sciv();
   test_jb();
+  test_tlk();
   test_kss();
   test_smas();
   puts("arcade_snes_host_state_test: ok");
@@ -803,6 +851,7 @@ def main() -> int:
         assert "[rr_sgng] level_complete" in out
         assert "[rr_sciv] level_complete" in out
         assert "[rr_jb] level_complete" in out
+        assert "[rr_tlk] level_complete" in out
         assert "[rr_kss] level_complete" in out
         assert "[rr_smas] level_complete" in out
         print(out.strip())

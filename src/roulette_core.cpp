@@ -655,6 +655,19 @@ constexpr SnesStageSpec kJungleBookStages[] = {
     {0x0A, "Level 11 · Shere Khan"},
 };
 
+constexpr SnesStageSpec kLionKingStages[] = {
+    {0x00, "Level 1 · The Pridelands"},
+    {0x01, "Level 2 · Can't Wait to Be King"},
+    {0x02, "Level 3 · The Elephant Graveyard"},
+    {0x03, "Level 4 · The Stampede"},
+    {0x04, "Level 5 · Simba's Exile"},
+    {0x05, "Level 6 · Hakuna Matata"},
+    {0x06, "Level 7 · Simba's Destiny"},
+    {0x07, "Level 8 · Be Prepared"},
+    {0x08, "Level 9 · Simba's Return"},
+    {0x09, "Level 10 · Pride Rock"},
+};
+
 constexpr SnesStageSpec kKirbySuperStarStages[] = {
     {0x01, "Spring Breeze · Green Greens"},
     {0x02, "Spring Breeze · Float Islands"},
@@ -1043,6 +1056,9 @@ std::pair<const SnesStageSpec*, int> snesTableFor(std::string_view title) {
     }
     if (title == "The Jungle Book") {
         return {kJungleBookStages, static_cast<int>(std::size(kJungleBookStages))};
+    }
+    if (title == "The Lion King") {
+        return {kLionKingStages, static_cast<int>(std::size(kLionKingStages))};
     }
     if (title == "Kirby Super Star") {
         return {kKirbySuperStarStages, static_cast<int>(std::size(kKirbySuperStarStages))};
