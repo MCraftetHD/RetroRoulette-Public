@@ -1714,7 +1714,14 @@ int main() {
             // and so reported only after all 32 ring entries were NOPs.
             check(buildSnes.find("if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;") != std::string::npos);
             check(buildSnes.find("\"[spc_lost] #%u nop_run=%u pc=$%04X from=$%04X") != std::string::npos);
-            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-73\"") != std::string::npos);
+            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-74\"") != std::string::npos);
+            // -74: the losing indirect jump must report what it consumed, not
+            // just the code that ran. DKC3's $ECC4 target sits inside the
+            // driver-code address range but holds only zeros, so the report
+            // keys on the byte AT the target, not on the address.
+            check(buildSnes.find("[spc_lost] jump: JMP [$%04X+X] x=$%02X slot=$%04X -> $%04X") != std::string::npos);
+            check(buildSnes.find("(ZEROED - no code here)") != std::string::npos);
+            check(buildSnes.find("[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X") != std::string::npos);
             // The $AA message must name its source: an SPC driver echoes $AA
             // from its own loop (DKC3 does, from $0538), and claiming the IPL
             // ROM re-ran sent one investigation chasing a reset that never was.
