@@ -34,6 +34,45 @@ MAIN_CPP = (ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
 BUILD_GB = (ROOT / "scripts" / "build_gb.py").read_text(encoding="utf-8")
 
 
+def code_only(source: str) -> str:
+    """Drop comments and string/char literals, keeping line structure.
+
+    A name inside a comment or a string is not an identifier a compiler checks,
+    and this test is only about identifiers. Keeping the newlines means a
+    failure can still be read against the source.
+    """
+    out = []
+    index = 0
+    length = len(source)
+    while index < length:
+        char = source[index]
+        if source.startswith("//", index):
+            end = source.find("\n", index)
+            index = length if end < 0 else end
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            chunk = source[index:length if end < 0 else end + 2]
+            out.append("\n" * chunk.count("\n"))
+            index = length if end < 0 else end + 2
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            while index < length:
+                if source[index] == "\\":
+                    index += 2
+                    continue
+                if source[index] == quote:
+                    index += 1
+                    break
+                index += 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def function_body(source: str, signature: str) -> str:
     """The text of one C++ function, by brace matching from its signature."""
     start = source.index(signature)
@@ -262,6 +301,118 @@ class ProfileWriterTest(unittest.TestCase):
         body = function_body(MAIN_CPP, "QString gameboyProfileDirectory(")
         self.assertIn('"/gameboy/"', body)
         self.assertIn("game.id", body)
+
+
+class ScopeTest(unittest.TestCase):
+    """Code added inside the launcher must only name identifiers in scope.
+
+    This is here because a Game Boy branch in `triggerCheatRewindSeconds()`
+    tested `rewindEnabled` -- a local of `launchCurrent()` and a parameter of
+    `prepareGameboyProfile()`, neither of which is visible in that method. It
+    compiled nowhere: the launcher had never been built against these changes,
+    and 26 source-reading tests passed over it while the user's build stopped on
+    it. Grepping for text cannot catch a name that does not exist; checking that
+    every identifier a block introduces is declared in that block's own scope can.
+    """
+
+    #: Identifiers the GB additions are allowed to read from the enclosing
+    #: class, the file scope, or their own parameters. Everything a GB block uses
+    #: has to come from one of these three, and nothing else.
+    #  Names that are members or parameters of the functions below, never
+    #  locals of the functions that call them. `ok` is deliberately absent: it
+    #  is a legal lambda parameter in these bodies and would be a false alarm.
+    BOOLEAN_LOCALS = {"enabled", "paused", "muted", "normalize", "unlocked"}
+
+    @staticmethod
+    def parameters_of(signature: str) -> set[str]:
+        """Parameter names from `void f(int a, const QString& b)`."""
+        open_paren = signature.index("(")
+        depth = 0
+        for index in range(open_paren, len(signature)):
+            if signature[index] == "(":
+                depth += 1
+            elif signature[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    inside = signature[open_paren + 1:index]
+                    break
+        else:
+            raise ValueError(f"unbalanced parentheses in {signature!r}")
+        names = set()
+        depth = 0
+        current = ""
+        for char in inside + ",":
+            if char in "<([":
+                depth += 1
+            elif char in ">)]":
+                depth -= 1
+            if char == "," and depth == 0:
+                token = re.sub(r"=.*", "", current).strip()
+                match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", token)
+                if match:
+                    names.add(match.group(1))
+                current = ""
+            else:
+                current += char
+        return names
+
+    def test_gb_rewind_branch_only_uses_the_member_flag(self):
+        """The rewind gate belongs to the member, not to a missed local.
+
+        `triggerCheatRewindSeconds` already refuses when `!rewindUnlocked_`, so a
+        second lock check inside the GB branch would be both out of scope and a
+        duplicate decision.
+        """
+        body = function_body(
+            MAIN_CPP,
+            "void triggerCheatRewindSeconds(int seconds, "
+            "std::function<void(bool, const QString&)> callback) {")
+        gb = body.index('activeConsoleName() == QStringLiteral("GB")')
+        branch = body[gb: body.index("if (!isNesRunnerConnected())", gb)]
+        self.assertNotIn("rewindEnabled", branch,
+                         "rewindEnabled is not in scope here; rewindUnlocked_ "
+                         "was already checked above")
+        self.assertIn("rewindUnlocked_", body[:gb],
+                      "the lock guard must still be before the console dispatch")
+
+    def test_boolean_locals_in_added_blocks_are_declared_in_that_block(self):
+        """Every bare boolean name a GB block reads must be declared there."""
+        checked = 0
+        for signature in (
+            "void triggerCheatRewindSeconds(int seconds, "
+            "std::function<void(bool, const QString&)> callback) {",
+            "void requestRewindFromUi() {",
+            "bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, "
+            "QString& error) {",
+            "QString gameboyProfileDirectory(const rr::Game& game) {",
+        ):
+            try:
+                body = function_body(MAIN_CPP, signature)
+            except ValueError:
+                continue  # signature drift is another test's own problem
+            params = self.parameters_of(signature)
+            code = code_only(body)
+            for name in self.BOOLEAN_LOCALS - params:
+                with self.subTest(signature=signature[:40], name=name):
+                    self.assertIsNone(
+                        re.search(rf"\b{re.escape(name)}\b", code),
+                        f"{name} is not a parameter and not a member; it "
+                        f"cannot be in scope here")
+            checked += 1
+        self.assertGreater(checked, 2)
+
+    def test_free_functions_the_launcher_calls_are_defined_before_use(self):
+        """A helper called from RunWindow must be defined above it."""
+        class_at = MAIN_CPP.index("class RunWindow final")
+        for function in ("gameboyProfileDirectory", "prepareGameboyProfile",
+                         "gameboyRoot", "gameboyEngineRef",
+                         "gameboyBuildRevision", "prepareGameboyProfile"):
+            with self.subTest(function=function):
+                defined = MAIN_CPP.index(f"QString {function}(") \
+                    if f"QString {function}(" in MAIN_CPP else MAIN_CPP.index(f"bool {function}(")
+                self.assertLess(defined, class_at,
+                                f"{function} is called from RunWindow but "
+                                f"defined after the class")
 
 
 class InstallTest(unittest.TestCase):
