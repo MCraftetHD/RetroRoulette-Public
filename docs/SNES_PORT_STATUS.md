@@ -217,6 +217,22 @@ the hosted game and switches on the runtime trace added by
   `E5 F4` is `MOV A,$F4` (read the CPU's latch), `C4 xx` is `MOV $xx,A`, `D0 FB`
   is `BNE -5`, `78 xx yy` is `CMP $xxyy`. A driver that has left its receive loop
   shows a loop with no `$F4-$F7` access in it, which is the whole question.
+- `[spc_lost]` — **automatic, not opt-in**: printed the first four times the SPC
+  reaches an address that no loaded driver can own, after a driver has already
+  run (`rr-spc-lost-72`). Above `$0200` and below `$FFC0` is where driver code
+  lives; zero page is the driver's variables and `$FFC0-$FFFF` is the IPL ROM
+  window, which reads back as plain RAM once `romReadable` is cleared. Landing in
+  either is lost control, not a slow driver, and a PC sample cannot say which
+  instruction did it — by the time anything looks, the ring of distinct PCs is
+  already full of the NOP slide the core is walking through. So the last 32
+  *executed* instructions are kept with the register file after each, and printed
+  once at the moment of the loss. The last entry still inside the driver is the
+  instruction that lost the PC, and its operands say why: `5F nn nn` is `JMP
+  abs`, `1F nn nn` is `JMP [$nnnn+X]` (a zeroed pointer table), `6F` is `RET` from
+  a stack nothing was pushed to, `3F nn nn` is `CALL` into a hole. Donkey Kong
+  Country 3's file-select upload is the case it was written for: the guest spins
+  at `$B28489` on `$2140` (`EC 40 21 / D0 FB` = `CPX $2140 / BNE`) while the SPC
+  walks `$FFDB` and `$0000..$0042`, both all zeros, with no port traffic at all.
 - `[interrupt_slice]` — a handler paused at its field slice (`reason=slice`) or
   at the interrupt step cap (`reason=step-cap`), with the PC it continues from,
   the guest stack pointer, the CPU clock and the slice it was given. Each pause

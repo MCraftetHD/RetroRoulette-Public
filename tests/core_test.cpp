@@ -1702,6 +1702,16 @@ int main() {
             check(buildSnes.find("RR_REWIND_UNLOCKED") != std::string::npos);
             check(buildSnes.find("def patch_framework_invincibility(") != std::string::npos);
             check(buildSnes.find("rr_invinc_tick();") != std::string::npos);
+            // rr-spc-lost-72: the SPC crash detector must stay wired in. The
+            // whole point is that a driver which loses the program counter is
+            // named at the instruction that did it, so the ring must be
+            // recorded every executed opcode and the report must fire on the PC
+            // landing outside driver memory once the IPL is unmapped.
+            check(buildSnes.find("rr_spc_lost_note(apu);") != std::string::npos);
+            check(buildSnes.find("s_rr_spc_lost_driver_seen") != std::string::npos);
+            check(buildSnes.find("if (!s_rr_spc_lost_driver_seen || apu->romReadable) return;") != std::string::npos);
+            check(buildSnes.find("\"[spc_lost] #%u pc=$%04X from=$%04X op=$%02X") != std::string::npos);
+            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-72\"") != std::string::npos);
             check(buildGenesis.find("rr_genesis_invinc_tick()") != std::string::npos);
             const std::string rewindPatch = readSource("src/runner_rewind_patch.cpp");
             check(rewindPatch.find("RR_REWIND_UNLOCKED") != std::string::npos);
