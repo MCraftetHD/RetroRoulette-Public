@@ -12788,35 +12788,35 @@ private:
             ? static_cast<QWidget*>(activeRun_.data())
             : static_cast<QWidget*>(this);
         QDialog dialog(dialogParent);
-        dialog.setWindowTitle("Universal Cheat & Testing Menu · 1337");
-        dialog.setMinimumSize(700, 620);
+        dialog.setWindowTitle("1337 Cheat & Testing Menu");
+        dialog.setMinimumSize(720, 600);
         dialog.setStyleSheet(QStringLiteral(
             "QDialog{background:#101827;color:#f4f1e9;} "
             "QLabel{color:#dfe7ef;} "
             "QScrollArea{background:#131f30;border:1px solid #2b3f57;} "
             "QTabWidget::pane{border:1px solid #2b3f57;background:#131f30;top:-1px;} "
-            "QTabBar::tab{background:#162234;color:#9eb0c4;padding:8px 16px;border:1px solid #2b3f57;border-bottom:0;font-weight:700;} "
+            "QTabBar::tab{background:#162234;color:#9eb0c4;padding:9px 20px;border:1px solid #2b3f57;border-bottom:0;font-weight:700;} "
             "QTabBar::tab:selected{background:#1e3048;color:#c5f36b;} "
             "QLineEdit,QPlainTextEdit{background:#0d1522;color:#f4f1e9;border:1px solid #354c66;padding:6px 8px;font:12px monospace;}"));
         auto* root = new QVBoxLayout(&dialog);
         root->setContentsMargins(18, 16, 18, 16);
         root->setSpacing(10);
 
-        auto* titleLabel = new QLabel("UNIVERSAL CHEAT & TESTING MENU // CODE 1337");
+        auto* titleLabel = new QLabel("1337 CHEAT & TESTING MENU");
         titleLabel->setStyleSheet("color:#c5f36b;font-size:13px;font-weight:800;letter-spacing:1.4px;");
         auto* activeStatusLabel = new QLabel;
         activeStatusLabel->setWordWrap(true);
         const bool hasActiveRun = (activeRun_ != nullptr);
         const bool nesConnected = hasActiveRun && activeRun_->isNesRunnerConnected();
         if (!hasActiveRun) {
-            activeStatusLabel->setText("No active run — rewind saves across launches; save-state unlock & invincibility apply to this session only and reset to OFF on next launch.");
+            activeStatusLabel->setText("No active run — session unlocks reset to OFF when Retro Roulette closes.");
             activeStatusLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
         } else if (nesConnected) {
-            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (NES debug TCP connected — live rewind, cyc_cheat & RAM inspection ready)")
+            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (NES debug bridge connected)")
                 .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
             activeStatusLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:700;");
         } else {
-            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2 (live NES TCP bridge inactive — SNES/Genesis use in-window rewind & savestate locks)")
+            activeStatusLabel->setText(QString("ACTIVE RUN: %1 · %2")
                 .arg(activeRun_->activeConsoleName(), activeRun_->activeGameTitle()));
             activeStatusLabel->setStyleSheet("color:#ffd27d;font-size:11px;font-weight:700;");
         }
@@ -12826,29 +12826,144 @@ private:
         auto* tabs = new QTabWidget;
         root->addWidget(tabs, 1);
 
-        // ── Tab 1: Rewind, Savestates & Live Cheats ───────────────────────────
-        auto* cheatTab = new QWidget;
-        auto* cheatLayout = new QVBoxLayout(cheatTab);
-        cheatLayout->setContentsMargins(12, 12, 12, 12);
-        cheatLayout->setSpacing(12);
+        // ── Tab 1: Clean Overview ─────────────────────────────────────────────
+        auto* overviewTab = new QWidget;
+        auto* overviewLayout = new QVBoxLayout(overviewTab);
+        overviewLayout->setContentsMargins(14, 14, 14, 14);
+        overviewLayout->setSpacing(12);
 
+        // Top 3 live status cards
+        auto* summaryRow = new QHBoxLayout;
+        summaryRow->setSpacing(10);
+        auto makeStatusPill = [](const QString& heading) {
+            auto* card = new QFrame;
+            card->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px 10px;}");
+            auto* lay = new QVBoxLayout(card);
+            lay->setContentsMargins(6, 4, 6, 4);
+            lay->setSpacing(2);
+            auto* title = new QLabel(heading);
+            title->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:800;letter-spacing:0.8px;border:0;");
+            auto* value = new QLabel;
+            value->setStyleSheet("color:#f4f1e9;font-size:13px;font-weight:800;border:0;");
+            lay->addWidget(title);
+            lay->addWidget(value);
+            return std::pair<QFrame*, QLabel*>{card, value};
+        };
+        auto [rewindCard, rewindPillValue] = makeStatusPill("REWIND");
+        auto [savestateCard, savestatePillValue] = makeStatusPill("SAVE STATES");
+        auto [invincCard, invincPillValue] = makeStatusPill("INVINCIBILITY");
+        summaryRow->addWidget(rewindCard, 1);
+        summaryRow->addWidget(savestateCard, 1);
+        summaryRow->addWidget(invincCard, 1);
+        overviewLayout->addLayout(summaryRow);
+
+        // Session unlocks card
+        auto* unlocksBox = new QFrame;
+        unlocksBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:10px;}");
+        auto* unlocksLayout = new QVBoxLayout(unlocksBox);
+        unlocksLayout->setSpacing(10);
+        auto* unlocksHeader = new QLabel("SESSION UNLOCKS");
+        unlocksHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
+        unlocksLayout->addWidget(unlocksHeader);
+
+        auto* rewindEnableCheck = new QCheckBox("Enable Rewind (NES, SNES & Genesis · applies on next game launch)");
+        rewindEnableCheck->setChecked(rewindUnlocked_);
+        rewindEnableCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+        unlocksLayout->addWidget(rewindEnableCheck);
+
+        auto* savestateUnlockCheck = new QCheckBox("Unlock Manual Save States (F1–F9, F7, state menu & controller quicksave/load)");
+        savestateUnlockCheck->setChecked(savestatesUnlocked_);
+        savestateUnlockCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+        unlocksLayout->addWidget(savestateUnlockCheck);
+
+        auto* masterToggle = new QCheckBox("Enable Invincibility Override during runs");
+        masterToggle->setChecked(initialEnabled);
+        masterToggle->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+        unlocksLayout->addWidget(masterToggle);
+
+        auto* presetRow = new QHBoxLayout;
+        presetRow->setSpacing(8);
+        auto* presetTitle = new QLabel("Invincibility preset:");
+        presetTitle->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
+        auto* overviewHardBtn = new QPushButton("Hard Games");
+        overviewHardBtn->setObjectName("secondary");
+        auto* overviewAllBtn = new QPushButton("All Supported");
+        overviewAllBtn->setObjectName("secondary");
+        auto* overviewNoneBtn = new QPushButton("Clear");
+        overviewNoneBtn->setObjectName("secondary");
+        auto* overviewInvincSummary = new QLabel;
+        overviewInvincSummary->setStyleSheet("color:#c5f36b;font-size:11px;font-family:monospace;border:0;");
+        presetRow->addWidget(presetTitle);
+        presetRow->addWidget(overviewHardBtn);
+        presetRow->addWidget(overviewAllBtn);
+        presetRow->addWidget(overviewNoneBtn);
+        presetRow->addStretch(1);
+        presetRow->addWidget(overviewInvincSummary);
+        unlocksLayout->addLayout(presetRow);
+        overviewLayout->addWidget(unlocksBox);
+
+        // Active run quick actions card
+        auto* actionsBox = new QFrame;
+        actionsBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:10px;}");
+        auto* actionsLayout = new QVBoxLayout(actionsBox);
+        actionsLayout->setSpacing(8);
+        auto* actionsHeader = new QLabel("ACTIVE RUN QUICK ACTIONS");
+        actionsHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
+        actionsLayout->addWidget(actionsHeader);
+
+        auto* quickActionRow = new QHBoxLayout;
+        quickActionRow->setSpacing(8);
+        auto* forceClearBtn = new QPushButton("SKIP / FORCE CLEAR STAGE");
+        forceClearBtn->setObjectName("secondary");
+        forceClearBtn->setEnabled(hasActiveRun);
+        auto* quickRewindBtn = new QPushButton("REWIND -5s (NES)");
+        quickRewindBtn->setObjectName("secondary");
+        quickRewindBtn->setEnabled(nesConnected);
+        auto* quickReapplyBtn = new QPushButton("RE-APPLY INVINCIBILITY");
+        quickReapplyBtn->setObjectName("secondary");
+        quickReapplyBtn->setEnabled(hasActiveRun);
+        quickActionRow->addWidget(forceClearBtn);
+        quickActionRow->addWidget(quickRewindBtn);
+        quickActionRow->addWidget(quickReapplyBtn);
+        quickActionRow->addStretch(1);
+        actionsLayout->addLayout(quickActionRow);
+
+        auto* overviewActionFeedback = new QLabel(hasActiveRun
+            ? QStringLiteral("Ready for live stage actions. Switch to Expert for rewind depth, per-game picks, and RAM tools.")
+            : QStringLiteral("Start a run to use live stage actions. Switch to Expert for rewind depth, per-game picks, and RAM tools."));
+        overviewActionFeedback->setWordWrap(true);
+        overviewActionFeedback->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
+        actionsLayout->addWidget(overviewActionFeedback);
+        overviewLayout->addWidget(actionsBox);
+
+        auto* resetNotice = new QLabel(
+            "Note: Rewind, manual save states, and invincibility default to OFF and automatically lock again when Retro Roulette closes. "
+            "Automatic checkpoint resumes stay active.");
+        resetNotice->setWordWrap(true);
+        resetNotice->setStyleSheet("color:#9eb0c4;font-size:11px;");
+        overviewLayout->addWidget(resetNotice);
+        overviewLayout->addStretch(1);
+
+        tabs->addTab(overviewTab, "Overview");
+
+        // ── Tab 2: Expert (Tuning, Per-Game Rules & NES RAM Console) ──────────
+        auto* expertScroll = new QScrollArea;
+        expertScroll->setWidgetResizable(true);
+        expertScroll->setFrameShape(QFrame::NoFrame);
+        auto* expertHost = new QWidget;
+        expertHost->setStyleSheet("background:#131f30;");
+        auto* expertLayout = new QVBoxLayout(expertHost);
+        expertLayout->setContentsMargins(12, 12, 12, 12);
+        expertLayout->setSpacing(12);
+
+        // Expert Card 1: Rewind Tuning & Live NES Rewind
         auto* rewindBox = new QFrame;
         rewindBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
         auto* rewindBoxLayout = new QVBoxLayout(rewindBox);
         rewindBoxLayout->setSpacing(8);
-        auto* rewindHeader = new QLabel("REWIND & SAVE STATES (1337 ONLY)");
+        auto* rewindHeader = new QLabel("REWIND TIMING & LIVE JUMPS");
         rewindHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
         rewindBoxLayout->addWidget(rewindHeader);
-
-        auto* rewindEnableCheck = new QCheckBox("Enable rewind history (this session · NES, SNES & Genesis · applies on next game launch)");
-        rewindEnableCheck->setChecked(rewindUnlocked_);
-        rewindEnableCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
-        rewindBoxLayout->addWidget(rewindEnableCheck);
-
-        auto* savestateUnlockCheck = new QCheckBox("Unlock manual save states (this session · F1–F9, F7, state browser & controller quicksave/load)");
-        savestateUnlockCheck->setChecked(savestatesUnlocked_);
-        savestateUnlockCheck->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
-        rewindBoxLayout->addWidget(savestateUnlockCheck);
 
         auto* rewindDepthRow = new QHBoxLayout;
         rewindDepthRow->setSpacing(10);
@@ -12862,27 +12977,28 @@ private:
         styleCompactNumber(rewindSpin, 78, 11);
         connect(rewindSlider, &QSlider::valueChanged, rewindSpin, &QSpinBox::setValue);
         connect(rewindSpin, qOverload<int>(&QSpinBox::valueChanged), rewindSlider, &QSlider::setValue);
-        auto* rewindDepthLabel = new QLabel("Default rewind window");
+        auto* rewindDepthLabel = new QLabel("Rewind history length");
         rewindDepthLabel->setStyleSheet("border:0;color:#dfe7ef;");
         rewindDepthRow->addWidget(rewindDepthLabel);
         rewindDepthRow->addWidget(rewindSlider, 1);
         rewindDepthRow->addWidget(rewindSpin);
         rewindBoxLayout->addLayout(rewindDepthRow);
 
-        auto* rewindHint = new QLabel("Both rewind and save states are locked by default and reset to locked when Retro Roulette closes (checkpoint resumes stay automatic). Live NES rewind buttons:");
-        rewindHint->setWordWrap(true);
-        rewindHint->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
-        rewindBoxLayout->addWidget(rewindHint);
-
         auto* liveRewindRow = new QHBoxLayout;
         liveRewindRow->setSpacing(8);
+        auto* liveRewindLabel = new QLabel("Live NES rewind:");
+        liveRewindLabel->setStyleSheet("color:#9eb0c4;font-size:11px;border:0;");
+        liveRewindRow->addWidget(liveRewindLabel);
+
         auto* consoleLog = new QPlainTextEdit;
         consoleLog->setReadOnly(true);
+        consoleLog->setMinimumHeight(110);
         consoleLog->setMaximumHeight(160);
         consoleLog->setPlaceholderText("Live cheat, rewind, and RAM readback output appears here…");
-        auto appendCheatLog = [consoleLog](const QString& tag, const QString& msg) {
+        auto appendCheatLog = [consoleLog, overviewActionFeedback](const QString& tag, const QString& msg) {
             const QString stamp = QDateTime::currentDateTime().toString("HH:mm:ss");
             consoleLog->appendPlainText(QString("[%1] %2: %3").arg(stamp, tag, msg));
+            overviewActionFeedback->setText(QString("[%1] %2: %3").arg(stamp, tag, msg));
         };
 
         auto addRewindBtn = [&, this](const QString& label, int secs) {
@@ -12900,19 +13016,129 @@ private:
             });
             liveRewindRow->addWidget(btn);
         };
-        addRewindBtn("Rewind -3s", 3);
-        addRewindBtn("Rewind -5s", 5);
-        addRewindBtn("Rewind -10s", 10);
-        addRewindBtn("Rewind -20s", 20);
+        addRewindBtn("-3s", 3);
+        addRewindBtn("-5s", 5);
+        addRewindBtn("-10s", 10);
+        addRewindBtn("-20s", 20);
         liveRewindRow->addStretch(1);
         rewindBoxLayout->addLayout(liveRewindRow);
-        cheatLayout->addWidget(rewindBox);
+        expertLayout->addWidget(rewindBox);
 
+        // Expert Card 2: Per-Game Invincibility Matrix
+        auto* invincBox = new QFrame;
+        invincBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
+        auto* invincLayout = new QVBoxLayout(invincBox);
+        invincLayout->setSpacing(8);
+        auto* invincHeader = new QLabel("PER-GAME INVINCIBILITY RULES");
+        invincHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
+        invincLayout->addWidget(invincHeader);
+
+        auto* toolbar = new QHBoxLayout;
+        toolbar->setSpacing(8);
+        auto* gameFilterInput = new QLineEdit;
+        gameFilterInput->setPlaceholderText("Filter games (title or console)…");
+        auto* hardPresetBtn = new QPushButton("Hard Preset");
+        hardPresetBtn->setObjectName("secondary");
+        auto* allBtn = new QPushButton("All");
+        allBtn->setObjectName("secondary");
+        auto* noneBtn = new QPushButton("Clear");
+        noneBtn->setObjectName("secondary");
+        auto* countLabel = new QLabel;
+        countLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-family:monospace;border:0;");
+        toolbar->addWidget(gameFilterInput, 1);
+        toolbar->addWidget(hardPresetBtn);
+        toolbar->addWidget(allBtn);
+        toolbar->addWidget(noneBtn);
+        toolbar->addWidget(countLabel);
+        invincLayout->addLayout(toolbar);
+
+        auto* scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setMinimumHeight(210);
+        scroll->setMaximumHeight(260);
+        auto* listHost = new QWidget;
+        listHost->setStyleSheet("background:#131f30;");
+        auto* listLayout = new QVBoxLayout(listHost);
+        listLayout->setContentsMargins(8, 8, 8, 8);
+        listLayout->setSpacing(5);
+
+        std::vector<rr::SupportedRom> ordered = rr::supportedRoms();
+        std::stable_sort(ordered.begin(), ordered.end(), [](const rr::SupportedRom& a, const rr::SupportedRom& b) {
+            const bool aSup = rr::findInvincibilitySpec(a.gameTitle) != nullptr;
+            const bool bSup = rr::findInvincibilitySpec(b.gameTitle) != nullptr;
+            if (aSup != bSup) return aSup;
+            if (a.difficulty != b.difficulty) return a.difficulty > b.difficulty;
+            return a.gameTitle < b.gameTitle;
+        });
+
+        struct RowCheckbox {
+            QString title;
+            QString searchBlob;
+            bool defaultHard;
+            QCheckBox* checkbox;
+            QFrame* frame;
+        };
+        std::vector<RowCheckbox> rows;
+        int supportedCount = 0;
+
+        for (const auto& rom : ordered) {
+            const auto* spec = rr::findInvincibilitySpec(rom.gameTitle);
+            auto* rowFrame = new QFrame;
+            rowFrame->setStyleSheet(spec
+                ? QStringLiteral("QFrame{background:#18273b;border:1px solid #2b3f57;padding:3px 6px;}")
+                : QStringLiteral("QFrame{background:#121c2b;border:1px solid #202f43;padding:3px 6px;}"));
+            auto* rowLayout = new QHBoxLayout(rowFrame);
+            rowLayout->setContentsMargins(6, 4, 6, 4);
+            rowLayout->setSpacing(8);
+
+            auto* cb = new QCheckBox(qs(rom.gameTitle));
+            const QString qTitle = qs(rom.gameTitle);
+            if (spec) {
+                ++supportedCount;
+                cb->setChecked(initialGames.contains(qTitle));
+                cb->setStyleSheet("font-weight:700;color:#f4f1e9;border:0;");
+            } else {
+                cb->setChecked(false);
+                cb->setEnabled(false);
+                cb->setStyleSheet("color:#6f7e91;border:0;");
+            }
+
+            const QString detailStr = spec
+                ? qs(spec->summary)
+                : qs(rr::invincibilityUnsupportedReason(rom));
+            const QString qConsole = qs(rom.console);
+            if (spec) {
+                rows.push_back({qTitle, (qTitle + " " + qConsole + " " + detailStr).toLower(), spec->defaultHardEnabled, cb, rowFrame});
+            } else {
+                rows.push_back({qTitle, (qTitle + " " + qConsole + " " + detailStr).toLower(), false, cb, rowFrame});
+            }
+
+            auto* meta = new QLabel(QString("%1 · ★%2").arg(qConsole).arg(rom.difficulty));
+            meta->setStyleSheet(spec
+                ? QStringLiteral("color:#c5f36b;font:11px monospace;border:0;")
+                : QStringLiteral("color:#617083;font:11px monospace;border:0;"));
+
+            auto* detail = new QLabel(detailStr);
+            detail->setStyleSheet(spec
+                ? QStringLiteral("color:#9eb0c4;font-size:11px;border:0;")
+                : QStringLiteral("color:#617083;font-size:11px;font-style:italic;border:0;"));
+
+            rowLayout->addWidget(cb, 2);
+            rowLayout->addWidget(meta);
+            rowLayout->addWidget(detail, 2);
+            listLayout->addWidget(rowFrame);
+        }
+        listLayout->addStretch(1);
+        scroll->setWidget(listHost);
+        invincLayout->addWidget(scroll);
+        expertLayout->addWidget(invincBox);
+
+        // Expert Card 3: Low-Level NES RAM & cyc_cheat Console
         auto* testingBox = new QFrame;
         testingBox->setStyleSheet("QFrame{background:#18273b;border:1px solid #2b3f57;padding:8px;}");
         auto* testingLayout = new QVBoxLayout(testingBox);
         testingLayout->setSpacing(8);
-        auto* testingHeader = new QLabel("LIVE NES CHEATS & TESTING CONSOLE");
+        auto* testingHeader = new QLabel("NES LIVE MEMORY & cyc_cheat CONSOLE");
         testingHeader->setStyleSheet("color:#c5f36b;font-size:11px;font-weight:800;letter-spacing:1px;border:0;");
         testingLayout->addWidget(testingHeader);
 
@@ -12924,15 +13150,15 @@ private:
         auto* unholdAllBtn = new QPushButton("UNHOLD ALL");
         unholdAllBtn->setObjectName("secondary");
         unholdAllBtn->setEnabled(nesConnected);
-        auto* forceClearBtn = new QPushButton("FORCE CLEAR STAGE");
-        forceClearBtn->setObjectName("secondary");
-        forceClearBtn->setEnabled(hasActiveRun);
+        auto* expertForceClearBtn = new QPushButton("FORCE CLEAR STAGE");
+        expertForceClearBtn->setObjectName("secondary");
+        expertForceClearBtn->setEnabled(hasActiveRun);
         auto* reapplyInvincBtn = new QPushButton("RE-APPLY INVINCIBILITY");
         reapplyInvincBtn->setObjectName("secondary");
         reapplyInvincBtn->setEnabled(hasActiveRun);
         quickCheatRow->addWidget(listHoldsBtn);
         quickCheatRow->addWidget(unholdAllBtn);
-        quickCheatRow->addWidget(forceClearBtn);
+        quickCheatRow->addWidget(expertForceClearBtn);
         quickCheatRow->addWidget(reapplyInvincBtn);
         quickCheatRow->addStretch(1);
         testingLayout->addLayout(quickCheatRow);
@@ -12940,7 +13166,7 @@ private:
         auto* rawCmdRow = new QHBoxLayout;
         rawCmdRow->setSpacing(8);
         auto* rawCmdInput = new QLineEdit;
-        rawCmdInput->setPlaceholderText("cyc_cheat command: HOLD 00A6 01 | POKE 075A 09 | UNHOLD 00A6 | LIST");
+        rawCmdInput->setPlaceholderText("cyc_cheat: HOLD 00A6 01 | POKE 075A 09 | UNHOLD 00A6 | LIST");
         rawCmdInput->setEnabled(nesConnected);
         auto* sendRawBtn = new QPushButton("Send Cheat");
         sendRawBtn->setObjectName("primary");
@@ -12973,7 +13199,114 @@ private:
         ramRow->addStretch(1);
         testingLayout->addLayout(ramRow);
         testingLayout->addWidget(consoleLog);
-        cheatLayout->addWidget(testingBox, 1);
+        expertLayout->addWidget(testingBox);
+        expertLayout->addStretch(1);
+
+        expertScroll->setWidget(expertHost);
+        tabs->addTab(expertScroll, "Expert");
+
+        // Synchronize overview pills, counts, presets, and filters
+        auto updateSummary = [=, &rows] {
+            int checked = 0;
+            for (const auto& r : rows) {
+                if (r.checkbox->isEnabled() && r.checkbox->isChecked()) ++checked;
+            }
+            const bool rwOn = rewindEnableCheck->isChecked();
+            const bool ssOn = savestateUnlockCheck->isChecked();
+            const bool invOn = masterToggle->isChecked();
+
+            rewindPillValue->setText(rwOn
+                ? QString("ON (%1 s)").arg(rewindSpin->value())
+                : QString("OFF (%1 s)").arg(rewindSpin->value()));
+            rewindPillValue->setStyleSheet(rwOn
+                ? QStringLiteral("color:#c5f36b;font-size:13px;font-weight:800;border:0;")
+                : QStringLiteral("color:#9eb0c4;font-size:13px;font-weight:800;border:0;"));
+
+            savestatePillValue->setText(ssOn ? QStringLiteral("UNLOCKED") : QStringLiteral("LOCKED"));
+            savestatePillValue->setStyleSheet(ssOn
+                ? QStringLiteral("color:#c5f36b;font-size:13px;font-weight:800;border:0;")
+                : QStringLiteral("color:#9eb0c4;font-size:13px;font-weight:800;border:0;"));
+
+            invincPillValue->setText(invOn
+                ? QString("ON (%1/%2)").arg(checked).arg(supportedCount)
+                : QString("OFF (%1/%2)").arg(checked).arg(supportedCount));
+            invincPillValue->setStyleSheet(invOn
+                ? QStringLiteral("color:#c5f36b;font-size:13px;font-weight:800;border:0;")
+                : QStringLiteral("color:#9eb0c4;font-size:13px;font-weight:800;border:0;"));
+
+            const QString summaryStr = QString("%1 / %2 supported · %3")
+                .arg(checked).arg(supportedCount)
+                .arg(invOn ? QStringLiteral("ACTIVE") : QStringLiteral("PAUSED"));
+            countLabel->setText(summaryStr);
+            overviewInvincSummary->setText(QString("%1 / %2 selected").arg(checked).arg(supportedCount));
+        };
+
+        auto applyHardPreset = [&rows, masterToggle, updateSummary] {
+            masterToggle->setChecked(true);
+            for (const auto& r : rows) {
+                if (r.checkbox->isEnabled()) r.checkbox->setChecked(r.defaultHard);
+            }
+            updateSummary();
+        };
+        auto applyAllSupported = [&rows, masterToggle, updateSummary] {
+            masterToggle->setChecked(true);
+            for (const auto& r : rows) {
+                if (r.checkbox->isEnabled()) r.checkbox->setChecked(true);
+            }
+            updateSummary();
+        };
+        auto clearAllSupported = [&rows, updateSummary] {
+            for (const auto& r : rows) {
+                if (r.checkbox->isEnabled()) r.checkbox->setChecked(false);
+            }
+            updateSummary();
+        };
+
+        connect(rewindEnableCheck, &QCheckBox::toggled, &dialog, updateSummary);
+        connect(savestateUnlockCheck, &QCheckBox::toggled, &dialog, updateSummary);
+        connect(masterToggle, &QCheckBox::toggled, &dialog, updateSummary);
+        connect(rewindSpin, qOverload<int>(&QSpinBox::valueChanged), &dialog, updateSummary);
+        for (const auto& r : rows) {
+            if (r.checkbox->isEnabled()) {
+                connect(r.checkbox, &QCheckBox::toggled, &dialog, updateSummary);
+            }
+        }
+        connect(overviewHardBtn, &QPushButton::clicked, &dialog, applyHardPreset);
+        connect(overviewAllBtn, &QPushButton::clicked, &dialog, applyAllSupported);
+        connect(overviewNoneBtn, &QPushButton::clicked, &dialog, clearAllSupported);
+        connect(hardPresetBtn, &QPushButton::clicked, &dialog, applyHardPreset);
+        connect(allBtn, &QPushButton::clicked, &dialog, applyAllSupported);
+        connect(noneBtn, &QPushButton::clicked, &dialog, clearAllSupported);
+
+        connect(gameFilterInput, &QLineEdit::textChanged, &dialog, [&rows](const QString& text) {
+            const QString needle = text.trimmed().toLower();
+            for (const auto& r : rows) {
+                r.frame->setVisible(needle.isEmpty() || r.searchBlob.contains(needle));
+            }
+        });
+
+        auto triggerForceClear = [this, appendCheatLog] {
+            if (!activeRun_) return;
+            activeRun_->triggerCheatForceClear();
+            appendCheatLog("STAGE", "Triggered stage clear.");
+        };
+        auto triggerReapplyInvinc = [this, appendCheatLog] {
+            if (!activeRun_) return;
+            activeRun_->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
+            appendCheatLog("INVINCIBILITY", invincibilityEnabled_
+                ? QStringLiteral("Re-applied session invincibility override rules to active stage.")
+                : QStringLiteral("Invincibility override is OFF for this session (cleared any active holds)."));
+        };
+        connect(forceClearBtn, &QPushButton::clicked, &dialog, triggerForceClear);
+        connect(expertForceClearBtn, &QPushButton::clicked, &dialog, triggerForceClear);
+        connect(quickReapplyBtn, &QPushButton::clicked, &dialog, triggerReapplyInvinc);
+        connect(reapplyInvincBtn, &QPushButton::clicked, &dialog, triggerReapplyInvinc);
+        connect(quickRewindBtn, &QPushButton::clicked, &dialog, [this, appendCheatLog] {
+            if (!activeRun_) return;
+            activeRun_->triggerCheatRewindSeconds(5, [appendCheatLog](bool ok, const QString& msg) {
+                appendCheatLog(ok ? QStringLiteral("REWIND -5s") : QStringLiteral("REWIND ERR"), msg);
+            });
+        });
 
         auto sendRawCmd = [this, rawCmdInput, appendCheatLog](const QString& explicitText = {}) {
             if (!activeRun_) return;
@@ -12984,18 +13317,6 @@ private:
         };
         connect(listHoldsBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd("LIST"); });
         connect(unholdAllBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd("UNHOLD ALL"); });
-        connect(forceClearBtn, &QPushButton::clicked, &dialog, [this, appendCheatLog] {
-            if (!activeRun_) return;
-            activeRun_->triggerCheatForceClear();
-            appendCheatLog("STAGE", "Triggered stage clear.");
-        });
-        connect(reapplyInvincBtn, &QPushButton::clicked, &dialog, [this, appendCheatLog] {
-            if (!activeRun_) return;
-            activeRun_->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
-            appendCheatLog("INVINCIBILITY", invincibilityEnabled_
-                ? QStringLiteral("Re-applied session invincibility override rules to active stage.")
-                : QStringLiteral("Invincibility override is OFF for this session (cleared any active holds)."));
-        });
         connect(sendRawBtn, &QPushButton::clicked, &dialog, [sendRawCmd] { sendRawCmd(); });
         connect(rawCmdInput, &QLineEdit::returnPressed, &dialog, [sendRawCmd] { sendRawCmd(); });
         connect(readRamBtn, &QPushButton::clicked, &dialog, [this, ramAddrInput, ramLenSpin, appendCheatLog] {
@@ -13014,141 +13335,7 @@ private:
             });
         });
 
-        tabs->addTab(cheatTab, "Rewind, Savestates & Cheats");
-
-        // ── Tab 2: Invincibility Override ─────────────────────────────────────
-        auto* invincTab = new QWidget;
-        auto* invincLayout = new QVBoxLayout(invincTab);
-        invincLayout->setContentsMargins(12, 12, 12, 12);
-        invincLayout->setSpacing(10);
-
-        auto* hintLabel = new QLabel(
-            "Check or revise which games receive runtime RAM invincibility during runs in the current session. "
-            "Hard games are pre-checked as a starting preset, and invincibility always resets to OFF when Retro Roulette restarts.");
-        hintLabel->setWordWrap(true);
-        hintLabel->setStyleSheet("color:#9eb0c4;font-size:11px;");
-        invincLayout->addWidget(hintLabel);
-
-        auto* masterToggle = new QCheckBox("Enable invincibility override during runs");
-        masterToggle->setChecked(initialEnabled);
-        masterToggle->setStyleSheet("font-weight:700;color:#f4f1e9;");
-        invincLayout->addWidget(masterToggle);
-
-        auto* toolbar = new QHBoxLayout;
-        toolbar->setSpacing(8);
-        auto* hardPresetBtn = new QPushButton("Hard Games Preset");
-        hardPresetBtn->setObjectName("secondary");
-        auto* allBtn = new QPushButton("All Supported");
-        allBtn->setObjectName("secondary");
-        auto* noneBtn = new QPushButton("Clear All");
-        noneBtn->setObjectName("secondary");
-        auto* countLabel = new QLabel;
-        countLabel->setStyleSheet("color:#c5f36b;font-size:11px;font-family:monospace;");
-        toolbar->addWidget(hardPresetBtn);
-        toolbar->addWidget(allBtn);
-        toolbar->addWidget(noneBtn);
-        toolbar->addStretch(1);
-        toolbar->addWidget(countLabel);
-        invincLayout->addLayout(toolbar);
-
-        auto* scroll = new QScrollArea;
-        scroll->setWidgetResizable(true);
-        auto* listHost = new QWidget;
-        listHost->setStyleSheet("background:#131f30;");
-        auto* listLayout = new QVBoxLayout(listHost);
-        listLayout->setContentsMargins(10, 10, 10, 10);
-        listLayout->setSpacing(6);
-
-        std::vector<rr::SupportedRom> ordered = rr::supportedRoms();
-        std::stable_sort(ordered.begin(), ordered.end(), [](const rr::SupportedRom& a, const rr::SupportedRom& b) {
-            const bool aSup = rr::findInvincibilitySpec(a.gameTitle) != nullptr;
-            const bool bSup = rr::findInvincibilitySpec(b.gameTitle) != nullptr;
-            if (aSup != bSup) return aSup;
-            if (a.difficulty != b.difficulty) return a.difficulty > b.difficulty;
-            return a.gameTitle < b.gameTitle;
-        });
-
-        struct RowCheckbox {
-            QString title;
-            bool defaultHard;
-            QCheckBox* checkbox;
-        };
-        std::vector<RowCheckbox> rows;
-        int supportedCount = 0;
-
-        for (const auto& rom : ordered) {
-            const auto* spec = rr::findInvincibilitySpec(rom.gameTitle);
-            auto* rowFrame = new QFrame;
-            rowFrame->setStyleSheet(spec
-                ? QStringLiteral("QFrame{background:#18273b;border:1px solid #2b3f57;padding:4px 8px;}")
-                : QStringLiteral("QFrame{background:#121c2b;border:1px solid #202f43;padding:4px 8px;}"));
-            auto* rowLayout = new QHBoxLayout(rowFrame);
-            rowLayout->setContentsMargins(8, 6, 8, 6);
-            rowLayout->setSpacing(10);
-
-            auto* cb = new QCheckBox(qs(rom.gameTitle));
-            const QString qTitle = qs(rom.gameTitle);
-            if (spec) {
-                ++supportedCount;
-                cb->setChecked(initialGames.contains(qTitle));
-                cb->setStyleSheet("font-weight:700;color:#f4f1e9;");
-                rows.push_back({qTitle, spec->defaultHardEnabled, cb});
-            } else {
-                cb->setChecked(false);
-                cb->setEnabled(false);
-                cb->setStyleSheet("color:#6f7e91;");
-            }
-
-            auto* meta = new QLabel(QString("%1 · ★%2").arg(qs(rom.console)).arg(rom.difficulty));
-            meta->setStyleSheet(spec
-                ? QStringLiteral("color:#c5f36b;font:11px monospace;")
-                : QStringLiteral("color:#617083;font:11px monospace;"));
-
-            auto* detail = new QLabel(spec
-                ? qs(spec->summary)
-                : qs(rr::invincibilityUnsupportedReason(rom)));
-            detail->setStyleSheet(spec
-                ? QStringLiteral("color:#9eb0c4;font-size:11px;")
-                : QStringLiteral("color:#617083;font-size:11px;font-style:italic;"));
-
-            rowLayout->addWidget(cb, 2);
-            rowLayout->addWidget(meta);
-            rowLayout->addWidget(detail, 2);
-            listLayout->addWidget(rowFrame);
-        }
-        listLayout->addStretch(1);
-        scroll->setWidget(listHost);
-        invincLayout->addWidget(scroll, 1);
-
-        auto updateCount = [countLabel, &rows, supportedCount, masterToggle] {
-            int checked = 0;
-            for (const auto& r : rows) {
-                if (r.checkbox->isChecked()) ++checked;
-            }
-            countLabel->setText(QString("%1 / %2 supported · %3")
-                .arg(checked).arg(supportedCount)
-                .arg(masterToggle->isChecked() ? QStringLiteral("ACTIVE") : QStringLiteral("PAUSED")));
-        };
-        for (const auto& r : rows) {
-            connect(r.checkbox, &QCheckBox::toggled, &dialog, updateCount);
-        }
-        connect(masterToggle, &QCheckBox::toggled, &dialog, updateCount);
-        connect(hardPresetBtn, &QPushButton::clicked, &dialog, [&rows, masterToggle, updateCount] {
-            masterToggle->setChecked(true);
-            for (const auto& r : rows) r.checkbox->setChecked(r.defaultHard);
-            updateCount();
-        });
-        connect(allBtn, &QPushButton::clicked, &dialog, [&rows, masterToggle, updateCount] {
-            masterToggle->setChecked(true);
-            for (const auto& r : rows) r.checkbox->setChecked(true);
-            updateCount();
-        });
-        connect(noneBtn, &QPushButton::clicked, &dialog, [&rows, updateCount] {
-            for (const auto& r : rows) r.checkbox->setChecked(false);
-            updateCount();
-        });
-        updateCount();
-        tabs->addTab(invincTab, "Invincibility Override");
+        updateSummary();
 
         auto* footer = new QHBoxLayout;
         footer->addStretch(1);
@@ -13169,7 +13356,7 @@ private:
             invincibilityGames_.clear();
             QStringList savedList;
             for (const auto& r : rows) {
-                if (r.checkbox->isChecked()) {
+                if (r.checkbox->isEnabled() && r.checkbox->isChecked()) {
                     invincibilityGames_.insert(r.title);
                     savedList.push_back(r.title);
                 }
