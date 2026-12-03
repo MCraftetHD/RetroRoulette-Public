@@ -59,3 +59,19 @@ The SNES mapping and checksum data were confirmed with the pinned SNESRecomp ROM
 | Sonic the Hedgehog 3 (USA) | 2097152 | `0x9BC192CE` | `Sonic3Recomp` |
 | Sonic 3 & Knuckles (World) | 4194304 | `0x63522553` | `Sonic3KRecomp` |
 
+## Game Boy catalog
+
+| Game / catalog revision | Bytes | SHA-1 checked by launcher | SHA-256 checked by build | gbcllr profile |
+| --- | ---: | --- | --- | --- |
+| Bubble Bobble (USA, Europe) | 131072 | `569881bea21cf5fd542ff3dfc40e1626c6748ceb` | `c5ddbb08e8509633853346c5f35850cc3abe5afaabb0d0ee294b40e804253b7f` | `bubblebobble` |
+| Bubble Bobble Part 2 (USA, Europe) | 131072 | `e258d852713f392454d4291032ce50ad325aba86` | `29f17b604be580c0132a6d0bd7a966c82930069ca82f83798c955d532c6b4694` | `bubblebobble2` |
+| Donkey Kong Land 2 (USA, Europe) | 524288 | `89cc4f01653a6105ee5c00e10fc65aa1437fd320` | `7722555df42413c6fd5434b717e82ba4a842cc0df3ef02fd0cd9b45b1bb5f2ca` | `dkland2` |
+| Donkey Kong Land III (USA, Europe) | 524288 | `a33f10194b5b228863c04abd0e65c7cc5d73fc3e` | `962a169e4fd975f57d8147c4aa4472761e8df8ed80e32c8ce8c1e073b5f02810` | `dkland3` |
+| Super Mario Land 2: 6 Golden Coins (USA, Europe) | 524288 | `bba408539ecbf8d322324956d859bc86e2a9977b` | `5450dce1bd0c073964c374b5b5b5729dce8d00f2e807892c34af32b8bce1392e` | `sml2sixcoins` |
+| Wario Land II (USA, Europe) | 1048576 | `c65820b2e52d00e6ce60e0a432fab002fec4386f` | `e95a791b521c23792a3eecdaed73dfbcc98938980223796e6d2bbdf64f0fc63d` | `warioland2` |
+
+The launcher matches on size and SHA-1; the gbcllr build additionally verifies SHA-256, and the compiled program is keyed by that hash, so a build only runs the cartridge it was made from.
+
+Three of these cartridges copy a routine into RAM and execute it there (Donkey Kong Land 2 and III at `0xFF80`, Wario Land II at `0xD800`). Static recompilation cannot reach code that only exists at run time, so their builds allow interpreter fallback at those sites; `scripts/build_gb.py` reports the split. The other three run fully native.
+
+The `sml2sixcoins` name is deliberate. gbcllr's `sml2` profile selects a qualified DX colour presentation that requires a different cartridge (a DX romhack) plus 32 hand-made save-state checkpoints; under that name the build refuses to configure without them. Under `sml2sixcoins` the cartridge builds as shipped, without the enhanced colour layer.

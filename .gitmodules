@@ -16,3 +16,6 @@
 [submodule "third_party/sonic3andknucklesrecomp"]
 	path = third_party/sonic3andknucklesrecomp
 	url = https://github.com/mstan/sonic3andknucklesrecomp.git
+[submodule "third_party/gbcllr"]
+	path = third_party/gbcllr
+	url = https://github.com/mstan/gbcllr.git

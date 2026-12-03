@@ -41,7 +41,7 @@ struct ViewerEffect {
     int minDuration;
     int maxDuration;
     bool defaultEnabled;
-    bool takesViewerInput; /* Channels Points: prompt for a value */
+    bool takesViewerInput; /* always false: viewers never supply a value */
     bool supportsBits;
 };
 
@@ -68,8 +68,15 @@ int parseCheerAmountText(const std::string& message);
  * "unrewind". When several names appear, the longest wins. */
 std::string effectForCheerText(const std::string& message);
 
-/* Validate a viewer-supplied duration. Returns -1 when the text is not an
- * integer inside the effect's own range. */
+/* Validate a duration value. Returns -1 when the text is not an integer inside
+ * the effect's own range.
+ *
+ * No production path calls this any more: viewers no longer supply a duration,
+ * and the redemption handler ignores any text rather than validating it. It is
+ * kept because tests/viewer_effects_test.py still exercises the range logic for
+ * every catalogue entry, and because the range itself is still meaningful --
+ * the settings UI clamps to it. Delete both this and the test together if the
+ * last caller goes. */
 int clampViewerDurationValue(const ViewerEffect& effect, const std::string& text);
 
 /* Thin Qt-facing wrappers over the three functions above. */

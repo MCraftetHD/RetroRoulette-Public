@@ -131,6 +131,7 @@ def _pinned_submodule_specs() -> list[tuple[Path, str, str, list[str] | None]]:
     sonic1_ref = read_ref("RR_SONIC1RECOMP_REF", "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
     sonic2_ref = read_ref("RR_SONIC2RECOMP_REF", "7278237add61a313dac6e9c7472252471e93b7b2")
     sonic3k_ref = read_ref("RR_SONIC3KRECOMP_REF", "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
+    gbcllr_ref = read_ref("RR_GBCLLR_REF", "9b106fed6022183f889e809b03bf2c0f6d462280")
 
     urls = {
         "third_party/nesrecomp": "https://github.com/mstan/nesrecomp.git",
@@ -139,6 +140,7 @@ def _pinned_submodule_specs() -> list[tuple[Path, str, str, list[str] | None]]:
         "third_party/sonicthehedgehogrecomp": "https://github.com/mstan/SonicTheHedgehogRecomp.git",
         "third_party/sonicthehedgehog2recomp": "https://github.com/mstan/SonicTheHedgehog2Recomp.git",
         "third_party/sonic3andknucklesrecomp": "https://github.com/mstan/sonic3andknucklesrecomp.git",
+        "third_party/gbcllr": "https://github.com/mstan/gbcllr.git",
     }
     gitmodules = ROOT / ".gitmodules"
     if gitmodules.is_file():
@@ -156,6 +158,10 @@ def _pinned_submodule_specs() -> list[tuple[Path, str, str, list[str] | None]]:
         (ROOT / "third_party" / "sonicthehedgehogrecomp", urls["third_party/sonicthehedgehogrecomp"], sonic1_ref, ["recomp-ui", "segagenesisrecomp"]),
         (ROOT / "third_party" / "sonicthehedgehog2recomp", urls["third_party/sonicthehedgehog2recomp"], sonic2_ref, ["recomp-ui", "segagenesisrecomp"]),
         (ROOT / "third_party" / "sonic3andknucklesrecomp", urls["third_party/sonic3andknucklesrecomp"], sonic3k_ref, ["recomp-ui", "segagenesisrecomp"]),
+        # gbcllr keeps its shared cores under external/shared-cores rather than
+        # third_party, so the submodule hint below is a mix of both.
+        (ROOT / "third_party" / "gbcllr", urls["third_party/gbcllr"], gbcllr_ref,
+         ["external", "third_party/recomp-ui", "third_party/recomp-net"]),
     ]
 
 

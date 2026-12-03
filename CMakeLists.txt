@@ -14,6 +14,7 @@ set(SEGAGENESISRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/segage
 set(SONIC1RECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonicthehedgehogrecomp")
 set(SONIC2RECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonicthehedgehog2recomp")
 set(SONIC3KRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sonic3andknucklesrecomp")
+set(GBCLLR_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/gbcllr")
 # Keep in sync with the checked-in submodule gitlinks.
 # Used for app-data cache keys and bootstrapping submodules in source ZIPs.
 set(RR_NESRECOMP_REF "4f11ad150189d78709a3da2893e19a0045edcd6c")
@@ -22,6 +23,10 @@ set(RR_SEGAGENESISRECOMP_REF "eec3e7b36af5a17d52b03c9a36b86f5bf93d026b")
 set(RR_SONIC1RECOMP_REF "a405e78fc0cfb84359cfce62c59b45782d8d4f1d")
 set(RR_SONIC2RECOMP_REF "7278237add61a313dac6e9c7472252471e93b7b2")
 set(RR_SONIC3KRECOMP_REF "5f15cf16e3f13bda3ebd1fa8484e636544c22166")
+# Game Boy engine. Only present so app-data cache keys and the submodule
+# bootstrapper agree with the gitlink; the launcher does not link it, because a
+# Game Boy build is produced per cartridge by scripts/build_gb.py.
+set(RR_GBCLLR_REF "9b106fed6022183f889e809b03bf2c0f6d462280")
 set(RR_SONIC1_ENGINE_REF "efd2c20fb5e2a3a10fce00906df39a25037de9d0")
 set(RR_SONIC2_ENGINE_REF "7f364512879d9a13e63c1bcc7611cf907d57e9a0")
 set(RR_SONIC3K_ENGINE_REF "b82c38c2bc7c009f00587ffba82af934745ce616")

@@ -76,6 +76,13 @@ int main(void)
             printf("FAIL %s default duration outside its range\n", a.action.toStdString().c_str());
             ++failures;
         }
+        /* No reward may prompt a viewer for a number: durations belong to the
+         * streamer, and a viewer choosing how long an effect lasts (or how far
+         * to rewind) is exactly what was removed. */
+        if (a.takesViewerInput) {
+            printf("FAIL %s still prompts for viewer input\n", a.action.toStdString().c_str());
+            ++failures;
+        }
         /* Every effect must be sellable for Bits; the streamer picks per effect
          * which currency to use, so a slot that cannot be a cheer is a bug. */
         if (!a.supportsBits) {

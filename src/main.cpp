@@ -8441,11 +8441,13 @@ public:
      */
     void applyViewerEffect(const QString& actionWithValue, const QString& redemptionId,
                            const QString& viewer, const QString& reward) {
-        /* A reward that takes viewer input arrives as "action:value". */
+        /* No Retro Roulette reward prompts for viewer input any more, so the
+         * action arrives on its own. Older redemptions and Bits purchases can
+         * still carry a "rewind:15" suffix, so the value is split off and
+         * discarded rather than allowed to fail the lookup. */
         QString action = actionWithValue;
-        QString value;
         const qsizetype sep = actionWithValue.indexOf(QLatin1Char(':'));
-        if (sep > 0) { action = actionWithValue.left(sep); value = actionWithValue.mid(sep + 1); }
+        if (sep > 0) action = actionWithValue.left(sep);
 
         const auto* effect = rr::findViewerEffect(action);
         if (!effect) {
@@ -8465,12 +8467,12 @@ public:
 
         if (action == QStringLiteral("rewind")) {
             if (!activeRun_) { refuse(redemptionId, action, "no game running"); return; }
-            bool ok = false;
-            const int seconds = value.isEmpty() ? configuredRewindSeconds() : value.toInt(&ok);
-            const int clamped = ok || value.isEmpty()
-                ? std::clamp(seconds, effect->minDuration, effect->maxDuration)
-                : -1;
-            if (clamped < 0) { refuse(redemptionId, action, "invalid duration"); return; }
+            /* Always the configured amount. A viewer cannot choose how far to
+             * rewind, so any digits that arrived are ignored rather than
+             * honoured -- a streamer who wants a different rewind changes it in
+             * settings, and every viewer gets the same one. */
+            const int clamped = std::clamp(configuredEffectDuration(*effect),
+                                           effect->minDuration, effect->maxDuration);
             const bool started = activeRun_->rewindCurrentGameFromTwitch(clamped,
                 [this, redemptionId](bool applied) {
                     twitchIntegration_.completeAction(redemptionId, QStringLiteral("rewind"), applied);
@@ -8494,7 +8496,7 @@ public:
             /* Queued rather than refused: invincibility is worth waiting for, and
              * a viewer who spends points on a puzzle game should get it on the
              * next game that can use it. */
-            const int seconds = value.isEmpty() ? configuredSeconds : value.toInt();
+            const int seconds = configuredSeconds;
             /* Queue only when it did not apply: appending unconditionally would
              * hand the viewer a second, free grant on the next game. */
             if (activeRun_ && activeRun_->grantInvincibilityFromTwitch(seconds)) {
@@ -8515,7 +8517,8 @@ public:
         /* The timed visual and control effects all go through the same runner
          * control file. No active run means nothing to affect. */
         if (!activeRun_) { refuse(redemptionId, action, "no game running"); return; }
-        const int seconds = value.isEmpty() ? configuredSeconds : value.toInt();
+        /* The streamer's duration only; viewer-supplied digits are ignored. */
+        const int seconds = configuredSeconds;
         const LiveEffect live = liveEffectFor(action);
         if (!writeLiveEffectsControlFile(live, seconds * 1000)) {
             refuse(redemptionId, action, "control file unwritable");
@@ -9086,7 +9089,7 @@ private:
         auto* rewardGrid = new QGridLayout;
         rewardGrid->setHorizontalSpacing(10);
         rewardGrid->setVerticalSpacing(8);
-        const QStringList headers{QStringLiteral("Effect"), QStringLiteral("On"),
+        const QStringList headers{QStringLiteral("Reward name"), QStringLiteral("On"),
                                   QStringLiteral("Price"), QStringLiteral("Currency"),
                                   QStringLiteral("Duration")};
         for (qsizetype col = 0; col < headers.size(); ++col) {
@@ -9096,6 +9099,7 @@ private:
         }
 
         struct RewardRow {
+            QLineEdit* title = nullptr;
             QCheckBox* enabled = nullptr;
             QSpinBox* cost = nullptr;
             QComboBox* currency = nullptr;
@@ -9110,10 +9114,16 @@ private:
             const QString enabledKey = QStringLiteral("twitch/%1.enabled").arg(effect.action);
             const QString currencyKey = QStringLiteral("twitch/%1.currency").arg(effect.action);
             const QString durationKey = QStringLiteral("twitch/%1.duration").arg(effect.action);
+            const QString titleKey = QStringLiteral("twitch/%1.title").arg(effect.action);
 
-            auto* name = new QLabel(effect.title);
-            name->setToolTip(effect.summary);
-            name->setStyleSheet("font-weight:600;");
+            /* The reward name is the streamer's. Twitch caps a custom reward
+             * title at 45 characters, so the field refuses more rather than
+             * letting the reward creation fail later with a 400. */
+            widgets.title = new QLineEdit(settings.value(titleKey, effect.title).toString());
+            widgets.title->setMaxLength(45);
+            widgets.title->setToolTip(effect.summary);
+            widgets.title->setPlaceholderText(effect.title);
+            styleInput(widgets.title);
 
             widgets.enabled = new QCheckBox;
             widgets.enabled->setChecked(settings.value(enabledKey, effect.defaultEnabled).toBool());
@@ -9133,7 +9143,9 @@ private:
             widgets.currency->setCurrentIndex(std::max(0, widgets.currency->findData(savedCurrency)));
             styleInput(widgets.currency);
             /* A duration is meaningless for a one-shot effect; disable rather
-             * than hide, so the row keeps its shape. */
+             * than hide, so the row keeps its shape. The streamer sets how long
+             * an effect lasts, and a viewer cannot change it: no reward prompts
+             * for a number. */
             widgets.duration = new QSpinBox;
             widgets.duration->setRange(std::max(0, effect.minDuration),
                                        std::max(0, effect.maxDuration));
@@ -9141,12 +9153,15 @@ private:
                                                   effect.minDuration, effect.maxDuration));
             widgets.duration->setSuffix(" s");
             widgets.duration->setEnabled(effect.maxDuration > 0);
+            widgets.duration->setToolTip(effect.maxDuration > 0
+                ? QStringLiteral("How long the effect lasts. Viewers cannot choose this.")
+                : QStringLiteral("This effect has no duration."));
             styleInput(widgets.duration);
 
             /* The price suffix follows the currency, so "1200 pts" never sits
-             * next to a currency dropdown set to Bits. */
-            /* The suffix lives on the spin box; the combo box only chooses it.
-             * Capture non-const pointers because setSuffix is non-const. */
+             * next to a currency dropdown set to Bits. The suffix lives on the
+             * spin box; the combo box only chooses it. Capture non-const
+             * pointers because setSuffix is non-const. */
             QSpinBox* const costBox = widgets.cost;
             auto syncSuffix = [costBox, currency = widgets.currency] {
                 costBox->setSuffix(currency->currentData().toInt() == 1 ? QStringLiteral(" bits")
@@ -9156,7 +9171,7 @@ private:
             QObject::connect(widgets.currency, &QComboBox::currentIndexChanged,
                              widgets.currency, [syncSuffix](int) { syncSuffix(); });
 
-            rewardGrid->addWidget(name, row, 0);
+            rewardGrid->addWidget(widgets.title, row, 0);
             rewardGrid->addWidget(widgets.enabled, row, 1);
             rewardGrid->addWidget(widgets.cost, row, 2);
             rewardGrid->addWidget(widgets.currency, row, 3);
@@ -9168,7 +9183,7 @@ private:
         twitchCard->addWidget(makeHint(
             "Bits purchases work by cheering the effect name, e.g. \"Cheer500 pixelate\". "
             "A cheer below the effect's price applies nothing. Channel Points refund automatically "
-            "when an effect cannot run."));
+            "when an effect cannot run. Durations are set here and are the same for every viewer."));
         twitchCard->addWidget(makeHint("Redirect URL: http://localhost:43870/twitch-auth/ · OAuth tokens stay in memory only."));
 
         auto* twitchActions = new QHBoxLayout;
@@ -9206,6 +9221,7 @@ private:
             settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
             QHash<QString, int> costs;
             QSet<QString> enabled, bitsActions;
+            QHash<QString, QString> titles;
             for (auto it = rewardRows.cbegin(); it != rewardRows.cend(); ++it) {
                 const auto* effect = rr::findViewerEffect(it.key());
                 if (!effect) continue;
@@ -9214,12 +9230,15 @@ private:
                 settings.setValue(QStringLiteral("twitch/%1.currency").arg(it.key()),
                                   it.value().currency->currentData());
                 settings.setValue(QStringLiteral("twitch/%1.duration").arg(it.key()), it.value().duration->value());
+                settings.setValue(QStringLiteral("twitch/%1.title").arg(it.key()),
+                                  it.value().title->text().trimmed());
                 costs.insert(it.key(), it.value().cost->value());
+                titles.insert(it.key(), it.value().title->text().trimmed());
                 if (it.value().enabled->isChecked()) enabled.insert(it.key());
                 if (it.value().currency->currentData().toInt() == 1) bitsActions.insert(it.key());
             }
             settings.sync();
-            twitchIntegration_.connectAccount(twitchClientId->text(), costs, enabled, bitsActions);
+            twitchIntegration_.connectAccount(twitchClientId->text(), costs, enabled, bitsActions, titles);
             twitchStatusLabel->setText(twitchIntegration_.status());
         });
         connect(twitchDisconnect, &QPushButton::clicked, this, [this, twitchStatusLabel] {

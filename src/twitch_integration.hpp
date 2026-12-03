@@ -30,7 +30,8 @@ public:
      * what a streamer configured. */
     void connectAccount(const QString& clientId, const QHash<QString, int>& costs,
                         const QSet<QString>& enabled,
-                        const QSet<QString>& bitsActions);
+                        const QSet<QString>& bitsActions,
+                        const QHash<QString, QString>& titles);
     void disconnectAccount();
     void completeAction(const QString& redemptionId, const QString& action, bool success);
 
@@ -53,9 +54,16 @@ private:
     void ensureRewardAt(int index);
     void rewardReady(const QString& action, const QString& rewardId);
     bool wantsChannelPoints(const QString& action) const;
+    /* Twitch's own explanation for a failed Helix call, falling back to Qt's. */
+    QString helixError(QNetworkReply* reply) const;
     int costFor(const QString& action) const;
+    /* The streamer's reward name for an action, or the catalogue name. */
+    QString titleFor(const QString& action) const;
+    /* Remember which reward an action owns, so a rename updates it in place. */
+    void rememberRewardId(const QString& action, const QString& rewardId);
     void openEventSub(const QUrl& url = QUrl());
     void handleEventSubMessage(QWebSocket* socket, const QString& message);
+    void reportSubscriptionState();
     void subscribeToRedemptions(const QString& sessionId);
     void subscribeToReward(const QString& sessionId, const QString& rewardId);
     void subscribeToCheers(const QString& sessionId);
@@ -91,10 +99,18 @@ private:
     QString status_ = "Not connected";
     QString overlayHost_ = "127.0.0.1";
     quint16 overlayPort_ = 0;
+    /* Reward ids already assigned to an effect during this setup pass. */
+    QSet<QString> claimedRewardIds_;
     QHash<QString, int> costs_;
+    /* Streamer-chosen reward names, keyed by action. Missing means use the
+     * catalogue title. */
+    QHash<QString, QString> titles_;
     QSet<QString> enabled_;
     QSet<QString> bitsActions_;
     bool cheersSubscribed_ = false;
+    /* Whether the token carries bits:read. Set by validateToken, because the
+     * cheer subscription needs it and fails with 403 without it. */
+    bool hasBitsRead_ = false;
     bool disconnecting_ = false;
     bool authorized_ = false;
     QSet<QString> seenMessageIds_;

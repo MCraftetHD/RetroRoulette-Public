@@ -340,7 +340,10 @@ class CatalogAgreementTests(unittest.TestCase):
         for start, end in zip(starts, starts[1:]):
             chunk = body[start:end]
             found = re.search(r'"((?:[^"\\]|\\.)*)"\s*,\s*"(?:[^"\\]|\\.)*"', chunk)
-            console_match = re.search(r'"(SNES|Genesis)"', chunk)
+            # Any console without an explicit name in this list defaults to NES,
+            # so a new console must be added here or its titles are counted as
+            # NES and every NES expectation breaks.
+            console_match = re.search(r'"(SNES|Genesis|GB)"', chunk)
             if found and (console_match.group(1) if console_match else "NES") == console:
                 titles.append(found.group(1).replace("\\'", "'"))
         return titles

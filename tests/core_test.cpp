@@ -783,10 +783,18 @@ int main() {
     std::set<std::string> catalogTitles;
     std::size_t snesCatalogEntries = 0;
     std::size_t genesisCatalogEntries = 0;
+    std::size_t gbCatalogEntries = 0;
     for (const auto& rom : rr::supportedRoms()) {
-        check(rom.console == "NES" || rom.console == "SNES" || rom.console == "Genesis");
+        check(rom.console == "NES" || rom.console == "SNES" || rom.console == "Genesis" ||
+              rom.console == "GB");
         if (rom.console == "SNES") ++snesCatalogEntries;
         if (rom.console == "Genesis") ++genesisCatalogEntries;
+        /* Game Boy entries carry both fingerprints: SHA-1 is what the launcher
+         * matches on, SHA-256 is what the gbcllr build verifies. */
+        if (rom.console == "GB") {
+            ++gbCatalogEntries;
+            check(rom.sha1.size() == 40 && rom.crc32 != 0);
+        }
         if (rom.console == "Genesis") {
             check(rom.crc32 != 0 && rom.sha1.empty());
         } else {
@@ -797,8 +805,10 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 46);
-    check(catalogTitles.size() == 46);
+    check(gbCatalogEntries == 6);
+    check(rr::supportedRoms().size() == 52);
+    /* 46 pre-existing titles plus these six distinct Game Boy ones. */
+    check(catalogTitles.size() == 52);
     check(snesCatalogEntries == 25);
     check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);

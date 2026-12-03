@@ -7,10 +7,13 @@
 namespace rr {
 namespace {
 
-/* The catalogue. Costs and durations here are only defaults -- the settings UI
- * reads and writes twitch/<settingsKey> and twitch/<action>.duration and passes
- * the result into connectAccount, so a streamer can retune every number without
- * a rebuild.
+/* The catalogue. Costs, durations and reward names here are only defaults -- the
+ * settings UI reads and writes twitch/<settingsKey>, twitch/<action>.duration
+ * and twitch/<action>.title and passes the result into connectAccount, so a
+ * streamer can retune or rename everything without a rebuild.
+ *
+ * Durations are never viewer-supplied: a redeeming viewer cannot choose how
+ * long an effect lasts, and no reward prompts for a number.
  *
  * `reset` and `rewind` come first and keep their existing action strings and
  * settings keys, because those two rewards already exist in streamers' channels
@@ -28,13 +31,18 @@ QVector<ViewerEffect> buildCatalogue()
                     EffectPrice::ChannelPoints, 1000, 1, 1000000,
                     0, 0, 0, true, false, true});
 
+    /* The duration is the streamer's, not the viewer's: the reward does not
+     * prompt for input, so a redemption is always the amount configured in
+     * settings. `takesViewerInput` stays in the struct so the field can be
+     * asserted false for every entry, but no Retro Roulette reward asks for
+     * input and the redemption path ignores any that arrives. */
     list.push_back({QStringLiteral("rewind"),
                     QStringLiteral("Rewind"),
-                    QStringLiteral("Rewind the current game. Enter how many seconds (1-60)."),
-                    QStringLiteral("Rewind the run, by a fixed amount or the viewer's choice."),
+                    QStringLiteral("Rewind the current game."),
+                    QStringLiteral("Rewind the run by the configured amount."),
                     QStringLiteral("rewindCost"),
                     EffectPrice::ChannelPoints, 1000, 1, 1000000,
-                    10, 1, 60, true, true, true});
+                    10, 1, 60, true, false, true});
 
     list.push_back({QStringLiteral("skip"),
                     QStringLiteral("Skip This Game"),
