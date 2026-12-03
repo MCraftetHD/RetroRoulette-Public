@@ -218,21 +218,25 @@ the hosted game and switches on the runtime trace added by
   is `BNE -5`, `78 xx yy` is `CMP $xxyy`. A driver that has left its receive loop
   shows a loop with no `$F4-$F7` access in it, which is the whole question.
 - `[spc_lost]` — **automatic, not opt-in**: printed the first four times the SPC
-  reaches an address that no loaded driver can own, after a driver has already
-  run (`rr-spc-lost-72`). Above `$0200` and below `$FFC0` is where driver code
-  lives; zero page is the driver's variables and `$FFC0-$FFFF` is the IPL ROM
-  window, which reads back as plain RAM once `romReadable` is cleared. Landing in
-  either is lost control, not a slow driver, and a PC sample cannot say which
-  instruction did it — by the time anything looks, the ring of distinct PCs is
-  already full of the NOP slide the core is walking through. So the last 32
-  *executed* instructions are kept with the register file after each, and printed
-  once at the moment of the loss. The last entry still inside the driver is the
+  walks a run of eight NOPs after a driver has already run (`rr-spc-lost-73`). No
+  65816-family driver executes eight `00`s in a row; a run that long is a program
+  counter walking through erased RAM, wherever the RAM happens to be. So the run
+  length is the trigger, not the address. The last 128 **executed** instructions
+  are kept with the register file and the three operand bytes at each, and the
+  whole ring is printed once per slide. The last entry before the NOPs is the
   instruction that lost the PC, and its operands say why: `5F nn nn` is `JMP
-  abs`, `1F nn nn` is `JMP [$nnnn+X]` (a zeroed pointer table), `6F` is `RET` from
-  a stack nothing was pushed to, `3F nn nn` is `CALL` into a hole. Donkey Kong
-  Country 3's file-select upload is the case it was written for: the guest spins
-  at `$B28489` on `$2140` (`EC 40 21 / D0 FB` = `CPX $2140 / BNE`) while the SPC
-  walks `$FFDB` and `$0000..$0042`, both all zeros, with no port traffic at all.
+  abs`, `1F nn nn` is `JMP [$nnnn+X]` (a zeroed pointer table), `6F` is `RET`
+  from a stack nothing was pushed to, `3F nn nn` is `CALL` into a hole.
+
+  `-72` gated on the program counter leaving driver memory (`< $0200` or
+  `>= $FFC0`) and that was the wrong test. DKC3's slide reaches `$FFC0` only
+  after already walking `$FFA0..$FFBF`, a zero-filled stretch the old gate
+  accepted, so the first report arrived 200+ bytes into the slide with all 32
+  recorded entries already NOPs — the branch that caused it long overwritten.
+  The first real run with the corrected trigger showed what the old one hid:
+  the driver was healthy (`spc_rd=988 spc_wr=247`, cycling `$053D`/`$0545`)
+  right up to `spc_clk=24771899`, then dead.
+
 - `[interrupt_slice]` — a handler paused at its field slice (`reason=slice`) or
   at the interrupt step cap (`reason=step-cap`), with the PC it continues from,
   the guest stack pointer, the CPU clock and the slice it was given. Each pause

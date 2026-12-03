@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-72"
+_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-73"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6143,7 +6143,7 @@ void apu_cycle(Apu* apu) {
 """,
     )
 
-    # ── rr-spc-lost-72: name the instruction that loses the SPC ─────────────
+    # ── rr-spc-lost-73: name the instruction that loses the SPC ─────────────
     #
     # rr-interrupt-slice-10 answers where the SPC is at a stall checkpoint, and
     # for DKC3 that answer is unmistakable but incomplete: at the checkpoint the
@@ -6173,11 +6173,23 @@ void apu_cycle(Apu* apu) {
         """static void rr_spc_pc_note(uint16_t pc) {
   if (pc == s_rr_spc_pc_last) return;
 """,
-        """/* Retro Roulette (rr-spc-lost-72): the last 32 executed SPC instructions.
- * Recorded before the ring of distinct PCs above can be overwritten by a NOP
- * slide, so the instruction that lost control is still in it when the loss is
- * noticed. */
-#define RR_SPC_LOST_RING 32u
+        r"""/* Retro Roulette (rr-spc-lost-73): the last executed SPC instructions, and
+ * the first proof that the core left its driver.
+ *
+ * rr-spc-lost-72 watched for a program counter outside driver memory, and that
+ * fired far too late to be of use. DKC3's slide reaches $FFC0 -- the first
+ * address the old gate rejected -- only after it has already walked
+ * $FFA0..$FFBF, a zero-filled stretch the gate accepted as driver code. By the
+ * time it reported, all 32 recorded entries were NOPs and the branch that
+ * started the slide had long been overwritten.
+ *
+ * Watch the opcode stream instead. No 65816-family driver executes eight NOPs
+ * in a row: a run that long is a program counter walking through erased RAM,
+ * wherever the RAM happens to be. Report on the eighth one, with a ring deep
+ * enough to still hold the instruction that branched into the void. One report
+ * per slide -- a slide ends only when real code runs again -- so the four
+ * reports a run gets name four separate losses, not the same one four times. */
+#define RR_SPC_LOST_RING 128u
 typedef struct {
   uint16_t op_pc;
   uint8_t op;
@@ -6185,10 +6197,16 @@ typedef struct {
 } RrSpcStep;
 static RrSpcStep s_rr_spc_lost[RR_SPC_LOST_RING];
 static unsigned s_rr_spc_lost_n;
-/* Set once the core has executed code that a loaded driver owns. Until then a
- * low PC is the IPL ROM doing its job, not a crash. */
+/* Set once the core has executed code a loaded driver owns. Until then a NOP
+ * run belongs to the IPL handshake, not to a driver that lost its way. */
 static int s_rr_spc_lost_driver_seen;
+static unsigned s_rr_spc_lost_nops;
+static int s_rr_spc_lost_in_slide;
 static unsigned s_rr_spc_lost_reports;
+
+static uint8_t rr_spc_lost_byte(const Apu *apu, uint16_t adr) {
+  return apu->ram[adr];
+}
 
 static void rr_spc_lost_note(Apu *apu) {
   const Spc *spc = apu->spc;
@@ -6202,35 +6220,42 @@ static void rr_spc_lost_note(Apu *apu) {
     s->y = spc->y;
     s->sp = spc->sp;
   }
-  /* Above $0200 and below $FFC0 is where every loaded driver keeps its code.
-   * Seeing it there once means a driver is running, which is what makes a
-   * later low or IPL-window PC a loss rather than a boot. */
+  /* Above $0200 and below $FFC0 is where a loaded driver keeps its code, so
+   * reaching it once means a driver is running. */
   if (spc->opPc >= 0x0200u && spc->opPc < 0xffc0u) s_rr_spc_lost_driver_seen = 1;
-  if (!s_rr_spc_lost_driver_seen || apu->romReadable) return;
-  /* romReadable is false, so the IPL ROM is unmapped: neither zero page
-   * ($0000..$00FF, this driver's variables) nor the IPL window
-   * ($FFC0..$FFFF) can hold driver code. Either is lost control. */
-  if (spc->pc >= 0x0100u && spc->pc < 0xffc0u) return;
+  if (spc->op == 0x00u) {
+    ++s_rr_spc_lost_nops;
+  } else {
+    s_rr_spc_lost_nops = 0;
+    s_rr_spc_lost_in_slide = 0;
+  }
+  if (!s_rr_spc_lost_driver_seen) return;
+  if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;
   if (s_rr_spc_lost_reports >= 4u) return;
   ++s_rr_spc_lost_reports;
+  s_rr_spc_lost_in_slide = 1;
   {
     unsigned i;
     const unsigned n = s_rr_spc_lost_n < RR_SPC_LOST_RING
         ? s_rr_spc_lost_n : RR_SPC_LOST_RING;
     fprintf(stderr,
-            \"[spc_lost] #%u pc=$%04X from=$%04X op=$%02X a=%02X x=%02X y=%02X \"
-            \"sp=%02X clk=%llu romReadable=%d\\n\",
-            s_rr_spc_lost_reports, (unsigned)spc->pc, (unsigned)spc->opPc,
-            (unsigned)spc->op, (unsigned)spc->a, (unsigned)spc->x,
+            "[spc_lost] #%u nop_run=%u pc=$%04X from=$%04X a=%02X x=%02X "
+            "y=%02X sp=%02X clk=%llu romReadable=%d\n",
+            s_rr_spc_lost_reports, s_rr_spc_lost_nops, (unsigned)spc->pc,
+            (unsigned)spc->opPc, (unsigned)spc->a, (unsigned)spc->x,
             (unsigned)spc->y, (unsigned)spc->sp,
             (unsigned long long)apu->portClock, apu->romReadable ? 1 : 0);
     for (i = 0; i < n; i++) {
       const RrSpcStep *s =
           &s_rr_spc_lost[(s_rr_spc_lost_n - n + i) % RR_SPC_LOST_RING];
-      fprintf(stderr,
-              \"[spc_lost]   $%04X %02X a=%02X x=%02X y=%02X sp=%02X\\n\",
-              (unsigned)s->op_pc, (unsigned)s->op, (unsigned)s->a,
-              (unsigned)s->x, (unsigned)s->y, (unsigned)s->sp);
+      fprintf(stderr, "[spc_lost]   $%04X %02X %02X %02X %02X a=%02X x=%02X "
+              "y=%02X sp=%02X\n",
+              (unsigned)s->op_pc, (unsigned)s->op,
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(s->op_pc + 1u)),
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(s->op_pc + 2u)),
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(s->op_pc + 3u)),
+              (unsigned)s->a, (unsigned)s->x, (unsigned)s->y,
+              (unsigned)s->sp);
     }
     fflush(stderr);
   }
@@ -6847,16 +6872,24 @@ def patch_framework_apu_handshake(framework: pathlib.Path) -> None:
                     p, (unsigned)val, (unsigned)apu->spc->pc,
                     (unsigned long long)(apu->portClock + apu->spc->accessCycle));
         }
-        if (p == 0 && val == 0xaa && apu->spc->pc <= 0xffcfu && ++s_rr_hs_aa > 1u) {
-          /* The boot ROM writes $AA exactly once per boot, so a second one is
-           * a jump back into its entry, not a reset (boots is counted above).
-           * Print the programme counters that led there: the loop is the
-           * evidence, and 16 of them were always enough to read it. */
+        if (p == 0 && val == 0xaa && ++s_rr_hs_aa > 1u) {
+          /* $AA on port 0 has two sources and the message used to name the
+           * wrong one. Only a write from $FFC0..$FFFF is the IPL ROM running
+           * from its entry again; an SPC driver is free to echo $AA from its
+           * own upload loop, and DKC3 does exactly that from $0538. Saying
+           * "the IPL ROM ran again" for that case sent one investigation
+           * looking for a reset that never happened, so name the source by
+           * the program counter that produced it. */
+          const int ipl = apu->spc->pc >= 0xffc0u;
           if (s_rr_hs_aa <= 4u) rr_spc_pc_dump(apu, "aa_again");
           fprintf(stderr,
-                  "[apu_hs] spc wrote $AA again (#%u): the IPL ROM ran from its "
-                  "entry again, so the SPC was reset or re-entered\n",
-                  s_rr_hs_aa);
+                  ipl
+                      ? "[apu_hs] spc wrote $AA again (#%u) from pc=$%04X: the "
+                        "IPL ROM ran from its entry again, so the SPC was reset "
+                        "or re-entered\n"
+                      : "[apu_hs] spc wrote $AA again (#%u) from pc=$%04X: the "
+                        "driver's own upload loop echoed it, not the IPL ROM\n",
+                  s_rr_hs_aa, (unsigned)apu->spc->pc);
         }
       }
 """,

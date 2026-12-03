@@ -1709,9 +1709,17 @@ int main() {
             // landing outside driver memory once the IPL is unmapped.
             check(buildSnes.find("rr_spc_lost_note(apu);") != std::string::npos);
             check(buildSnes.find("s_rr_spc_lost_driver_seen") != std::string::npos);
-            check(buildSnes.find("if (!s_rr_spc_lost_driver_seen || apu->romReadable) return;") != std::string::npos);
-            check(buildSnes.find("\"[spc_lost] #%u pc=$%04X from=$%04X op=$%02X") != std::string::npos);
-            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-72\"") != std::string::npos);
+            // -73 triggers on a run of NOPs, not on an address range: the
+            // address gate in -72 let $FFA0..$FFBF through as "driver memory"
+            // and so reported only after all 32 ring entries were NOPs.
+            check(buildSnes.find("if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;") != std::string::npos);
+            check(buildSnes.find("\"[spc_lost] #%u nop_run=%u pc=$%04X from=$%04X") != std::string::npos);
+            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-73\"") != std::string::npos);
+            // The $AA message must name its source: an SPC driver echoes $AA
+            // from its own loop (DKC3 does, from $0538), and claiming the IPL
+            // ROM re-ran sent one investigation chasing a reset that never was.
+            check(buildSnes.find("const int ipl = apu->spc->pc >= 0xffc0u;") != std::string::npos);
+            check(buildSnes.find("driver's own upload loop echoed it, not the IPL ROM") != std::string::npos);
             check(buildGenesis.find("rr_genesis_invinc_tick()") != std::string::npos);
             const std::string rewindPatch = readSource("src/runner_rewind_patch.cpp");
             check(rewindPatch.find("RR_REWIND_UNLOCKED") != std::string::npos);
