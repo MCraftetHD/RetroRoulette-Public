@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-69"
+_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-70"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -8510,9 +8510,12 @@ def patch_framework_audio_controller(framework: pathlib.Path) -> None:
     replace_once_host(
         "#include <signal.h>",
         """#include <signal.h>
-#include <math.h>
+#include <math.h>""",
+    )
 
-typedef struct {
+    replace_once_host(
+        "static uint32 g_win_flags = SDL_WINDOW_RESIZABLE;",
+        """typedef struct {
   int inited;
   int controlled;
   int master_pct;
@@ -8622,7 +8625,9 @@ static void rr_audio_process_s16(int16 *pcm, size_t frames, int channels, int sa
     }
   }
   s_rr_audio.cur_gain = g1;
-}""",
+}
+
+static uint32 g_win_flags = SDL_WINDOW_RESIZABLE;""",
     )
 
     replace_once_host(
