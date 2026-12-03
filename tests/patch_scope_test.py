@@ -396,6 +396,59 @@ class CatalogAgreementTests(unittest.TestCase):
                               f"does not have: {title!r}")
 
 
+class LauncherSourceTests(unittest.TestCase):
+    """Cheap guard rails for the launcher half, which needs Qt to compile.
+
+    There is no Qt in every environment that runs these tests, so the launcher's
+    per-title-scope code cannot always be compiled here. These checks are not a
+    substitute for that build; they pin the two mistakes that broke it once:
+
+    * `rr::Game::console` and `rr::Game::title` are `std::string`, not QString, so
+      they cannot be passed to a `const QString&` parameter or have
+      `.toStdString()` called on them;
+    * a lambda that captures `gameId` does not have `game`, so the game must be
+      resolved again from the id it does capture.
+    """
+
+    MAIN = pathlib.Path(__file__).resolve().parent.parent / "src" / "main.cpp"
+
+    def source(self) -> str:
+        return self.MAIN.read_text(encoding="utf-8")
+
+    def test_qstring_fields_are_converted_explicitly(self):
+        import re  # noqa: PLC0415
+
+        source = self.source()
+        # Anything handing a Game field to a QString parameter must go through
+        # qs(). `.toStdString()` on a std::string is the other half of the bug.
+        for match in re.finditer(r"game\.(?:console|title)\.toStdString\(\)", source):
+            self.fail(f"Game fields are std::string already: {match.group(0)}")
+        for match in re.finditer(r"patchDescription\(game\.console\)", source):
+            self.fail(f"patchDescription takes QString: {match.group(0)}")
+
+    def test_every_build_flavour_keys_to_the_fingerprint(self):
+        source = self.source()
+        self.assertIn("patchFingerprintFor(game)", source)
+        # The NES flavour must append it, or player-scoped steps would not move
+        # that title's build at all.
+        self.assertIn('QStringLiteral("-patches-")', source)
+
+    def test_the_console_wide_revision_is_not_a_gate_for_snes_or_genesis(self):
+        """Keeping it would restore "one bump retires everything"."""
+        source = self.source()
+        self.assertIn(
+            'if (game.console == "SNES" || game.console == "Genesis") return true;',
+            source)
+
+    def test_the_nes_build_path_does_not_reference_a_missing_result(self):
+        """The NES completion lambda has no helper result payload."""
+        source = self.source()
+        index = source.index("patchIdentitiesFor(*builtGame, QJsonObject())")
+        preceding = source[max(0, index - 6000):index]
+        self.assertNotIn("QJsonObject result", preceding,
+                         "the NES path has no `result` in scope")
+
+
 class ShippedHelperTests(unittest.TestCase):
     """The real helpers must expose the registry, or none of the above ships."""
 
