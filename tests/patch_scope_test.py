@@ -673,6 +673,42 @@ class SourceAssertionTests(unittest.TestCase):
                            "nothing; the pattern in core_test.cpp probably "
                            "changed shape")
 
+class WizardPythonTests(unittest.TestCase):
+    """The wizard must be told which Python to use, not left to detect one.
+
+    `setup_project.sh` resolves its interpreter with
+
+        for p in python3 python; do "$p" -c '...' >/dev/null 2>&1; ...
+
+    which tests exit status only. On Windows, Git Bash resolves `python3` to the
+    Microsoft Store App Execution Alias, which exists and cannot execute: `-c`
+    is attempted, the alias refuses, and the loop either moves on or settles on
+    the stub. The failure then surfaces at the first `fill()` call, hundreds of
+    lines later and in the wrong place:
+
+        setup_project.sh: line 678: .../WindowsApps/python3: Permission denied
+
+    The helper already knows a working interpreter -- it is the one running it --
+    so it passes it along.
+    """
+
+    ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+    def test_wizard_receives_an_explicit_python(self):
+        source = (self.ROOT / "scripts" / "build_snes.py").read_text(encoding="utf-8")
+        self.assertIn('wizard_env["PYTHON"] = tool_path(sys.executable)', source,
+                      "the SNES wizard is being left to re-detect Python")
+        self.assertIn("], projects_root, wizard_env)", source,
+                      "the wizard env is built but never passed to run()")
+
+    def test_detection_loop_cannot_be_trusted_alone(self):
+        """Pin the reason, so the fix is not removed as redundant."""
+        wizard = (self.ROOT / "third_party" / "snesrecomp" / "tools" /
+                  "new_project" / "setup_project.sh").read_text(encoding="utf-8")
+        self.assertIn('PYTHON=${PYTHON:-}', wizard,
+                      "the wizard no longer honours an inherited PYTHON")
+
+
     def test_negative_assertions_use_the_readable_form(self):
         """`!(x.find(y) == npos)` is a double negative waiting to go stale."""
         cpp = (self.ROOT / "tests" / "core_test.cpp").read_text(encoding="utf-8")

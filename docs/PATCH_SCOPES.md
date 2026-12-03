@@ -141,3 +141,39 @@ Use UPDATE beside this ROM in the launcher.
 "UPDATE OUTDATED" consequently lists only the builds that are actually behind.
 The library's "Required Runner" badge still shows the console-wide revisions,
 because those remain the whole-console levers.
+
+## Windows: the wizard is told which Python to use
+
+`setup_project.sh` finds its own interpreter:
+
+```sh
+PYTHON=${PYTHON:-}
+if [ -z "$PYTHON" ]; then
+  for _snes_python in python3 python; do
+    if "$_snes_python" -c 'import sys; ...' >/dev/null 2>&1; then
+      PYTHON=$_snes_python; break
+    fi
+  done
+fi
+```
+
+That test is an exit status, and on Windows `python3` in Git Bash is the
+Microsoft Store App Execution Alias: a file that exists, resolves on `PATH`, and
+cannot execute. The loop settles on it and the failure appears at the first
+`fill()` call --
+
+```
+setup_project.sh: line 678: .../Microsoft/WindowsApps/python3: Permission denied
+SNES build failed: Command failed with exit code 126
+```
+
+-- hundreds of lines past the ROM probe that had just succeeded, which makes it
+look like a slow or half-finished build rather than a wrong interpreter.
+
+`build_snes.py` already knows a working interpreter: it is the one running it.
+It now passes `PYTHON` in the wizard's environment (with `tool_path`, because Git
+Bash is MSYS and parses a backslash path as escapes). The wizard keeps its
+`PYTHON=${PYTHON:-}` line, so an inherited value wins and nothing else changes.
+
+This is independent of per-title scoping -- the wizard lives in the pinned
+submodule, which the scoping work never touched.
