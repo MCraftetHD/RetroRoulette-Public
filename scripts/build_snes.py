@@ -233,7 +233,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 #
 # The revision is kept, and still bumps, because a deliberate "rebuild
 # everything" is occasionally the right answer. It is no longer the only lever.
-_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-75"
+_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-76"
 
 #: Titles in ``src/rom_catalog.cpp`` with console "SNES", in catalog order.
 #: ``tests/patch_scope_test.py`` fails if this drifts from the catalog.
@@ -6311,24 +6311,38 @@ typedef struct {
 } RrSpcStep;
 static RrSpcStep s_rr_spc_lost[RR_SPC_LOST_RING];
 static unsigned s_rr_spc_lost_n;
+/* Every indirect dispatch, with the dp pair it was built from, as it was AT
+ * THE DISPATCH. The [spc_lost] state line cannot answer this: it is printed
+ * after the NOP slide, and the slide overwrites exactly these addresses
+ * ($44 held $8B at the jump and $4F eight NOPs later). Sample at the jump. */
+#define RR_SPC_LOST_DISPATCH_RING 16u
+typedef struct {
+  uint16_t op_pc;
+  uint16_t base;
+  uint16_t target;
+  uint8_t x;
+  uint8_t dp44;
+  uint8_t dp54;
+  uint8_t tgt_byte;
+} RrSpcDispatch;
+static RrSpcDispatch s_rr_spc_lost_dispatches[RR_SPC_LOST_DISPATCH_RING];
+static unsigned s_rr_spc_lost_dispatch_n;
 /* Set once the core has executed code a loaded driver owns. Until then a NOP
  * run belongs to the IPL handshake, not to a driver that lost its way. */
 static int s_rr_spc_lost_driver_seen;
 static unsigned s_rr_spc_lost_nops;
 static int s_rr_spc_lost_in_slide;
 static unsigned s_rr_spc_lost_reports;
-/* Bounded on purpose: an unbounded hold would mask a genuinely corrupt table as
- * a slow upload, and the run would then hang instead of reporting. */
-static unsigned s_rr_spc_lost_dispatch_deferrals;
+/* Fires once, on the first dispatch that leaves the table. */
+static int s_rr_spc_lost_table_probe_done;
 
 static uint8_t rr_spc_lost_byte(const Apu *apu, uint16_t adr) {
   return apu->ram[adr];
 }
 
 static void rr_spc_lost_note(Apu *apu) {
-  /* Not const: the rr-spc-lost-75 deferral rewinds spc->pc to the jump it
-   * refuses to take. Everything else here only reads. */
-  Spc *spc = apu->spc;
+  /* Nothing here writes to the SPC: the -76 probe only reads. */
+  const Spc *spc = apu->spc;
   if (!spc) return;
   {
     RrSpcStep *s = &s_rr_spc_lost[s_rr_spc_lost_n++ % RR_SPC_LOST_RING];
@@ -6349,52 +6363,62 @@ static void rr_spc_lost_note(Apu *apu) {
     s_rr_spc_lost_in_slide = 0;
   }
   if (!s_rr_spc_lost_driver_seen) return;
-  /* Retro Roulette (rr-spc-lost-75): do not report, and do not let the driver
-   * take an indirect jump, until the upload has finished.
+  /* Retro Roulette (rr-spc-lost-76): record the dispatch, do not block it.
    *
-   * The driver's dispatch is `$0850 MOV A,$44 / $0852 MOV Y,$54 / MOVW $00,YA
-   * / $0858 MOV A,[$00]+Y / $085F JMP [$0FA5+X]`, and the -74 report caught the
-   * losing pass reading a jump table that is only half populated: slot $0FAF
-   * held $0D34 -- a real handler, the same one the healthy pass reached -- while
-   * slot $100D, 94 bytes further into the same table, held $C4EC, which is
-   * erased RAM. The ring then shows the fatal pass landing at $ECC4 and sliding
-   * through zeros until the guest's handshake at $B28489 timed out.
+   * -75 held a dispatch whose table slot "held no code" and re-ran it, on the
+   * theory that the table was still being uploaded. The run refuted that in a
+   * way that is easy to check: report #1 lands on the same pc in both builds,
+   * 384 clocks later than -74's, and 384 = 64 holds x 6 clocks -- one indirect
+   * JMP re-executed, no other work. All 64 printed the identical
+   * `x=$68 -> $ECC4 holds $00`, and all four reports print the identical
+   * `slot0FAF=$340D slot100D=$C4EC`. A table being written fills in over time;
+   * this one does not change at all. Holding it again cannot help, because
+   * nothing the hold waits for is moving.
    *
-   * A corrupt index would send the jump anywhere. Half a table means the table
-   * is half written: the driver dispatched while its own image was still being
-   * uploaded. (The `[apu_loader]` lines near the crash are not evidence either
-   * way -- that trace is emitted inside `[apu_spin]` with TMNT IV's direct-page
-   * layout, so for DKC3 it describes whatever the crash left behind.)
+   * So "half-written table" was the wrong reading. Slot $100D holds $C4EC --
+   * bytes $C4,$EC -- which is a WELL-FORMED pointer. -75 tested whether the
+   * byte AT the target was zero, which is true of $ECC4, and read that as an
+   * unwritten slot. It was a written slot pointing into empty RAM.
    *
-   * So a table slot holding no code is not a value to interpret -- it is a
-   * statement that the table is not loaded. Stop the dispatch instead of
-   * following it into RAM: rewind the PC to the jump and let the driver retry
-   * once the uploader has caught up. Every one of these is reported, because a
-   * bounded stream is what proves the window closes rather than widens. */
-  if (spc->op == 0x1fu && s_rr_spc_lost_dispatch_deferrals < 64u) {
-    const uint16_t base = (uint16_t)(
-        rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 1u)) |
-        ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 2u)) << 8));
-    const uint16_t slot = (uint16_t)(base + spc->x);
-    const uint16_t target = (uint16_t)(
-        rr_spc_lost_byte(apu, slot) |
-        ((uint16_t)rr_spc_lost_byte(apu, (uint16_t)(slot + 1u)) << 8));
-    /* A valid slot always points at an instruction. Zero means the uploader has
-     * not written it; the top of the address space is the IPL ROM, which a
-     * driver never needs to jump to from its own table. */
-    if (rr_spc_lost_byte(apu, target) == 0u ||
-        (target >= 0xffc0u && target != 0xffc0u)) {
-      ++s_rr_spc_lost_dispatch_deferrals;
-      fprintf(stderr,
-              "[spc_lost] deferral %u: JMP [$%04X+X] x=$%02X -> $%04X holds"
-              " $%02X -- table not loaded yet, holding the dispatch\n",
-              s_rr_spc_lost_dispatch_deferrals, (unsigned)base,
-              (unsigned)spc->x, (unsigned)target,
-              (unsigned)rr_spc_lost_byte(apu, target));
-      fflush(stderr);
-      spc->pc = spc->opPc;
-      return;
-    }
+   * What is actually wrong is the index. Entries 0..9 of this table form a
+   * dense ascending cluster, $0B18 $0B72 $0BB6 $0CD7 $0CE6 $0D34 $0D70 $0D8F
+   * $0D9B $0DA2, i.e. every real target lives in the low half of driver
+   * memory. Entry 52 ($0FA5+$68) points at $C4EC, far outside that cluster.
+   * The index did not drift -- it jumped from 5 to 52 while the table stood
+   * still.
+   *
+   * Where it comes from is the five instructions before the jump:
+   *   $0850 F4 44    MOV A,$44      A=$8B
+   *   $0852 FB 54    MOV Y,$54      Y=$11
+   *   $0854 DA 00    MOVW $00,YA    dp[$00]=$8B dp[$01]=$11
+   *   $0856 8D 00    MOV Y,#$00
+   *   $0858 F7 00    MOV A,[$00]+Y  A=ram[$118B]=$34  <- the index
+   *   $085D 1C       ASL A          A=$68             <- the byte offset
+   * A plausible index is read from $118B; the healthy pass reads $05 from
+   * $221D. A static, out-of-range index means the dispatch ran against state
+   * that was never initialised for it -- not an upload that was late.
+   *
+   * Two candidates remain and the ring cannot separate them: either the dp
+   * pointer pair ($44/$54) is stale, or $118B itself holds garbage. So sample
+   * both AT THE JUMP, where they still hold what the dispatch consumed. The
+   * [spc_lost] state line cannot do this job: it prints after the slide, and
+   * the slide is what overwrites these addresses ($44 is $8B at the jump and
+   * $4F eight NOPs later). Record, and let the report compare. */
+  if (spc->op == 0x1fu) {
+    RrSpcDispatch *d =
+        &s_rr_spc_lost_dispatches[s_rr_spc_lost_dispatch_n++ %
+                                  RR_SPC_LOST_DISPATCH_RING];
+    d->op_pc = spc->opPc;
+    d->base = (uint16_t)(rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 1u)) |
+                         ((uint16_t)rr_spc_lost_byte(
+                              apu, (uint16_t)(spc->opPc + 2u)) << 8));
+    d->x = spc->x;
+    d->dp44 = rr_spc_lost_byte(apu, 0x0044);
+    d->dp54 = rr_spc_lost_byte(apu, 0x0054);
+    d->target = (uint16_t)(rr_spc_lost_byte(apu, (uint16_t)(d->base + d->x)) |
+                           ((uint16_t)rr_spc_lost_byte(
+                                apu, (uint16_t)(d->base + d->x + 1u)) << 8));
+    d->tgt_byte = rr_spc_lost_byte(apu, d->target);
   }
   if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;
   if (s_rr_spc_lost_reports >= 4u) return;
@@ -6504,8 +6528,12 @@ static void rr_spc_lost_note(Apu *apu) {
                 nonzero, zero);
       }
     }
-    fprintf(stderr, "[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X "
-            "slot0FAF=$%02X%02X slot100D=$%02X%02X\n",
+    /* Deliberately labelled "after slide": this sample is taken once the PC is
+     * already walking NOPs, and that walk overwrites $44/$54. It cannot
+     * describe the dispatch -- $44 reads $8B at the jump and $4F here. Do not
+     * read these as the jump's inputs; the dispatch ring below has those. */
+    fprintf(stderr, "[spc_lost] state(after slide) dp44=$%02X dp54=$%02X "
+            "dp00=$%02X%02X slot0FAF=$%02X%02X slot100D=$%02X%02X\n",
             (unsigned)rr_spc_lost_byte(apu, 0x0044),
             (unsigned)rr_spc_lost_byte(apu, 0x0054),
             (unsigned)rr_spc_lost_byte(apu, 0x0001),
@@ -6514,6 +6542,55 @@ static void rr_spc_lost_note(Apu *apu) {
             (unsigned)rr_spc_lost_byte(apu, 0x0fb0),
             (unsigned)rr_spc_lost_byte(apu, 0x100d),
             (unsigned)rr_spc_lost_byte(apu, 0x100e));
+    /* Retro Roulette (rr-spc-lost-76): the dispatches, as they happened.
+     *
+     * Two or more entries are two or more passes through the same jump.
+     * Comparing them answers what the last three revisions could not: does a
+     * good pass differ from a bad one in the INDEX, in the dp pointer that
+     * feeds it, or in neither? */
+    {
+      const unsigned dn = s_rr_spc_lost_dispatch_n < RR_SPC_LOST_DISPATCH_RING
+          ? s_rr_spc_lost_dispatch_n : RR_SPC_LOST_DISPATCH_RING;
+      unsigned d;
+      fprintf(stderr, "[spc_lost] dispatches: %u recorded (showing %u)\n",
+              s_rr_spc_lost_dispatch_n, dn);
+      for (d = 0; d < dn; d++) {
+        const RrSpcDispatch *e =
+            &s_rr_spc_lost_dispatches[(s_rr_spc_lost_dispatch_n - dn + d) %
+                                      RR_SPC_LOST_DISPATCH_RING];
+        const uint16_t ptr = (uint16_t)(((uint16_t)e->dp54 << 8) | e->dp44);
+        fprintf(stderr,
+                "[spc_lost]   #%u at $%04X x=$%02X(base $%04X entry %u)"
+                " dp44=$%02X dp54=$%02X ptr=$%04X slot=$%04X -> $%04X"
+                " byte=$%02X%s\n",
+                d, (unsigned)e->op_pc, (unsigned)e->x, (unsigned)e->base,
+                (unsigned)((e->base + e->x) >> 1), (unsigned)e->dp44,
+                (unsigned)e->dp54, (unsigned)ptr,
+                (unsigned)(uint16_t)(e->base + e->x), (unsigned)e->target,
+                (unsigned)e->tgt_byte,
+                e->tgt_byte == 0u ? " (EMPTY TARGET)" : "");
+      }
+      if (dn >= 2u) {
+        const RrSpcDispatch *last =
+            &s_rr_spc_lost_dispatches[(s_rr_spc_lost_dispatch_n - 1u) %
+                                      RR_SPC_LOST_DISPATCH_RING];
+        const RrSpcDispatch *prev =
+            &s_rr_spc_lost_dispatches[(s_rr_spc_lost_dispatch_n - 2u) %
+                                      RR_SPC_LOST_DISPATCH_RING];
+        const uint16_t lptr =
+            (uint16_t)(((uint16_t)last->dp54 << 8) | last->dp44);
+        const uint16_t pptr =
+            (uint16_t)(((uint16_t)prev->dp54 << 8) | prev->dp44);
+        fprintf(stderr,
+                "[spc_lost] dispatch delta: ptr $%04X -> $%04X (%s),"
+                " x $%02X -> $%02X (%s), base %s\n",
+                (unsigned)pptr, (unsigned)lptr,
+                pptr == lptr ? "same" : "MOVED",
+                (unsigned)prev->x, (unsigned)last->x,
+                prev->x == last->x ? "same" : "MOVED",
+                prev->base == last->base ? "same" : "MOVED");
+      }
+    }
     fflush(stderr);
   }
 }

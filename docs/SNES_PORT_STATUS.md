@@ -113,43 +113,77 @@ C comments, read out of the raw text, inert to the compiler. See
 [PATCH_SCOPES.md](PATCH_SCOPES.md) for the rules, for `--describe`, and for the
 titles each console's table is held to.
 
-### The half-written jump table (rr-spc-lost-75)
+### The table was never half written (rr-spc-lost-76)
 
-`-74` was written to answer "what did the losing instruction consume", and its
-first run answered it even though half the report did not print.
+`-74` asked "what did the losing instruction consume", and its first run answered
+it even though half the report did not print.
 
 The missing half was a bug in `-74` itself: the jump analysis was gated on
 `spc->op == 0x1fu`, but the report fires on a run of NOPs, so the losing opcode
-is a NOP by definition and the gate could never open. `-75` finds the last
-indirect jump in the ring instead and analyses that.
+is a NOP by definition and the gate could never open. `-75` found the last
+indirect jump in the ring instead and analysed that.
 
-What the run showed is enough to name the fault. The ring holds both passes
-through the same dispatch, and the jump table is **half populated**:
+What it showed looked decisive. The ring holds both passes through the same
+dispatch, at `$085F JMP [$0FA5+X]`:
 
-| pass | X | slot | target | bytes at target |
-|---|---|---|---|---|
-| healthy | `$0A` | `$0FAF` | `$0D34` | real handler |
-| fatal | `$68` | `$100D` | `$ECC4` | erased RAM |
+| pass | index | slot | target |
+|---|---|---|---|
+| healthy | `$0A` | `$0FAF` | `$0D34`, a real handler |
+| fatal | `$68` | `$100D` | `$ECC4`, erased RAM |
 
-`$100D` is 94 bytes further into the same table than `$0FAF`. Five table slots
-were written; the sixth was not. A corrupt index would send the jump anywhere --
-half a table means the table is half written, i.e. **the driver dispatched while
-its own image was still being uploaded**. The fatal pass then landed at `$ECC4`
-and slid through zeros until the guest's handshake at `$B28489` timed out
-(`[triage]` calls that "sound upload not finishing"; the upload had in fact
-finished and it was the driver that was gone).
+`-75` read that as a half-written table — six slots apart, one good, one empty —
+and concluded the driver had dispatched while its own image was still uploading.
+So it held such a dispatch: rewind the PC to the jump and retry, bounded at 64,
+on the theory that the uploader would catch up in between.
 
-So a table slot holding no code is not a value to interpret. `-75` holds the
-dispatch instead: it rewinds the PC to the jump and lets the driver retry, and
-reports each deferral. The bound is 64, because an unbounded hold would mask a
-genuinely corrupt table as a slow upload and hang the run rather than report it.
+**The run refuted it, and the refutation is arithmetic.** Report #1 lands on the
+same `pc=$ECCC` in both builds, and the clock moved from `29199038` to
+`29199422` — a delta of 384, exactly `64 holds x 6 clocks`, which is one
+indirect `JMP` re-executed 64 times and no other work. Every one of the 64
+printed the identical `x=$68 -> $ECC4 holds $00`, and all four reports print the
+identical `slot0FAF=$340D slot100D=$C4EC`. A table that is being written changes
+between samples; this one never changed at all. The hold was therefore inert by
+construction: nothing it waited for was moving.
 
-Note what was ruled out along the way. The upload is not slow and does not
-stall: the `[apu_loader]` lines near the crash are emitted inside `[apu_spin]`
-with TMNT IV's direct-page layout, so for DKC3 they describe whatever the crash
-left behind, not progress. The index is not obviously corrupt either -- a
-plausible pointer (`$134F`) yields the plausible index `$34`. And the handshake
-is healthy up to the jump (`spc_rd=988 spc_wr=247`).
+The premise was wrong for a second reason. Slot `$100D` holds `$C4EC` — bytes
+`$C4,$EC` — which is a **well-formed pointer**. `-75` tested whether the byte at
+the *target* was zero, which is true of `$ECC4`, and read that as an unwritten
+slot. It was a written slot pointing into empty RAM.
+
+**The index is what is wrong.** Entries 0–9 of the table form a dense ascending
+cluster — `$0B18 $0B72 $0BB6 $0CD7 $0CE6 $0D34 $0D70 $0D8F $0D9B $0DA2` — all of
+them in the low half of driver memory. Entry 52, which `x=$68` selects, points at
+`$C4EC`, far outside that cluster. The index did not drift; it jumped.
+
+Where it comes from is the five instructions before the jump:
+
+```
+$0850  F4 44      MOV A,$44       A=$8B
+$0852  FB 54      MOV Y,$54       Y=$11
+$0854  DA 00      MOVW $00,YA     dp[$00]=$8B dp[$01]=$11
+$0856  8D 00      MOV Y,#$00
+$0858  F7 00      MOV A,[$00]+Y   A=ram[$118B]=$34   <- the index
+$085D  1C         ASL A           A=$68              <- the byte offset
+```
+
+The healthy pass reads `$05` from `$221D`; this one reads `$34` from `$118B`. A
+static, out-of-range index is a dispatch that ran against state nobody
+initialised for it — not one that arrived early.
+
+`-76` therefore stops pretending to fix anything and **records instead**:
+every indirect dispatch is captured *at the jump*, with the two dp bytes that
+formed the pointer, the pointer, the index, the slot and the byte at the target.
+Two entries differ in the index and in the pointer, which is the fact the last
+three revisions could not see.
+
+That required relabelling the old `[spc_lost] state` line. It is printed after
+the NOP slide, and the slide is what overwrites these addresses — `$44` holds
+`$8B` at the jump and `$4F` eight NOPs later — so reading it as the jump's inputs
+is exactly the mistake `-75` made. It is now `state(after slide)`, and the
+dispatch ring carries the jump-time values.
+
+`-75`'s deferral is gone. It never blocked anything that mattered and its
+mechanism could not have worked.
 
 `buildFlavorFor` no longer includes the console-wide revision in the SNES or
 Genesis flavour, and `nativeBuildVersionMatches` no longer gates those consoles
