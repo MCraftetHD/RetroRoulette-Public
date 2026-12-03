@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-73"
+_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-74"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6143,7 +6143,7 @@ void apu_cycle(Apu* apu) {
 """,
     )
 
-    # ── rr-spc-lost-73: name the instruction that loses the SPC ─────────────
+    # ── rr-spc-lost-74: name what the losing instruction consumed ─────────────
     #
     # rr-interrupt-slice-10 answers where the SPC is at a stall checkpoint, and
     # for DKC3 that answer is unmistakable but incomplete: at the checkpoint the
@@ -6257,6 +6257,55 @@ static void rr_spc_lost_note(Apu *apu) {
               (unsigned)s->a, (unsigned)s->x, (unsigned)s->y,
               (unsigned)s->sp);
     }
+    /* Retro Roulette (rr-spc-lost-74): what the losing instruction CONSUMED.
+     *
+     * The ring shows the code that ran, not the bytes it read. For DKC3 that is
+     * the whole question: $085F is `JMP [$0FA5+X]`, a lawful indirect jump that
+     * reaches $0D34 when X=$0A and erased RAM at $ECC4 when X=$68. Same code,
+     * same operands, one different register -- and that register came from
+     * `MOV A,[$00]+Y` at $0858, i.e. from a table index in RAM. So print the
+     * pointer the jump used, the table window it indexed into, and the two
+     * bytes ($44/$54) the driver copies into that pointer. A stale index shows
+     * as a word outside driver memory; a correct one lands inside it.
+     */
+    if (spc->op == 0x1fu) {
+      const uint16_t base = (uint16_t)(rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 1u)) |
+                             (rr_spc_lost_byte(apu, (uint16_t)(spc->opPc + 2u)) << 8));
+      const uint16_t slot = (uint16_t)(base + spc->x);
+      const unsigned got = (unsigned)rr_spc_lost_byte(apu, slot) |
+                           ((unsigned)rr_spc_lost_byte(apu, (uint16_t)(slot + 1u)) << 8);
+      unsigned k;
+      /* The target ADDRESS is not the discriminator: DKC3's bad slot points
+       * at $ECC4, which lies inside the address range driver code occupies but
+       * holds nothing but $00. What separates a good jump from a fatal one is
+       * whether the target actually contains an instruction, so print the
+       * first bytes there and say plainly when they are all zero. */
+      fprintf(stderr,
+              "[spc_lost] jump: JMP [$%04X+X] x=$%02X slot=$%04X -> $%04X"
+              " tgt=%02X%02X%02X%s\n",
+              (unsigned)base, (unsigned)spc->x, (unsigned)slot, got,
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)got),
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 1u)),
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)(got + 2u)),
+              (unsigned)rr_spc_lost_byte(apu, (uint16_t)got) == 0u
+                  ? " (ZEROED - no code here)" : "");
+      fprintf(stderr, "[spc_lost] table $%04X:", (unsigned)(base & 0xfff0u));
+      for (k = 0; k < 24u; k++) {
+        const uint16_t a = (uint16_t)((base & 0xfff0u) + k);
+        fprintf(stderr, " %02X", (unsigned)rr_spc_lost_byte(apu, a));
+      }
+      fprintf(stderr, "\n");
+    }
+    fprintf(stderr, "[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X "
+            "slot0FAF=$%02X%02X slot100D=$%02X%02X\n",
+            (unsigned)rr_spc_lost_byte(apu, 0x0044),
+            (unsigned)rr_spc_lost_byte(apu, 0x0054),
+            (unsigned)rr_spc_lost_byte(apu, 0x0001),
+            (unsigned)rr_spc_lost_byte(apu, 0x0000),
+            (unsigned)rr_spc_lost_byte(apu, 0x0faf),
+            (unsigned)rr_spc_lost_byte(apu, 0x0fb0),
+            (unsigned)rr_spc_lost_byte(apu, 0x100d),
+            (unsigned)rr_spc_lost_byte(apu, 0x100e));
     fflush(stderr);
   }
 }

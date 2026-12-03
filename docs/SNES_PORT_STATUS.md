@@ -237,6 +237,18 @@ the hosted game and switches on the runtime trace added by
   the driver was healthy (`spc_rd=988 spc_wr=247`, cycling `$053D`/`$0545`)
   right up to `spc_clk=24771899`, then dead.
 
+  `-74` adds what the losing instruction *consumed*. The ring shows code that
+  ran, not the bytes it read, and for DKC3 those bytes are the whole question:
+  `$085F` is `JMP [$0FA5+X]`, a lawful indirect jump through a pointer table.
+  With `X=$0A` it reaches `$0D34` (`3F 64 0B`, real code); with `X=$68` it
+  reaches `$ECC4`, whose first bytes are `00 00 00`. The target *address* does
+  not give this away — `$ECC4` sits inside the range driver code occupies — so
+  the report prints the first bytes **at** the target and says `ZEROED` when
+  they are all zero. It also dumps the table window at `$0FA0` and the driver's
+  own `$44`/`$54` index bytes, because `$0858` reads the table index through
+  the pointer those two build at `$0850`/`$0852`. The transition from a valid
+  small index to `$34` is the bug; this report is what makes it visible.
+
 - `[interrupt_slice]` — a handler paused at its field slice (`reason=slice`) or
   at the interrupt step cap (`reason=step-cap`), with the PC it continues from,
   the guest stack pointer, the CPU clock and the slice it was given. Each pause
