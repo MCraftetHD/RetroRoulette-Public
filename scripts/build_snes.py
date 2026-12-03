@@ -23,6 +23,9 @@ import sys
 import tempfile
 import urllib.request
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import patch_scope  # noqa: E402  (needs the path above)
+
 
 def rmtree_safe(path: pathlib.Path) -> None:
     """Remove a directory tree even if Windows marked files read-only."""
@@ -208,13 +211,124 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
         emit(f"Using MSVC linker for Rust builds: {linker}")
 
 
-# Runtime compatibility patch applied on top of the pinned framework. The
-# launcher bakes this string into each SNES build flavour (CMake reads it from
-# here), so bumping it retires every existing SNES build and turns its library
-# button back into BUILD NATIVE instead of launching a binary built before the
-# fix. The helper also reports the revision it actually applied so the launcher
-# can refuse to record a build made by a mismatched script.
+# Runtime compatibility patches applied on top of the pinned framework.
+#
+# This used to be one revision for the whole console, and bumping it retired
+# every SNES build -- repairing Donkey Kong Country 3 meant re-running the
+# recompiler for all twenty-five titles. The revision survived because nothing
+# declared what a patch was *for*: a module that only ever runs when
+# ``RR_DKC3_TARGET_LEVEL`` is set was indistinguishable from one that changes
+# how every ROM is generated.
+#
+# Each patch now declares a scope in ``_PATCH_SCOPES``: CORE (every title, the
+# default and what the old global revision meant) or an explicit list of titles.
+# ``_snv_registry()`` reads every patch function, derives a per-game fingerprint
+# from the patches that apply, and reports it in the result JSON. A change to a
+# title-scoped patch therefore rebuilds that title and nothing else, while a
+# change to a CORE patch still rebuilds everything -- the guard rail that stops
+# a fix from silently never reaching a game.
+#
+# See scripts/patch_scope.py for the rules, including ``rr-scope:`` markers for
+# splitting one shared function into per-title sections.
+#
+# The revision is kept, and still bumps, because a deliberate "rebuild
+# everything" is occasionally the right answer. It is no longer the only lever.
 _FRAMEWORK_PATCH_REVISION = "rr-spc-lost-74"
+
+#: Titles in ``src/rom_catalog.cpp`` with console "SNES", in catalog order.
+#: ``tests/patch_scope_test.py`` fails if this drifts from the catalog.
+SNES_TITLES = (
+    "Donkey Kong Country",
+    "Super Mario World",
+    "Super Mario World 2: Yoshi’s Island",
+    "Teenage Mutant Ninja Turtles IV: Turtles in Time",
+    "Super Bomberman",
+    "Super Bomberman 2",
+    "Super Bomberman 3",
+    "Super Bomberman 4",
+    "Super Bomberman 5",
+    "Arkanoid: Doh It Again",
+    "Bust-A-Move",
+    "Contra III: The Alien Wars",
+    "Donkey Kong Country 2: Diddy’s Kong Quest",
+    "Donkey Kong Country 3: Dixie Kong’s Double Trouble!",
+    "Mega Man 7",
+    "Mega Man X",
+    "Mega Man X2",
+    "Mega Man X3",
+    "The Jungle Book",
+    "The Lion King",
+    "Kirby Super Star",
+    "Kirby’s Dream Course",
+    "Super Castlevania IV",
+    "Super Ghouls ’N Ghosts",
+    "Super Mario All-Stars",
+)
+
+#: Scope of every patch function. Anything not listed is CORE, deliberately:
+#: forgetting to annotate a patch makes too many games rebuild, never too few.
+_PATCH_SCOPES = {
+    # ── title-hosted modules: each one only ever runs under its own
+    # RR_<TITLE>_TARGET_* variable, so it cannot affect another title's build.
+    "patch_framework_smw_host": ["Super Mario World"],
+    "patch_framework_yi_host": ["Super Mario World 2: Yoshi’s Island"],
+    "patch_framework_tmnt4_stage": ["Teenage Mutant Ninja Turtles IV: Turtles in Time"],
+    "patch_framework_tmnt4_store_filter": [
+        "Teenage Mutant Ninja Turtles IV: Turtles in Time"],
+    "patch_framework_tmnt4_load_filter": [
+        "Teenage Mutant Ninja Turtles IV: Turtles in Time"],
+    "patch_framework_dkc_host": [
+        "Donkey Kong Country",
+        "Donkey Kong Country 2: Diddy’s Kong Quest",
+        "Donkey Kong Country 3: Dixie Kong’s Double Trouble!",
+    ],
+    "patch_framework_the_jungle_book_host": ["The Jungle Book"],
+    "patch_framework_the_lion_king_host": ["The Lion King"],
+    "patch_framework_super_bomberman_host": [
+        "Super Bomberman", "Super Bomberman 2", "Super Bomberman 3",
+        "Super Bomberman 4", "Super Bomberman 5",
+    ],
+    # Arkanoid, Bust-A-Move, Contra III, the Mega Man titles, Kirby Super Star,
+    # Kirby's Dream Course, Castlevania IV and the Mega Man X trilogy all live
+    # in one function, so it is CORE-shaped by necessity -- its sections are
+    # separated by ``rr-scope:`` markers inside the module source instead.
+    # ── framework seams that every title compiles and runs
+    # (apu_port_ring carries the rr-spc-lost instrumentation; block_move_filters
+    # gives the store/load hooks their permission to rewrite a value).
+}
+
+#: Human-readable names, used in rebuild reasons the launcher shows.
+_PATCH_LABELS = {
+    "patch_framework_apu_port_ring": "APU port ring / SPC trace",
+    "patch_framework_apu_handshake": "APU handshake",
+    "patch_framework_apu_write_lockstep": "APU write lockstep",
+    "patch_framework_apu_f1_drain": "APU port drain",
+    "patch_framework_apu_poll_trace": "APU poll trace",
+    "patch_framework_block_move_filters": "WRAM move filters",
+    "patch_framework_dkc_host": "DKC host module",
+    "patch_framework_smw_host": "SMW host module",
+    "patch_framework_new_snes_host": "hosted arcade titles",
+}
+
+
+def _snes_registry(ref: str = "") -> "patch_scope.Registry":
+    """One ``Registry`` describing every patch this helper applies.
+
+    Built by reading the module, so a patch function that exists is registered
+    and one that was renamed cannot be silently dropped from the fingerprint.
+    """
+    registry = patch_scope.Registry("SNES", ref, _FRAMEWORK_PATCH_REVISION)
+    for name, function in sorted(globals().items()):
+        if not name.startswith("patch_framework_") or not callable(function):
+            continue
+        registry.add(
+            name,
+            _PATCH_SCOPES.get(name, patch_scope.CORE),
+            _FRAMEWORK_PATCH_REVISION,
+            function,
+            _PATCH_LABELS.get(name, name.removeprefix("patch_framework_")),
+        )
+    return registry
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -9723,6 +9837,7 @@ def patch_framework_new_snes_host(framework: pathlib.Path) -> None:
 
     module = r'''/* ── Retro Roulette: hosted Arkanoid / Bust-A-Move / Contra III ─────────── */
 
+/* rr-scope: Arkanoid: Doh It Again */
 /* ── Arkanoid: Doh It Again (USA) ───────────────────────────────────────── */
 static struct {
   int loaded;
@@ -9808,6 +9923,7 @@ static void rr_ark_step(void) {
   }
 }
 
+/* rr-scope: Bust-A-Move */
 /* ── Bust-A-Move (USA) ──────────────────────────────────────────────────── */
 static struct {
   int loaded;
@@ -9888,6 +10004,7 @@ static void rr_bam_step(void) {
   }
 }
 
+/* rr-scope: Contra III: The Alien Wars */
 /* ── Contra III: The Alien Wars (USA) ───────────────────────────────────── */
 static struct {
   int loaded;
@@ -9970,6 +10087,7 @@ static void rr_c3_step(void) {
 #define RR_SB_PAD_RIGHT 0x0080u
 #endif
 
+/* rr-scope: Donkey Kong Country 2: Diddy’s Kong Quest */
 /* ── Donkey Kong Country 2: Diddy's Kong Quest (USA Rev 1) ──────────────── */
 static struct {
   int loaded;
@@ -10051,6 +10169,7 @@ static void rr_dkc2_step(void) {
   }
 }
 
+/* rr-scope: Donkey Kong Country 3: Dixie Kong’s Double Trouble! */
 /* ── Donkey Kong Country 3: Dixie Kong's Double Trouble! (USA) ──────────── */
 static struct {
   int loaded;
@@ -10151,6 +10270,7 @@ static void rr_dkc3_step(void) {
   }
 }
 
+/* rr-scope: Mega Man 7 */
 /* ── Mega Man 7 (USA) ───────────────────────────────────────────────────── */
 static struct {
   int loaded;
@@ -10263,6 +10383,7 @@ static void rr_mm7_step(void) {
   }
 }
 
+/* rr-scope: Mega Man X */
 /* ── Mega Man X (USA Rev 1) ─────────────────────────────────────────────── */
 static struct {
   int loaded;
@@ -10359,6 +10480,7 @@ static void rr_mmx_step(void) {
   }
 }
 
+/* rr-scope: Mega Man X2 */
 /* ── Mega Man X2 (USA) ──────────────────────────────────────────────────── */
 static struct {
   int loaded;
@@ -10458,6 +10580,7 @@ static void rr_mmx2_step(void) {
   }
 }
 
+/* rr-scope: Mega Man X3 */
 /* ── Mega Man X3 (USA) ──────────────────────────────────────────────────── */
 static struct {
   int loaded;
@@ -10560,6 +10683,7 @@ static void rr_mmx3_step(void) {
   }
 }
 
+/* rr-scope: Kirby’s Dream Course */
 /* ── Retro Roulette: hosted Kirby's Dream Course (RR_KDC_TARGET_STAGE) ───────
  * Encodes 128 holes in 0x00..0x7F:
  *   bit 6   = Extra course flag (0 = main 1..8, 1 = Extra 1..8)
@@ -10666,6 +10790,7 @@ static void rr_kdc_step(void) {
   }
 }
 
+/* rr-scope: Super Ghouls ’N Ghosts */
 /* ── Retro Roulette: hosted Super Ghouls 'N Ghosts (RR_SGNG_TARGET_STAGE) ────
  * Stage ids $028D: 0..3 (Stages 1..4), 6..9 (Stages 5..8); target==9 sets $0291=1
  * and equips the Goddess's Bracelet ($02AD/$14D3 = 0x0E) required for Emperor Sardius.
@@ -10742,6 +10867,7 @@ static void rr_sgng_step(void) {
   }
 }
 
+/* rr-scope: Super Castlevania IV */
 /* ── Retro Roulette: hosted Super Castlevania IV (RR_SCIV_TARGET_STAGE) ───────
  * Block ids $0086: 0x00..0x43. Warps at $00:94D5 STZ $86; clears on STA $70=#$0B.
  */
@@ -10812,6 +10938,7 @@ static void rr_sciv_step(void) {
   }
 }
 
+/* rr-scope: The Jungle Book */
 /* ── Retro Roulette: hosted The Jungle Book (RR_JB_TARGET_STAGE) ──────────────
  * Levels 0x00..0x0A ($014F). Dual warp (store filter + $00:80B0 hook); clears at $00:F185/$00:F34F.
  */
@@ -10898,6 +11025,7 @@ static void rr_jb_step(void) {
   }
 }
 
+/* rr-scope: Kirby Super Star */
 /* ── Retro Roulette: hosted Kirby Super Star (RR_KSS_TARGET_STAGE) ────────────
  * SA-1 title: enables RtlApuUseMasterClock(true, 10000) so SPC handshake passes.
  * Stage id packs subgames 0..5 across the 31 entries in kKirbySuperStarStages.
@@ -11054,6 +11182,7 @@ static void rr_kss_step(void) {
   }
 }
 
+/* rr-scope: The Lion King */
 /* ── Retro Roulette: hosted The Lion King (RR_TLK_TARGET_STAGE) ───────────────
  * Levels 0x00..0x09 ($7F:FF9E = WRAM 0x1FF9E). Warps on $C0:80FD write 0x0E;
  * clears when $7E:A692 transitions to 0x0001 (death/exit writes 0xFFFF).
@@ -11124,6 +11253,7 @@ static void rr_tlk_step(void) {
   }
 }
 
+/* rr-scope: Super Mario All-Stars */
 /* ── Retro Roulette: hosted Super Mario All-Stars (RR_SMAS_TARGET_STAGE) ─────
  * Flat index 0x00..0xAC (173 stages):
  *   0..31   : SMB1 (World 1-1 .. 8-4)
@@ -11524,17 +11654,28 @@ def expected_project_hash(identity: pathlib.Path) -> str:
 def main() -> int:
     configure_console_encoding()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--rom", required=True, type=pathlib.Path)
-    parser.add_argument("--projects-root", required=True, type=pathlib.Path)
-    parser.add_argument("--framework-root", required=True, type=pathlib.Path)
-    parser.add_argument("--framework-cache", required=True, type=pathlib.Path)
-    parser.add_argument("--framework-ref", required=True)
-    parser.add_argument("--display-name", required=True)
-    parser.add_argument("--result", required=True, type=pathlib.Path)
+    # --describe answers "which patches does each game get, and are they the
+    # ones this launcher expects?" without touching a ROM, so the launcher can
+    # name the patches behind an UPDATE and a developer can see a scope typo in
+    # one command. Everything else is only required for a real build.
+    parser.add_argument("--describe", action="store_true",
+                        help="print per-title patch scopes and fingerprints as JSON")
+    required = "--describe" not in sys.argv
+    parser.add_argument("--rom", required=required, type=pathlib.Path)
+    parser.add_argument("--projects-root", required=required, type=pathlib.Path)
+    parser.add_argument("--framework-root", required=required, type=pathlib.Path)
+    parser.add_argument("--framework-cache", required=required, type=pathlib.Path)
+    parser.add_argument("--framework-ref", required=required)
+    parser.add_argument("--display-name", required=required)
+    parser.add_argument("--result", required=required, type=pathlib.Path)
     parser.add_argument("--generate-only", action="store_true")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         raise RuntimeError("SNESRecomp generation needs Python 3.11 or newer.")
+    if args.describe:
+        print(json.dumps(_snes_registry(args.framework_ref or "unpinned")
+                         .describe(SNES_TITLES), indent=2))
+        return 0
 
     rom = args.rom.resolve(strict=True)
     projects_root = args.projects_root.resolve()
@@ -11575,6 +11716,18 @@ def main() -> int:
             _tmnt4_patched_rom = pathlib.Path(patched.name)
             rom = _tmnt4_patched_rom
     rom_digest = sha256(rom)
+    # What this title's build is made of: the patches that apply to it, by name
+    # and identity. The launcher keys the build directory and flavour to the
+    # fingerprint, so editing a patch scoped to another title no longer retires
+    # this one, and reports these identities so an UPDATE can say *why*.
+    registry = _snes_registry(args.framework_ref)
+    patch_fingerprint = registry.fingerprint(args.display_name)
+    patch_identities = {
+        patch.name: patch.identity_for(args.display_name)
+        for patch in registry.applicable(args.display_name)
+    }
+    emit(f"SNES patch fingerprint for {args.display_name}: {patch_fingerprint}"
+         f" ({len(patch_identities)} of {len(registry.patches)} patches apply)")
     marker = project / ".retro-roulette-rom-sha256"
 
     def scaffold_project() -> None:
@@ -11628,6 +11781,8 @@ def main() -> int:
             "generated": str(generated_dir),
             "rom_sha256": rom_digest,
             "framework_patch": _FRAMEWORK_PATCH_REVISION,
+            "patch_fingerprint": patch_fingerprint,
+            "patch_identities": patch_identities,
         }
     else:
         # Keep MSBuild's intermediate/TLog paths short. The source tree sits
@@ -11652,6 +11807,8 @@ def main() -> int:
             "executable": str(executable.resolve()),
             "rom_sha256": rom_digest,
             "framework_patch": _FRAMEWORK_PATCH_REVISION,
+            "patch_fingerprint": patch_fingerprint,
+            "patch_identities": patch_identities,
         }
 
     result_path.parent.mkdir(parents=True, exist_ok=True)

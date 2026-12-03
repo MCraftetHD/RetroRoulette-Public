@@ -6,6 +6,7 @@
 #include "rom_patch.hpp"
 #include "run_history.hpp"
 #include "runner_audio_patch.hpp"
+#include "runner_patch_scope.hpp"
 #include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
 
@@ -1727,11 +1728,88 @@ int main() {
             // ROM re-ran sent one investigation chasing a reset that never was.
             check(buildSnes.find("const int ipl = apu->spc->pc >= 0xffc0u;") != std::string::npos);
             check(buildSnes.find("driver's own upload loop echoed it, not the IPL ROM") != std::string::npos);
+            // ── Per-title patch scopes (all consoles) ────────────────────
+            // One console-wide revision used to retire every build of that
+            // console, so fixing Donkey Kong Country 3 cost a recompile of all
+            // twenty-five SNES titles. The helpers now publish a per-title
+            // fingerprint and the launcher keys build flavours to it.
+            check(buildSnes.find("--describe") != std::string::npos);
+            check(buildSnes.find("patch_scope") != std::string::npos);
+            check(buildSnes.find("patch_fingerprint") != std::string::npos);
+            check(buildSnes.find("_snes_registry") != std::string::npos);
+            check(buildGenesis.find("--describe") != std::string::npos);
+            check(buildGenesis.find("patch_fingerprint") != std::string::npos);
+            check(buildGenesis.find("_genesis_registry") != std::string::npos);
+            // The launcher must ask for that description, not the revision.
+            check(mainCpp.find("--describe") != std::string::npos);
+            check(mainCpp.find("patchFingerprintFor") != std::string::npos);
+            check(mainCpp.find("patchRebuildReasons") != std::string::npos);
+            check(mainCpp.find("buildPatchIdentities") != std::string::npos);
+            // And it must not keep the console-wide revision as a gate, or the
+            // per-title fingerprint would be undone by the version check.
+            check(mainCpp.find("if (game.console == \"SNES\" || game.console == \"Genesis\") return true;") != std::string::npos);
             check(buildGenesis.find("rr_genesis_invinc_tick()") != std::string::npos);
             const std::string rewindPatch = readSource("src/runner_rewind_patch.cpp");
             check(rewindPatch.find("RR_REWIND_UNLOCKED") != std::string::npos);
             check(rewindPatch.find("rr_rewind_unlocked()") != std::string::npos);
 #endif
+        }
+
+        // Per-title NES runner scopes: the same promise as the Python side.
+        {
+            // Every step is named and has an identity, and each one reaches
+            // some title.
+            const auto& scopes = rr::runnerPatchScopes();
+            check(!scopes.empty());
+            std::set<std::string> names;
+            for (const auto& scope : scopes) {
+                check(!scope.name.empty());
+                check(!scope.label.empty());
+                check(!scope.revision.empty());
+                check(names.insert(std::string(scope.name)).second);
+            }
+
+            // A player-scoped step reaches its own title and no other.
+            const auto kirby = rr::runnerPatchStepsFor("Kirby’s Adventure");
+            const auto pacman = rr::runnerPatchStepsFor("Pac-Man");
+            auto reaches = [](const std::vector<const rr::RunnerPatchScope*>& steps,
+                              std::string_view name) {
+                for (const auto* step : steps)
+                    if (step->name == name) return true;
+                return false;
+            };
+            check(reaches(kirby, "player_kirby"));
+            check(!reaches(kirby, "player_pacman"));
+            check(reaches(pacman, "player_pacman"));
+            check(!reaches(pacman, "player_kirby"));
+            // Core steps reach both.
+            check(reaches(kirby, "audio_controller"));
+            check(reaches(pacman, "audio_controller"));
+
+            // Two titles with identical step sets still key different build
+            // directories, because the title is part of the fingerprint.
+            check(rr::runnerPatchFingerprint("Kirby’s Adventure", 28) !=
+                  rr::runnerPatchFingerprint("Pac-Man", 28));
+            // The whole-console lever still moves everything.
+            check(rr::runnerPatchFingerprint("Kirby’s Adventure", 28) !=
+                  rr::runnerPatchFingerprint("Kirby’s Adventure", 29));
+            // And the fingerprint is stable for the same inputs.
+            check(rr::runnerPatchFingerprint("Kirby’s Adventure", 28) ==
+                  rr::runnerPatchFingerprint("Kirby’s Adventure", 28));
+
+            // A rebuilt-but-unchanged title has no reason to report, and a
+            // changed player step is named rather than the whole console.
+            const auto recorded = rr::runnerPatchIdentities("Kirby’s Adventure", 28);
+            check(rr::runnerPatchChangedSteps("Kirby’s Adventure", 28, recorded).empty());
+            // Dropping the player step from the record is what an older build
+            // looks like; exactly that step must be named.
+            std::vector<std::string> missingOne;
+            for (const auto& entry : recorded)
+                if (entry.rfind("player_kirby=", 0) != 0) missingOne.push_back(entry);
+            const auto changed = rr::runnerPatchChangedSteps("Kirby’s Adventure", 28, missingOne);
+            check(changed.size() == 1 && changed.front() == "player_kirby");
+            // An empty record is "no information", not "nothing changed".
+            check(rr::runnerPatchChangedSteps("Kirby’s Adventure", 28, {}).empty());
         }
 
         // Arkanoid: Doh It Again, Bust-A-Move, and Contra III: The Alien Wars (SNES).

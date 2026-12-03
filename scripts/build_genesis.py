@@ -20,7 +20,71 @@ import subprocess
 import sys
 import zlib
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import patch_scope  # noqa: E402  (needs the path above)
+
+# Runtime compatibility patches applied on top of the pinned engine.
+#
+# The console-wide revision meant a fix for one Sonic title retired all six
+# build flavours, so every Genesis game re-ran the recompiler for a change that
+# only ever ran under one title's RR_*_TARGET_STAGE variable. Each patch now
+# declares a scope and the launcher keys its build flavour to a fingerprint
+# computed from the patches that actually apply to that title. See
+# scripts/patch_scope.py; SNES uses the same registry, so the rules are one set.
+#
+# Bumping this string still retires every Genesis build, which stays available
+# for an engine-wide change.
 _GENESIS_PATCH_REVISION = "genesis-stage-hook-v15"
+
+#: The Genesis titles in ``src/rom_catalog.cpp``, in catalog order.
+GENESIS_TITLES = (
+    "Sonic the Hedgehog",
+    "Knuckles in Sonic 2",
+    "Sonic 3 & Knuckles",
+    "Sonic the Hedgehog 3",
+)
+
+#: Scope of every patch function. Anything not listed is CORE: forgetting to
+#: annotate one rebuilds too much, never too little.
+_PATCH_SCOPES = {
+    # stage_game_source writes the ROM and spec for exactly one title, so it is
+    # scoped to every Genesis title individually: a change to how Sonic 2 is
+    # staged must not retire Sonic 3 & Knuckles.
+    "stage_game_source": (
+        "Sonic the Hedgehog",
+        "Knuckles in Sonic 2",
+        "Sonic 3 & Knuckles",
+        "Sonic the Hedgehog 3",
+    ),
+    "patch_engine_main_c": patch_scope.CORE,
+    "patch_engine_audio_c": patch_scope.CORE,
+    "patch_engine_cmd_server_c": patch_scope.CORE,
+    "patch_spec_file": patch_scope.CORE,
+    "patch_kis2_resources": ["Knuckles in Sonic 2"],
+    "patch_cmake_file": patch_scope.CORE,
+}
+
+_PATCH_LABELS = {
+    "stage_game_source": "title source staging",
+    "patch_engine_main_c": "engine main stage hook",
+    "patch_engine_audio_c": "engine audio patches",
+    "patch_engine_cmd_server_c": "engine command server",
+    "patch_spec_file": "game spec patches",
+    "patch_kis2_resources": "Knuckles in Sonic 2 resources",
+    "patch_cmake_file": "engine CMake wiring",
+}
+
+
+def _genesis_registry(ref: str = "") -> "patch_scope.Registry":
+    registry = patch_scope.Registry("Genesis", ref, _GENESIS_PATCH_REVISION)
+    for name in ("stage_game_source", "patch_engine_main_c", "patch_engine_audio_c",
+                 "patch_engine_cmd_server_c", "patch_spec_file",
+                 "patch_kis2_resources", "patch_cmake_file"):
+        function = globals()[name]
+        registry.add(name, _PATCH_SCOPES.get(name, patch_scope.CORE),
+                     _GENESIS_PATCH_REVISION, function,
+                     _PATCH_LABELS.get(name, name))
+    return registry
 _SONIC1_ROM_CRC32 = 0xF9394E97
 _SKS1_ROM_CRC32 = 0xE01F6ED5
 _SONIC2_ROM_CRC32 = 0x7B905383
@@ -1240,18 +1304,25 @@ def stage_engine_source(
 def main() -> int:
     configure_console_encoding()
     parser = argparse.ArgumentParser()
-    parser.add_argument("--rom", required=True, type=pathlib.Path)
-    parser.add_argument("--title", required=True)
-    parser.add_argument("--projects-root", required=True, type=pathlib.Path)
-    parser.add_argument("--engine-root", required=True, type=pathlib.Path)
-    parser.add_argument("--game-source-root", required=True, type=pathlib.Path)
-    parser.add_argument("--engine-ref", required=True)
-    parser.add_argument("--result", required=True, type=pathlib.Path)
+    required = "--describe" not in sys.argv
+    parser.add_argument("--rom", required=required, type=pathlib.Path)
+    parser.add_argument("--title", required=required)
+    parser.add_argument("--projects-root", required=required, type=pathlib.Path)
+    parser.add_argument("--engine-root", required=required, type=pathlib.Path)
+    parser.add_argument("--game-source-root", required=required, type=pathlib.Path)
+    parser.add_argument("--engine-ref", required=required)
+    parser.add_argument("--result", required=required, type=pathlib.Path)
     parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--describe", action="store_true",
+                        help="print per-title patch scopes and fingerprints as JSON")
     args = parser.parse_args()
 
     if sys.version_info < (3, 10):
         raise RuntimeError("Genesis recompilation builds need Python 3.10 or newer.")
+    if args.describe:
+        print(json.dumps(_genesis_registry(args.engine_ref or "unpinned")
+                         .describe(GENESIS_TITLES), indent=2))
+        return 0
     if args.title not in _GAME_CONFIGS:
         raise RuntimeError(f"Unsupported Genesis game title: {args.title}")
     config = _GAME_CONFIGS[args.title]
@@ -1278,6 +1349,17 @@ def main() -> int:
     staged_engine_root = projects_root / "engine"
     build_root = projects_root / "b"
     rom_digest = sha256(rom)
+    # See scripts/patch_scope.py: the launcher keys this title's build flavour
+    # to the patches that apply to it, so a Sonic 2 staging change no longer
+    # retires Sonic 3 & Knuckles.
+    registry = _genesis_registry(args.engine_ref)
+    patch_fingerprint = registry.fingerprint(args.title)
+    patch_identities = {
+        patch.name: patch.identity_for(args.title)
+        for patch in registry.applicable(args.title)
+    }
+    emit(f"Genesis patch fingerprint for {args.title}: {patch_fingerprint}"
+         f" ({len(patch_identities)} of {len(registry.patches)} patches apply)")
 
     stage_game_source(game_source_root, staged_root, rom, rom_digest, args.engine_ref, config)
     stage_engine_source(engine_root, staged_engine_root, args.engine_ref)
@@ -1302,6 +1384,8 @@ def main() -> int:
             "generated": str(build_root),
             "rom_sha256": rom_digest,
             "genesis_patch": _GENESIS_PATCH_REVISION,
+            "patch_fingerprint": patch_fingerprint,
+            "patch_identities": patch_identities,
         }
     else:
         target = config["target"]
@@ -1321,6 +1405,8 @@ def main() -> int:
             "executable": str(executable.resolve()),
             "rom_sha256": rom_digest,
             "genesis_patch": _GENESIS_PATCH_REVISION,
+            "patch_fingerprint": patch_fingerprint,
+            "patch_identities": patch_identities,
         }
 
     result_path.parent.mkdir(parents=True, exist_ok=True)

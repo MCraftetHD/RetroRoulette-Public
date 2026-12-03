@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Pin the per-title patch scoping that replaced the console-wide revisions.
+
+The property under test is the whole point of the change: editing one title's
+patch must not invalidate any other title's native build. The inverse property
+matters just as much -- a core patch must still invalidate everything, because
+that is the guard rail the old revision provided and losing it silently is the
+failure mode this project cannot afford.
+
+Nothing here compiles anything: the registry is driven with stand-in patches
+whose source text is supplied as a string, which is exactly how the real
+helpers hand it over.
+"""
+
+from __future__ import annotations
+
+import atexit
+import json
+import pathlib
+import shutil
+import tempfile
+import subprocess
+import sys
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import patch_scope as ps  # noqa: E402
+
+DKC3 = "Donkey Kong Country 3: Dixie Kong’s Double Trouble! (USA)"
+SMW = "Super Mario World"
+YI = "Super Mario World 2: Yoshi’s Island"
+
+
+#: Throwaway modules holding the stand-in patch bodies.
+_TEMP_DIR = pathlib.Path(tempfile.mkdtemp(prefix="rr-patch-scope-"))
+atexit.register(shutil.rmtree, _TEMP_DIR, True)
+
+
+def function_with(body: str):
+    """A real function object whose source is ``body``.
+
+    ``inspect.getsource`` reads the source from the file the code was compiled
+    from, so each patch body is written to its own throwaway module. That keeps
+    the test honest: it exercises the same source-reading path the build helpers
+    use, rather than a shortcut the helpers could never take.
+    """
+    module_path = _TEMP_DIR / f"patch_{len(list(_TEMP_DIR.iterdir()))}.py"
+    module_path.write_text(
+        "def patch(framework):\n" + "".join(f"    {line}\n" for line in body.splitlines()),
+        encoding="utf-8")
+    namespace: dict = {}
+    exec(compile(module_path.read_text(encoding="utf-8"), str(module_path), "exec"),
+         namespace)
+    return namespace["patch"]
+
+
+class ScopeDeclarationTests(unittest.TestCase):
+    def test_core_is_the_default_spelling(self):
+        self.assertIs(ps.normalise_scope(None), ps.CORE)
+        self.assertIs(ps.normalise_scope(ps.CORE), ps.CORE)
+        self.assertIs(ps.normalise_scope("core"), ps.CORE)
+
+    def test_titles_are_sorted_and_deduplicated(self):
+        self.assertEqual(ps.normalise_scope([YI, SMW, YI]), (SMW, YI))
+
+    def test_a_bare_string_is_refused(self):
+        """``[title]`` is easy to forget, and the mistake is silent."""
+        with self.assertRaises(TypeError) as caught:
+            ps.normalise_scope(SMW)
+        self.assertIn("bare string", str(caught.exception))
+
+    def test_an_empty_scope_is_refused(self):
+        with self.assertRaises(ValueError):
+            ps.normalise_scope([])
+
+
+class RegistrationTests(unittest.TestCase):
+    def registry(self, *patches):
+        registry = ps.Registry("SNES", "deadbeef")
+        for name, scope, revision, body in patches:
+            registry.add(name, scope, revision, function_with(body))
+        return registry
+
+    def test_a_duplicate_name_is_refused(self):
+        registry = self.registry(("one", ps.CORE, "v1", "return 0"))
+        with self.assertRaises(ValueError) as caught:
+            registry.add("one", ps.CORE, "v1", function_with("return 0"))
+        self.assertIn("registered twice", str(caught.exception))
+
+    def test_a_patch_with_no_scope_is_registered_core(self):
+        registry = self.registry(("one", None, "v1", "return 0"))
+        self.assertEqual(registry.patches[0].scope, ps.CORE)
+        self.assertEqual(len(registry.applicable(SMW)), 1)
+
+
+class FingerprintTests(unittest.TestCase):
+    """The invalidation matrix: what moves when a patch changes."""
+
+    def setUp(self):
+        self.registry = ps.Registry("SNES", "pin")
+        self.registry.add(
+            "framework_core", ps.CORE, "v1",
+            function_with("framework.write('apu.c', 1)"))
+        self.registry.add(
+            "dkc3_host", [DKC3], "v1",
+            function_with("framework.write('dkc3.c', 1)"))
+
+    def test_a_title_scoped_edit_moves_only_that_title(self):
+        before = {title: self.registry.fingerprint(title) for title in (DKC3, SMW)}
+        self.registry._patches.clear()
+        self.registry.add(
+            "framework_core", ps.CORE, "v1",
+            function_with("framework.write('apu.c', 1)"))
+        self.registry.add(
+            "dkc3_host", [DKC3], "v1",
+            function_with("framework.write('dkc3.c', 2)"))
+        after = {title: self.registry.fingerprint(title) for title in (DKC3, SMW)}
+        self.assertNotEqual(before[DKC3], after[DKC3])
+        self.assertEqual(before[SMW], after[SMW],
+                         "a DKC3-only change must not retire Super Mario World")
+
+    def test_a_core_edit_moves_every_title(self):
+        before = {title: self.registry.fingerprint(title) for title in (DKC3, SMW)}
+        self.registry._patches.clear()
+        self.registry.add(
+            "framework_core", ps.CORE, "v1",
+            function_with("framework.write('apu.c', 99)"))
+        after = {title: self.registry.fingerprint(title) for title in (DKC3, SMW)}
+        self.assertNotEqual(before[SMW], after[SMW])
+        self.assertNotEqual(before[DKC3], after[DKC3])
+
+    def test_a_revision_bump_still_invalidates(self):
+        """The old lever has to keep working; people reach for it."""
+        before = self.registry.fingerprint(DKC3)
+        self.registry._patches.clear()
+        self.registry.add(
+            "framework_core", ps.CORE, "v2",
+            function_with("framework.write('apu.c', 1)"))
+        self.registry.add(
+            "dkc3_host", [DKC3], "v1",
+            function_with("framework.write('dkc3.c', 1)"))
+        self.assertNotEqual(before, self.registry.fingerprint(DKC3))
+
+    def test_whitespace_only_edits_do_not_invalidate(self):
+        """Re-indenting a patch is not a behaviour change and costs an hour."""
+        before = self.registry.fingerprint(SMW)
+        self.registry._patches.clear()
+        self.registry.add(
+            "framework_core", ps.CORE, "v1",
+            function_with("framework.write('apu.c', 1)   "))
+        self.registry.add(
+            "dkc3_host", [DKC3], "v1",
+            function_with("framework.write('dkc3.c', 1)"))
+        self.assertEqual(before, self.registry.fingerprint(SMW))
+
+    def test_the_console_pin_is_part_of_every_fingerprint(self):
+        other = ps.Registry("SNES", "a-different-pin")
+        other.add("framework_core", ps.CORE, "v1",
+                  function_with("framework.write('apu.c', 1)"))
+        other.add("dkc3_host", [DKC3], "v1",
+                  function_with("framework.write('dkc3.c', 1)"))
+        self.assertNotEqual(self.registry.fingerprint(SMW), other.fingerprint(SMW))
+
+    def test_a_game_with_no_applicable_patch_still_fingerprints(self):
+        registry = ps.Registry("SNES", "pin")
+        registry.add("dkc3_host", [DKC3], "v1", function_with("return 0"))
+        value = registry.fingerprint(SMW)
+        self.assertEqual(len(value), 16)
+        self.assertEqual(value, registry.fingerprint(SMW))
+        self.assertEqual(registry.applicable(SMW), [])
+
+    def test_fingerprints_are_stable_across_registration_order(self):
+        """Dict/JSON output must not depend on the order patches were added."""
+        forward = ps.Registry("SNES", "pin")
+        reverse = ps.Registry("SNES", "pin")
+        bodies = [("a_patch", ps.CORE, "v1", "return 1"),
+                  ("b_patch", ps.CORE, "v1", "return 2")]
+        for name, scope, revision, body in bodies:
+            forward.add(name, scope, revision, function_with(body))
+        for name, scope, revision, body in reversed(bodies):
+            reverse.add(name, scope, revision, function_with(body))
+        self.assertEqual(forward.fingerprint(SMW), reverse.fingerprint(SMW))
+
+
+class SectionTests(unittest.TestCase):
+    """One function, several titles, independently invalidated."""
+
+    # The markers live inside a C string literal, exactly as they do in the
+    # real patch functions, which build the module source in a triple quote.
+    BODY = "\n".join([
+        'module = r"""',
+        "shared = 1",
+        "/* rr-scope: Donkey Kong Country 3: Dixie Kong’s Double Trouble! (USA) */",
+        "dkc3 = 1",
+        "/* rr-scope: Super Mario World 2: Yoshi’s Island */",
+        "yi = 1",
+        '"""',
+    ])
+
+    def registry(self, body: str) -> ps.Registry:
+        registry = ps.Registry("SNES", "pin")
+        registry.add("monolith", None, "v1", function_with(body))
+        return registry
+
+    def test_a_marker_makes_the_code_visible_only_to_that_title(self):
+        registry = self.registry(self.BODY)
+        identifiers = registry.describe([DKC3, YI, SMW])["games"]
+        self.assertNotEqual(identifiers[DKC3]["patches"], identifiers[YI]["patches"])
+        # SMW compiles only the base section.
+        self.assertEqual(len(identifiers[SMW]["patches"]["monolith"]), 64)
+
+    def test_editing_one_section_leaves_the_other_titles_alone(self):
+        before = {title: self.registry(self.BODY).fingerprint(title)
+                  for title in (DKC3, YI, SMW)}
+        edited = self.BODY.replace("dkc3 = 1", "dkc3 = 2")
+        after = {title: self.registry(edited).fingerprint(title)
+                 for title in (DKC3, YI, SMW)}
+        self.assertNotEqual(before[DKC3], after[DKC3])
+        self.assertEqual(before[YI], after[YI])
+        self.assertEqual(before[SMW], after[SMW])
+
+    def test_editing_the_base_section_moves_every_title(self):
+        before = {title: self.registry(self.BODY).fingerprint(title)
+                  for title in (DKC3, YI, SMW)}
+        edited = self.BODY.replace("shared = 1", "shared = 2")
+        after = {title: self.registry(edited).fingerprint(title)
+                 for title in (DKC3, YI, SMW)}
+        self.assertNotEqual(before[DKC3], after[DKC3])
+        self.assertNotEqual(before[YI], after[YI])
+        self.assertNotEqual(before[SMW], after[SMW])
+
+    def test_several_titles_can_share_one_marker(self):
+        body = "\n".join([
+            'module = r"""',
+            "base = 1",
+            f"/* rr-scope: {DKC3}; {SMW} */",
+            "both = 1",
+            '"""',
+        ])
+        registry = self.registry(body)
+        self.assertEqual(len(registry.patches[0].sections), 2)
+        before = registry.fingerprint(SMW)
+        after = self.registry(body.replace("both = 1", "both = 2")).fingerprint(SMW)
+        self.assertNotEqual(before, after)
+        # Yoshi is not named, so it is untouched by the shared section.
+        self.assertEqual(self.registry(body).fingerprint(YI),
+                         self.registry(body.replace("both = 1", "both = 2")).fingerprint(YI))
+
+    def test_a_marker_naming_no_titles_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            self.registry('module = r"""\nbase = 1\n/* rr-scope: */\nmarked = 1\n"""')
+        self.assertIn("at least one title", str(caught.exception))
+
+    def test_markers_inside_c_string_literals_are_honoured(self):
+        """The real patches build C source in triple-quoted strings."""
+        body = "\n".join([
+            'module = r"""/* header */',
+            'shared code',
+            '/* rr-scope: Donkey Kong Country 3: Dixie Kong’s Double Trouble! (USA) */',
+            'dkc3 code',
+            '"""',
+        ])
+        registry = self.registry(body)
+        before = {title: registry.fingerprint(title) for title in (DKC3, SMW)}
+        after = {title: self.registry(body.replace("dkc3 code", "dkc3 code 2"))
+                 .fingerprint(title) for title in (DKC3, SMW)}
+        self.assertNotEqual(before[DKC3], after[DKC3])
+        self.assertEqual(before[SMW], after[SMW])
+
+
+class RebuildReasonTests(unittest.TestCase):
+    def setUp(self):
+        self.registry = ps.Registry("SNES", "pin")
+        self.registry.add("framework_core", ps.CORE, "v1", function_with("return 1"))
+        self.registry.add("dkc3_host", [DKC3], "v1", function_with("return 2"))
+
+    def test_a_first_build_has_a_reason(self):
+        self.assertEqual(self.registry.rebuild_reasons(SMW, None), ["first build"])
+
+    def test_names_the_patch_that_moved(self):
+        previous = {patch.name: patch.identity_for(DKC3)
+                    for patch in self.registry.applicable(DKC3)}
+        self.registry._patches.clear()
+        self.registry.add("framework_core", ps.CORE, "v1", function_with("return 1"))
+        self.registry.add("dkc3_host", [DKC3], "v1", function_with("return 99"))
+        self.assertEqual(self.registry.rebuild_reasons(DKC3, previous), ["dkc3_host"])
+
+    def test_an_unchanged_build_has_no_reason(self):
+        previous = {patch.name: patch.identity_for(SMW)
+                    for patch in self.registry.applicable(SMW)}
+        self.assertEqual(self.registry.rebuild_reasons(SMW, previous), [])
+
+
+class DescriptionTests(unittest.TestCase):
+    def test_describe_names_every_game_and_every_patch(self):
+        registry = ps.Registry("SNES", "pin", "launcher-hint")
+        registry.add("framework_core", ps.CORE, "v1", function_with("return 1"),
+                     label="framework runtime")
+        registry.add("dkc3_host", [DKC3], "v1", function_with("return 2"),
+                     label="DKC3 host")
+        payload = registry.describe([DKC3, SMW])
+        self.assertEqual(payload["console"], "SNES")
+        self.assertEqual(payload["launcher_hint"], "launcher-hint")
+        self.assertEqual([p["name"] for p in payload["patches"]],
+                         ["framework_core", "dkc3_host"])
+        self.assertEqual(payload["patches"][1]["scope"], [DKC3])
+        self.assertEqual(payload["patches"][1]["label"], "DKC3 host")
+        # The description must be JSON, because the launcher reads it as JSON.
+        self.assertEqual(set(json.loads(json.dumps(payload))["games"]), {DKC3, SMW})
+        self.assertEqual(set(payload["games"][SMW]["patches"]), {"framework_core"})
+
+
+class CatalogAgreementTests(unittest.TestCase):
+    """A scope naming a title that does not exist would silently never apply.
+
+    The three consoles each declare their titles in a different place (two Python
+    tuples, one C++ table), so nothing at runtime notices a typo or a renamed
+    game: the patch simply stops matching and the title keeps a stale binary.
+    These tests read the catalog -- the single source of truth for titles -- and
+    fail on any disagreement.
+    """
+
+    @staticmethod
+    def catalog_titles(console: str) -> list[str]:
+        import re  # noqa: PLC0415
+
+        source = (pathlib.Path(__file__).resolve().parent.parent
+                  / "src" / "rom_catalog.cpp").read_text(encoding="utf-8")
+        body = source[source.index("static const std::vector<SupportedRom> catalog{"):
+                      source.index("return catalog")]
+        # Entries begin at a fixed indent, which is how the initialisers are
+        # written; splitting on the nested genre braces would break them apart.
+        starts = [match.start() for match in re.finditer(r'\n\s{8}\{"', body)]
+        starts.append(len(body))
+        titles = []
+        for start, end in zip(starts, starts[1:]):
+            chunk = body[start:end]
+            found = re.search(r'"((?:[^"\\]|\\.)*)"\s*,\s*"(?:[^"\\]|\\.)*"', chunk)
+            console_match = re.search(r'"(SNES|Genesis)"', chunk)
+            if found and (console_match.group(1) if console_match else "NES") == console:
+                titles.append(found.group(1).replace("\\'", "'"))
+        return titles
+
+    def test_the_snes_title_list_matches_the_catalog(self):
+        import build_snes  # noqa: PLC0415
+
+        catalog = self.catalog_titles("SNES")
+        self.assertEqual(len(catalog), 25, catalog)
+        self.assertEqual(list(build_snes.SNES_TITLES), catalog,
+                         "SNES_TITLES drifted from src/rom_catalog.cpp")
+
+    def test_the_genesis_title_list_matches_the_catalog(self):
+        import build_genesis  # noqa: PLC0415
+
+        catalog = self.catalog_titles("Genesis")
+        self.assertEqual(len(catalog), 4, catalog)
+        self.assertEqual(list(build_genesis.GENESIS_TITLES), catalog,
+                         "GENESIS_TITLES drifted from src/rom_catalog.cpp")
+
+    def test_the_nes_catalog_has_the_expected_titles(self):
+        """The NES scope table is held to this list, so pin the list itself."""
+        catalog = self.catalog_titles("NES")
+        self.assertEqual(len(catalog), 17, catalog)
+
+    def test_every_declared_scope_names_a_real_title(self):
+        import build_snes  # noqa: PLC0415
+        import build_genesis  # noqa: PLC0415
+
+        for module, titles in ((build_snes, set(build_snes.SNES_TITLES)),
+                               (build_genesis, set(build_genesis.GENESIS_TITLES))):
+            for patch in module._snes_registry().patches if module is build_snes \
+                    else module._genesis_registry().patches:
+                if patch.scope is ps.CORE:
+                    continue
+                for title in patch.scope:
+                    with self.subTest(patch=patch.name, title=title):
+                        self.assertIn(title, titles,
+                                      f"{patch.name} is scoped to a title the "
+                                      f"catalog does not have: {title!r}")
+
+    def test_nes_scopes_name_real_titles(self):
+        """The NES table is C++, so it is read as text rather than executed."""
+        import re  # noqa: PLC0415
+
+        source = (pathlib.Path(__file__).resolve().parent.parent
+                  / "src" / "runner_patch_scope.cpp").read_text(encoding="utf-8")
+        catalog = set(self.catalog_titles("NES"))
+        # Every quoted string inside a {} that follows a "title" key.
+        for match in re.finditer(r'"([^"]+)"\}', source):
+            title = match.group(1).replace("\\'", "'")
+            with self.subTest(title=title):
+                self.assertIn(title, catalog,
+                              f"runner_patch_scope.cpp names a title the catalog "
+                              f"does not have: {title!r}")
+
+
+class ShippedHelperTests(unittest.TestCase):
+    """The real helpers must expose the registry, or none of the above ships."""
+
+    def test_each_helper_answers_describe(self):
+        for script in ("build_snes.py", "build_genesis.py"):
+            with self.subTest(script=script):
+                output = subprocess.run(
+                    [sys.executable, str(SCRIPTS / script), "--describe"],
+                    capture_output=True, text=True, timeout=300)
+                self.assertEqual(output.returncode, 0, output.stderr)
+                payload = json.loads(output.stdout)
+                self.assertIn("games", payload)
+                self.assertIn("patches", payload)
+                self.assertGreater(len(payload["games"]), 0)
+                self.assertGreater(len(payload["patches"]), 0)
+                for game in payload["games"].values():
+                    self.assertEqual(len(game["fingerprint"]), 16)
+
+    def test_describe_is_fast_enough_to_run_on_the_ui_thread(self):
+        """The launcher calls this synchronously, with a 1.5 s bound.
+
+        It must never touch a ROM or a build tree; if it ever starts doing real
+        work the launcher would silently fall back to console-wide revisions and
+        every one of these scopes would stop mattering.
+        """
+        import time  # noqa: PLC0415
+
+        for script in ("build_snes.py", "build_genesis.py"):
+            with self.subTest(script=script):
+                started = time.monotonic()
+                subprocess.run([sys.executable, str(SCRIPTS / script), "--describe"],
+                               capture_output=True, check=True, timeout=60)
+                self.assertLess(time.monotonic() - started, 1.5,
+                                f"{script} --describe is too slow for the launcher")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

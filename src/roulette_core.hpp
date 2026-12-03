@@ -24,6 +24,10 @@ struct Game {
     // What produced the native binary: the generation flavour plus a digest of
     // the build scripts and the launcher version that drove them.
     std::string buildStamp = {};
+    // What the build was made of, as "patch=identity" lines, so a later
+    // launcher run can name the patches that moved instead of only reporting
+    // that some revision changed. Empty for builds made before per-title scopes.
+    std::string buildPatchIdentities = {};
     // Human-readable runner build version (e.g. "v18" for NES, "v56" for SNES).
     // Launching is allowed whenever this matches what Retro Roulette requires.
     std::string buildVersion = {};
