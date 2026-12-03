@@ -13287,7 +13287,7 @@ int main(int argc, char* argv[]) {
     commandLine.addHelpOption();
     const QCommandLineOption verboseOption(
         QStringList{QStringLiteral("verbose"), QStringLiteral("log-console")},
-        QStringLiteral("Mirror launcher, build, and game output to the terminal, and write this launch's log file in per-user app data."));
+        QStringLiteral("Mirror launcher, build, and game output to the terminal and enable extra per-frame runtime tracing (log files are always written in per-user app data)."));
     const QCommandLineOption nativeBuildWorkerOption(QStringLiteral("native-build-worker"),
         QStringLiteral("Internal: run a native-build workflow after the Windows setup script."));
     const QCommandLineOption nativeBuildAllOption(QStringLiteral("build-native-all"),
@@ -13304,11 +13304,7 @@ int main(int argc, char* argv[]) {
     commandLine.process(application);
     const bool mirrorLogsToConsole = commandLine.isSet(verboseOption) ||
         qEnvironmentVariable("RR_VERBOSE") == QLatin1String("1");
-#ifdef Q_OS_WIN
     initializeDiagnosticLogging(true, mirrorLogsToConsole);
-#else
-    initializeDiagnosticLogging(mirrorLogsToConsole, mirrorLogsToConsole);
-#endif
     QApplication::setStyle("Fusion");
     const bool nativeBuildWorker = commandLine.isSet(nativeBuildWorkerOption);
     if (nativeBuildWorker) QApplication::setQuitOnLastWindowClosed(false);
