@@ -11,6 +11,7 @@ detector is implemented.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -53,6 +55,19 @@ def configure_console_encoding() -> None:
                 reconfigure(errors="backslashreplace")
             except (OSError, ValueError):
                 pass
+
+
+def build_jobs() -> str:
+    """How many compilation jobs a native build gets.
+
+    The SNES helper hardcoded this to 2 and the launcher did the same for NES,
+    which left every native build using a fraction of the machine. Genesis
+    already sized itself to the CPU. RR_BUILD_JOBS overrides.
+    """
+    requested = os.environ.get("RR_BUILD_JOBS", "").strip()
+    if requested.isdigit() and int(requested) > 0:
+        return requested
+    return str(max(2, min(os.cpu_count() or 2, 16)))
 
 
 def emit(message: str) -> None:
@@ -7933,57 +7948,153 @@ static void RunRewindLoop(bool *running) {
     )
 
 
+@contextlib.contextmanager
+def _framework_cache_lock(lock: pathlib.Path, timeout: float = 900.0):
+    """Cross-process lock for building the shared framework cache.
+
+    A directory rather than a lock file: `mkdir` is atomic and fails with
+    EEXIST on POSIX and on Windows, which `O_EXCL` is not guaranteed to be on
+    every filesystem Windows targets. A launcher killed mid-build must not wedge
+    the next one, so the wait is bounded and the lock is broken after `timeout`.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.monotonic() > deadline:
+                rmtree_safe(lock)   # the holder is gone; taking it beats hanging
+                lock.mkdir()
+                break
+            time.sleep(0.1)
+    try:
+        yield
+    finally:
+        rmtree_safe(lock)
+
+
+def _patch_source_digest() -> bytes:
+    """Digest of every patch function's own source.
+
+    A cached framework must not outlive the patch code that produced it, and an
+    edit inside a patch changes the revision string only when somebody
+    remembers to bump it. This is what makes a warm cache safe.
+    """
+    import inspect
+
+    digest = hashlib.sha256()
+    for name in sorted(globals()):
+        if not name.startswith("patch_framework_"):
+            continue
+        function = globals()[name]
+        if not callable(function):
+            continue
+        try:
+            digest.update(name.encode("utf-8"))
+            digest.update(inspect.getsource(function).encode("utf-8"))
+        except (OSError, TypeError):
+            continue
+    return digest.digest()
+
+
+def _framework_cache_key(source: pathlib.Path, revision: str) -> str:
+    """Identity of the patched framework tree.
+
+    The copy is expensive -- 483 files, then thirty-odd textual patches -- and
+    every one of those patches takes the framework path and nothing else, so the
+    result is the same for every title on the console. Keying the cache on the
+    source tree plus the patch code lets twenty-five titles share one copy.
+
+    The digest walks mtimes and sizes rather than contents: hashing 23 MB on each
+    of twenty-five builds would trade a copy for a scan. Edits that preserve both
+    are still caught, because the patch source is folded in.
+    """
+    digest = hashlib.sha256()
+    digest.update(revision.encode("utf-8"))
+    digest.update(_FRAMEWORK_PATCH_REVISION.encode("utf-8"))
+    for path in sorted(source.rglob("*")):
+        rel = path.relative_to(source)
+        if any(part in {".git", "docs", "tests", "cosim", "fuzz", "__pycache__",
+                        "target"} for part in rel.parts):
+            continue
+        if path.suffix == ".pyc" or not path.is_file():
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        digest.update(f"{rel}\0{stat.st_size}\0{stat.st_mtime_ns}\n".encode("utf-8"))
+    digest.update(_patch_source_digest())
+    return digest.hexdigest()[:16]
+
+
 def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str) -> pathlib.Path:
     effective_revision = f"{revision}-{_FRAMEWORK_PATCH_REVISION}"
+    effective_revision = f"{effective_revision}-{_framework_cache_key(source, revision)}"
     marker = cache / ".retro-roulette-framework-ref"
-    if marker.is_file() and marker.read_text(encoding="ascii").strip() == effective_revision and \
-            (cache / "runner" / "runner.cmake").is_file():
+
+    def cache_is_ready() -> bool:
+        return (marker.is_file() and
+                marker.read_text(encoding="ascii").strip() == effective_revision and
+                (cache / "runner" / "runner.cmake").is_file())
+
+    if cache_is_ready():
         return cache
-    if cache.exists():
-        rmtree_safe(cache)
-    temporary = cache.with_name(cache.name + ".copying")
-    if temporary.exists():
-        rmtree_safe(temporary)
-    ignore = shutil.ignore_patterns(
-        ".git", ".github", "docs", "tests", "_triage", "cosim", "fuzz",
-        "__pycache__", "*.pyc", "target",
-    )
-    temporary.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, temporary, ignore=ignore)
-    patch_framework_wai_unwind(temporary)
-    patch_framework_frame_state_trace(temporary)
-    patch_framework_apu_poll_trace(temporary)
-    patch_framework_raster_trace(temporary)
-    patch_framework_apu_port_ring(temporary)
-    patch_framework_guest_heartbeat(temporary)
-    patch_framework_smw_host(temporary)
-    patch_framework_dkc_host(temporary)
-    patch_framework_tmnt4_store_filter(temporary)
-    patch_framework_tmnt4_load_filter(temporary)
-    patch_framework_block_move_filters(temporary)
-    patch_framework_tmnt4_stage(temporary)
-    patch_framework_boot_press(temporary)
-    patch_framework_interrupt_slice(temporary)
-    patch_framework_nested_nmi(temporary)
-    patch_framework_apu_handshake(temporary)
-    patch_framework_apu_write_lockstep(temporary)
-    patch_framework_apu_f1_drain(temporary)
-    patch_framework_off_rails(temporary)
-    patch_framework_frame_cycle_trace(temporary)
-    patch_framework_field_baseline(temporary)
-    patch_framework_raster_cgram_and_hdma(temporary)
-    patch_framework_superfx_and_ppu(temporary)
-    patch_framework_yi_host(temporary)
-    patch_framework_windows_stack(temporary)
-    patch_framework_exit_ram_dump(temporary)
-    patch_framework_rewind_and_savestates(temporary)
-    patch_framework_background_controller_input(temporary)
-    patch_framework_audio_controller(temporary)
-    patch_framework_invincibility(temporary)
-    patch_framework_super_bomberman_host(temporary)
-    patch_framework_new_snes_host(temporary)
-    (temporary / ".retro-roulette-framework-ref").write_text(effective_revision + "\n", encoding="ascii")
-    temporary.rename(cache)
+    # One writer, the rest wait for the rename. Without this, several builds
+    # starting at once each copy the same 483 files into the same `.copying`
+    # directory and all but one fail.
+    lock = cache.with_name(cache.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with _framework_cache_lock(lock):
+        if cache_is_ready():
+            return cache
+        if cache.exists():
+            rmtree_safe(cache)
+        temporary = cache.with_name(cache.name + ".copying")
+        if temporary.exists():
+            rmtree_safe(temporary)
+        ignore = shutil.ignore_patterns(
+            ".git", ".github", "docs", "tests", "_triage", "cosim", "fuzz",
+            "__pycache__", "*.pyc", "target",
+        )
+        temporary.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, temporary, ignore=ignore)
+        patch_framework_wai_unwind(temporary)
+        patch_framework_frame_state_trace(temporary)
+        patch_framework_apu_poll_trace(temporary)
+        patch_framework_raster_trace(temporary)
+        patch_framework_apu_port_ring(temporary)
+        patch_framework_guest_heartbeat(temporary)
+        patch_framework_smw_host(temporary)
+        patch_framework_dkc_host(temporary)
+        patch_framework_tmnt4_store_filter(temporary)
+        patch_framework_tmnt4_load_filter(temporary)
+        patch_framework_block_move_filters(temporary)
+        patch_framework_tmnt4_stage(temporary)
+        patch_framework_boot_press(temporary)
+        patch_framework_interrupt_slice(temporary)
+        patch_framework_nested_nmi(temporary)
+        patch_framework_apu_handshake(temporary)
+        patch_framework_apu_write_lockstep(temporary)
+        patch_framework_apu_f1_drain(temporary)
+        patch_framework_off_rails(temporary)
+        patch_framework_frame_cycle_trace(temporary)
+        patch_framework_field_baseline(temporary)
+        patch_framework_raster_cgram_and_hdma(temporary)
+        patch_framework_superfx_and_ppu(temporary)
+        patch_framework_yi_host(temporary)
+        patch_framework_windows_stack(temporary)
+        patch_framework_exit_ram_dump(temporary)
+        patch_framework_rewind_and_savestates(temporary)
+        patch_framework_background_controller_input(temporary)
+        patch_framework_audio_controller(temporary)
+        patch_framework_invincibility(temporary)
+        patch_framework_super_bomberman_host(temporary)
+        patch_framework_new_snes_host(temporary)
+        (temporary / ".retro-roulette-framework-ref").write_text(
+            effective_revision + "\n", encoding="ascii")
+        temporary.rename(cache)
     emit(f"Applied SNES runtime compatibility patch: {_FRAMEWORK_PATCH_REVISION}")
     return cache
 
@@ -11992,7 +12103,8 @@ def main() -> int:
             "-DCMAKE_BUILD_TYPE=Release",
             f"-DSNESRECOMP_ROOT={tool_path(framework)}",
         ], project, env)
-        run([cmake, "--build", tool_path(build), "--config", "Release", "--parallel", "2"], project, env)
+        run([cmake, "--build", tool_path(build), "--config", "Release",
+             "--parallel", build_jobs()], project, env)
         executable_name = project_name + (".exe" if os.name == "nt" else "")
         candidates = [build / "Release" / executable_name, build / executable_name]
         executable = next((candidate for candidate in candidates if candidate.is_file()), None)
