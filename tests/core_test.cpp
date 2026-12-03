@@ -1715,19 +1715,38 @@ int main() {
             // and so reported only after all 32 ring entries were NOPs.
             check(buildSnes.find("if (s_rr_spc_lost_in_slide || s_rr_spc_lost_nops < 8u) return;") != std::string::npos);
             check(buildSnes.find("\"[spc_lost] #%u nop_run=%u pc=$%04X from=$%04X") != std::string::npos);
-            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-75\"") != std::string::npos);
-            // -75: a dispatch whose jump-table slot holds no code is not a
-            // value to interpret -- it says the table is not written yet. The
-            // -74 report proved DKC3's table is half populated (slot $0FAF had
-            // $0D34, slot $100D had $C4EC), so the driver had dispatched while
-            // its own image was still being uploaded. The fix holds the jump
-            // and rewinds the PC instead of following it into RAM.
-            check(buildSnes.find("s_rr_spc_lost_dispatch_deferrals") != std::string::npos);
-            check(buildSnes.find("spc->pc = spc->opPc;") != std::string::npos);
-            check(buildSnes.find("table not loaded yet, holding the dispatch") != std::string::npos);
-            // The deferral must be bounded: an unbounded hold would turn a
-            // genuinely corrupt table into a hang instead of a report.
-            check(buildSnes.find("< 64u) {") != std::string::npos);
+            check(buildSnes.find("_FRAMEWORK_PATCH_REVISION = \"rr-spc-lost-76\"") != std::string::npos);
+            // -76 replaces -75's deferral, which the run proved inert. -75 held
+            // a dispatch whose "slot held no code" and re-ran it, expecting the
+            // table to fill in. It never did: report #1 landed on the same pc
+            // 384 clocks later, exactly 64 holds x 6 clocks, with all 64
+            // printing identical values. A table being written changes; this one
+            // did not.
+            //
+            // "Half-written table" was a misreading. Slot $100D holds $C4EC --
+            // bytes $C4,$EC -- a well-formed pointer into empty RAM. -75 tested
+            // the byte AT the target, which is zero at $ECC4, and called that an
+            // unwritten slot.
+            //
+            // The index is what is wrong: entries 0..9 of the table sit in
+            // $0B18-$0DA2, and entry 52 is $C4EC, far outside that cluster.
+            check(buildSnes.find("s_rr_spc_lost_dispatch_deferrals") == std::string::npos);
+            check(buildSnes.find("table not loaded yet, holding the dispatch") == std::string::npos);
+            // The replacement must not write to the SPC either -- a probe that
+            // only observes cannot change the run it is diagnosing.
+            check(buildSnes.find("const Spc *spc = apu->spc;") != std::string::npos);
+            // -76 samples the dispatch AT THE JUMP. The [spc_lost] state line
+            // prints after the NOP slide, and the slide overwrites $44/$54
+            // ($44 is $8B at the jump, $4F eight NOPs later), so it must not be
+            // read as the jump's inputs -- hence the relabel and the ring.
+            check(buildSnes.find("RrSpcDispatch") != std::string::npos);
+            check(buildSnes.find("s_rr_spc_lost_dispatch_n++") != std::string::npos);
+            check(buildSnes.find("[spc_lost] dispatches: %u recorded") != std::string::npos);
+            check(buildSnes.find("[spc_lost] dispatch delta:") != std::string::npos);
+            check(buildSnes.find("state(after slide)") != std::string::npos);
+            // The old label invited exactly the mistake -75 made: reading a
+            // post-slide sample as if it described the dispatch.
+            check(buildSnes.find("[spc_lost] state dp44=") == std::string::npos);
             // -74 must not key on the losing opcode. The report fires on a run
             // of NOPs, so spc->op is never the jump; the first -74 build printed
             // the state line and no jump line at all because of exactly that.
@@ -1739,7 +1758,7 @@ int main() {
             // keys on the byte AT the target, not on the address.
             check(buildSnes.find("[spc_lost] jump: JMP [$%04X+X] at $%04X x=$%02X slot=$%04X") != std::string::npos);
             check(buildSnes.find("(ZEROED - no code here)") != std::string::npos);
-            check(buildSnes.find("[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X") != std::string::npos);
+            check(buildSnes.find("[spc_lost] state(after slide) dp44=$%02X dp54=$%02X") != std::string::npos);
             // The $AA message must name its source: an SPC driver echoes $AA
             // from its own loop (DKC3 does, from $0538), and claiming the IPL
             // ROM re-ran sent one investigation chasing a reset that never was.
