@@ -583,6 +583,61 @@ class LauncherAgreementTests(unittest.TestCase):
                          resolved["Sonic the Hedgehog 3"])
 
 
+class SourceAssertionTests(unittest.TestCase):
+    """Every string core_test greps for must still exist in the file it names.
+
+    `tests/core_test.cpp` pins this project's diagnostics by searching the patch
+    sources for exact fragments -- format strings, message wording, the shape of
+    a guard. That catches real regressions, but it has one failure mode of its
+    own: rewrite a message and the assertion keeps passing its own compile while
+    failing at run time, in a test that needs a real Qt build to run at all.
+
+    That is exactly what happened once: `-75` rewrote the `-74` jump report to
+    name the jump's own address, and the `-74` assertion went stale. ctest found
+    it on the user's machine rather than here. This check runs in a second and
+    in any environment, so the next one is caught before it ships.
+    """
+
+    ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+    SOURCES = {
+        "buildSnes": "scripts/build_snes.py",
+        "buildGenesis": "scripts/build_genesis.py",
+        "mainCpp": "src/main.cpp",
+    }
+
+    def test_every_positive_assertion_names_text_that_exists(self):
+        import re  # noqa: PLC0415
+
+        cpp = (self.ROOT / "tests" / "core_test.cpp").read_text(encoding="utf-8")
+        sources = {name: (self.ROOT / path).read_text(encoding="utf-8")
+                   for name, path in self.SOURCES.items()}
+        pattern = re.compile(
+            r'check\((buildSnes|buildGenesis|mainCpp)\.find\("'
+            r'((?:[^"\\]|\\.)*)"\) != std::string::npos\)')
+        checked = 0
+        for match in pattern.finditer(cpp):
+            checked += 1
+            needle = match.group(2).replace('\\"', '"').replace("\\\\", "\\")
+            # assertTrue, not assertIn: assertIn prints the whole haystack, and
+            # the haystack here is a 12,000-line build script.
+            with self.subTest(needle=needle[:70]):
+                self.assertTrue(
+                    needle in sources[match.group(1)],
+                    f"core_test greps for {needle!r}, which is gone from "
+                    f"{self.SOURCES[match.group(1)]}")
+        self.assertGreater(checked, 50,
+                           "the assertion scanner found almost nothing; the "
+                           "pattern in core_test.cpp probably changed shape")
+
+    def test_negative_assertions_use_the_readable_form(self):
+        """`!(x.find(y) == npos)` is a double negative waiting to go stale."""
+        cpp = (self.ROOT / "tests" / "core_test.cpp").read_text(encoding="utf-8")
+        self.assertNotIn("!(buildSnes.find(", cpp)
+        self.assertNotIn("!(buildGenesis.find(", cpp)
+        self.assertNotIn("!(mainCpp.find(", cpp)
+
+
 class ShippedHelperTests(unittest.TestCase):
     """The real helpers must expose the registry, or none of the above ships."""
 

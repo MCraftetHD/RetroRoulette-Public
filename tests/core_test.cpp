@@ -1737,7 +1737,7 @@ int main() {
             // just the code that ran. DKC3's $ECC4 target sits inside the
             // driver-code address range but holds only zeros, so the report
             // keys on the byte AT the target, not on the address.
-            check(buildSnes.find("[spc_lost] jump: JMP [$%04X+X] x=$%02X slot=$%04X -> $%04X") != std::string::npos);
+            check(buildSnes.find("[spc_lost] jump: JMP [$%04X+X] at $%04X x=$%02X slot=$%04X") != std::string::npos);
             check(buildSnes.find("(ZEROED - no code here)") != std::string::npos);
             check(buildSnes.find("[spc_lost] state dp44=$%02X dp54=$%02X dp00=$%02X%02X") != std::string::npos);
             // The $AA message must name its source: an SPC driver echoes $AA
