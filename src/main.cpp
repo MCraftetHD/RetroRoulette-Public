@@ -1482,7 +1482,8 @@ PatchDescription& patchDescription(const QString& console) {
  * same promise: a step scoped to one title retires that title alone. */
 QString patchFingerprintFor(const rr::Game& game) {
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(qs(game.console));
+        const QString console = qs(game.console);
+        const PatchDescription& description = patchDescription(console);
         if (description.available) {
             const auto found = description.fingerprints.find(qs(game.title));
             if (found != description.fingerprints.end() && !found->second.isEmpty())
@@ -1504,7 +1505,8 @@ QStringList patchRebuildReasons(const rr::Game& game) {
     if (recorded.isEmpty()) return {};
     QStringList reasons;
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(qs(game.console));
+        const QString console = qs(game.console);
+        const PatchDescription& description = patchDescription(console);
         if (!description.available) return {};
         const auto found = description.identities.find(qs(game.title));
         if (found == description.identities.end()) return {};
@@ -1557,7 +1559,8 @@ QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult
         return lines.join(QStringLiteral("\n"));
     }
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(qs(game.console));
+        const QString console = qs(game.console);
+        const PatchDescription& description = patchDescription(console);
         const auto found = description.identities.find(qs(game.title));
         if (found != description.identities.end()) {
             for (const auto& [name, identity] : found->second)
