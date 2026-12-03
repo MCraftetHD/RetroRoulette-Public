@@ -4663,11 +4663,13 @@ public:
         if (stage_ >= stages_.size() || historyRecorded_) return false;
         if (!invincibilityEnabled_) return false;
         const auto& game = games_.at(stages_.at(stage_).gameIndex);
-        const auto* spec = rr::findInvincibilitySpec(qs(game.title).toStdString());
+        /* rr::Game holds std::string for both, so no conversion is needed --
+         * an extra toStdString() here does not compile. */
+        const auto* spec = rr::findInvincibilitySpec(game.title);
         if (!spec) return false;
         /* The console must match too: the same title can exist on two systems
          * with different addresses, and the hold file is address-based. */
-        if (spec->console != game.console.toStdString()) return false;
+        if (spec->console != game.console) return false;
         const QString holds = formatRuntimeInvincibilityHolds(game, true, invincibilityTitles_);
         if (holds.isEmpty()) return false;
         writeLiveInvincibilityControlFile(holds);
@@ -9087,7 +9089,7 @@ private:
         const QStringList headers{QStringLiteral("Effect"), QStringLiteral("On"),
                                   QStringLiteral("Price"), QStringLiteral("Currency"),
                                   QStringLiteral("Duration")};
-        for (int col = 0; col < headers.size(); ++col) {
+        for (qsizetype col = 0; col < headers.size(); ++col) {
             auto* label = new QLabel(headers.at(col));
             label->setStyleSheet("color:#8b93a1;font-size:10px;font-weight:700;letter-spacing:0.08em;");
             rewardGrid->addWidget(label, 0, col);
@@ -9143,13 +9145,16 @@ private:
 
             /* The price suffix follows the currency, so "1200 pts" never sits
              * next to a currency dropdown set to Bits. */
-            auto syncSuffix = [cost = widgets.cost, currency = widgets.currency] {
-                cost->setSuffix(currency->currentData().toInt() == 1 ? QStringLiteral(" bits")
-                                                                     : QStringLiteral(" pts"));
+            /* The suffix lives on the spin box; the combo box only chooses it.
+             * Capture non-const pointers because setSuffix is non-const. */
+            QSpinBox* const costBox = widgets.cost;
+            auto syncSuffix = [costBox, currency = widgets.currency] {
+                costBox->setSuffix(currency->currentData().toInt() == 1 ? QStringLiteral(" bits")
+                                                                       : QStringLiteral(" pts"));
             };
             syncSuffix();
-            QObject::connect(widgets.currency, &QComboBox::currentIndexChanged, cost,
-                             [syncSuffix](int) { syncSuffix(); });
+            QObject::connect(widgets.currency, &QComboBox::currentIndexChanged,
+                             widgets.currency, [syncSuffix](int) { syncSuffix(); });
 
             rewardGrid->addWidget(name, row, 0);
             rewardGrid->addWidget(widgets.enabled, row, 1);
