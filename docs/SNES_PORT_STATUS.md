@@ -83,6 +83,43 @@ that is indistinguishable from one that changes how it is built, and a stale
 binary that silently keeps the old behaviour turns a real fix into "did nothing".
 Rebuilding costs minutes; believing a fix was applied costs a round of reports.
 
+### Per-title patch scopes: one fix, one rebuild
+
+The paragraph above describes what *was* the rule, and the cost of it: because
+`buildFlavorFor` keyed every SNES build to `_FRAMEWORK_PATCH_REVISION`, repairing
+Donkey Kong Country 3 retired Super Mario World and the other twenty-three, and
+each had to be recompiled before it could be played again. The revision had to be
+console-wide because nothing said which titles a patch was for -- a module that
+only runs under `RR_DKC3_TARGET_LEVEL` looked exactly like one that changes every
+ROM's generation.
+
+Each patch now declares a scope (`_PATCH_SCOPES` in `scripts/build_snes.py`):
+CORE, the default and what the old global revision meant, or an explicit list of
+titles. A per-game fingerprint is computed from the patches that apply to that
+title, and that fingerprint keys the build flavour and the app-data build
+directory. So:
+
+*   editing a line in `patch_framework_dkc_host`'s DKC3 section retires **DKC3
+    alone**;
+*   editing `patch_framework_apu_port_ring`, which every ROM compiles and runs,
+    still retires all twenty-five -- the guard rail is unchanged where it
+    matters;
+*   `_FRAMEWORK_PATCH_REVISION` still exists and still bumps everything, for the
+    occasions a deliberate whole-console rebuild is right.
+
+`patch_framework_new_snes_host` holds sixteen titles in one function, so it is
+cut into sections by `rr-scope:` markers inside the generated source; those are
+C comments, read out of the raw text, inert to the compiler. See
+[PATCH_SCOPES.md](PATCH_SCOPES.md) for the rules, for `--describe`, and for the
+titles each console's table is held to.
+
+`buildFlavorFor` no longer includes the console-wide revision in the SNES or
+Genesis flavour, and `nativeBuildVersionMatches` no longer gates those consoles
+on `requiredRunnerVersionFor` -- doing either would put the old behaviour back,
+since bumping the revision moves every title's "required version" at once. The
+revision is still displayed and still checked against the helper's report, so a
+launcher and a script that disagree are refused rather than recorded.
+
 ## Diagnostics
 
 `RR_VERBOSE=1` in the environment the launcher is started from is forwarded to

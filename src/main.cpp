@@ -6,6 +6,7 @@
 #include "rom_patch.hpp"
 #include "run_history.hpp"
 #include "runner_audio_patch.hpp"
+#include "runner_patch_scope.hpp"
 #include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
 #include "twitch_integration.hpp"
@@ -122,6 +123,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1313,7 +1315,245 @@ QString genesisPatchRevision() {
     return QStringLiteral("unknown");
 #endif
 }
-QString buildFlavorFor(const rr::Game& game) {
+/* ── Per-title patch scopes ────────────────────────────────────────────────
+ *
+ * `scripts/build_snes.py --describe` and `scripts/build_genesis.py --describe`
+ * print, for every title, the patches that apply to it and a fingerprint over
+ * them. This is that output, once per launcher run: the launcher needs it to
+ * key build directories (so a DKC3-only fix does not move every SNES game) and
+ * to name the patches behind an UPDATE.
+ *
+ * A failed describe is not fatal: `available` stays false and callers fall back
+ * to the console-wide revision, which is exactly the old behaviour.
+ * Over-invalidating is recoverable; silently launching a binary built without
+ * the fix is not.
+ */
+
+/* The whole-console NES lever. Per-title NES scoping lives in
+ * src/runner_patch_scope.cpp, which carries the same table and the same
+ * promise; SNES and Genesis get theirs from scripts/patch_scope.py. */
+inline constexpr int kNesRunnerBuildVersion = 28;
+
+QStringList buildPatchIdentities(const rr::Game& game);
+QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult);
+
+struct PatchDescription {
+    //: False when the helper could not be asked or did not answer.
+    bool available = false;
+    //: game title -> fingerprint
+    std::map<QString, QString> fingerprints;
+    //: game title -> { patch name -> identity }
+    std::map<QString, std::map<QString, QString>> identities;
+    //: patch name -> human label
+    std::map<QString, QString> labels;
+};
+
+/* A Python 3.11+ interpreter, for the `--describe` questions below. The build
+ * path has its own member on MainWindow (it reports to the build log); this one
+ * is deliberately quiet and file-scope, because describing patches is also
+ * wanted before a build starts and outside the window. */
+QString patchDescriptionPython() {
+    static QString cached;
+    static bool searched = false;
+    if (searched) return cached;
+    searched = true;
+    const QStringList names{
+#ifdef Q_OS_WIN
+        "python.exe", "python3.exe", "python", "python3"
+#else
+        "python3", "python"
+#endif
+    };
+    for (const QString& name : names) {
+        const QString python = QStandardPaths::findExecutable(name);
+        if (python.isEmpty()) continue;
+#ifdef Q_OS_WIN
+        // The Store alias is a stub that cannot run a script.
+        if (python.contains(QStringLiteral("WindowsApps"), Qt::CaseInsensitive)) continue;
+#endif
+        QProcess probe;
+        probe.start(python, {"--version"});
+        if (!probe.waitForStarted(2000) || !probe.waitForFinished(5000)) {
+            probe.kill();
+            probe.waitForFinished();
+            continue;
+        }
+        const QString output = QString::fromLocal8Bit(
+            probe.readAllStandardOutput() + probe.readAllStandardError());
+        const auto match =
+            QRegularExpression(QStringLiteral("Python\\s+(\\d+)\\.(\\d+)")).match(output);
+        if (!match.hasMatch()) continue;
+        if (match.captured(1).toInt() > 3 ||
+            (match.captured(1).toInt() == 3 && match.captured(2).toInt() >= 11)) {
+            cached = QFileInfo(python).absoluteFilePath();
+            break;
+        }
+    }
+    return cached;
+}
+
+PatchDescription& patchDescription(const QString& console) {
+    static std::map<QString, PatchDescription> cache;
+    auto found = cache.find(console);
+    if (found != cache.end()) return found->second;
+    PatchDescription& description = cache[console];
+
+    const QString script = supportRoot() + (console == "SNES"
+        ? "/scripts/build_snes.py" : "/scripts/build_genesis.py");
+    const QString python = patchDescriptionPython();
+    if (python.isEmpty() || !QFileInfo::exists(script)) return description;
+
+    QStringList arguments{script, "--describe"};
+    if (console == "SNES") {
+#ifdef RR_SNESRECOMP_REF
+        arguments << "--framework-ref" << QStringLiteral(RR_SNESRECOMP_REF);
+#endif
+    } else {
+#ifdef RR_SEGAGENESISRECOMP_REF
+        arguments << "--engine-ref" << QStringLiteral(RR_SEGAGENESISRECOMP_REF);
+#endif
+    }
+    /* This runs on the UI thread, so it must never block on a hung child.
+     * `--describe` imports the helper and reads its own source: tens of
+     * milliseconds, and it does not touch a ROM. A helper that somehow does not
+     * finish in a second and a half is treated as "no information" and the
+     * caller falls back to the console-wide revision, which is the old
+     * behaviour. */
+    QProcess process;
+    process.setProcessChannelMode(QProcess::SeparateChannels);
+    process.start(python, arguments);
+    if (!process.waitForStarted(5000)) return description;
+    if (!process.waitForFinished(1500)) {
+        process.kill();
+        process.waitForFinished(500);
+        return description;
+    }
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+        return description;
+    const QJsonObject payload =
+        QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+    const QJsonObject games = payload.value("games").toObject();
+    if (games.isEmpty()) return description;
+    // Copies, not two temporaries: `payload.value(...).toArray()` returns a
+    // value whose iterators die at the end of the full expression.
+    const QJsonArray patches = payload.value("patches").toArray();
+    for (const QJsonValue& patch : patches) {
+        const QJsonObject object = patch.toObject();
+        description.labels[object.value("name").toString()] =
+            object.value("label").toString();
+    }
+    for (auto game = games.begin(); game != games.end(); ++game) {
+        const QJsonObject object = game.value().toObject();
+        description.fingerprints[game.key()] = object.value("fingerprint").toString();
+        std::map<QString, QString>& identities = description.identities[game.key()];
+        const QJsonObject applied = object.value("patches").toObject();
+        for (auto patch = applied.begin(); patch != applied.end(); ++patch)
+            identities[patch.key()] = patch.value().toString();
+    }
+    description.available = !description.fingerprints.empty();
+    return description;
+}
+
+/* The identity of everything this title's native build contains.
+ *
+ * SNES and Genesis answer with the helper's fingerprint. NES has no patch
+ * script -- its steps are C++ compiled into the launcher -- so it answers from
+ * src/runner_patch_scope.cpp, which carries the same per-title table and the
+ * same promise: a step scoped to one title retires that title alone. */
+QString patchFingerprintFor(const rr::Game& game) {
+    if (game.console == "SNES" || game.console == "Genesis") {
+        const PatchDescription& description = patchDescription(game.console);
+        if (description.available) {
+            const auto found = description.fingerprints.find(qs(game.title));
+            if (found != description.fingerprints.end() && !found->second.isEmpty())
+                return found->second;
+        }
+        // No description: fall back to the console-wide revision, which is
+        // what keyed this build before per-title scopes existed.
+        return game.console == "SNES" ? snesPatchRevision() : genesisPatchRevision();
+    }
+    return QString::fromStdString(
+        rr::runnerPatchFingerprint(game.title.toStdString(), kNesRunnerBuildVersion));
+}
+
+/* Which patches moved, in words, for the UPDATE message. Empty when the reason
+ * is not patch-level (a launcher update, a missing build), so callers can fall
+ * back to the revision text rather than claim a patch changed when none did. */
+QStringList patchRebuildReasons(const rr::Game& game) {
+    const QStringList recorded = buildPatchIdentities(game);
+    if (recorded.isEmpty()) return {};
+    QStringList reasons;
+    if (game.console == "SNES" || game.console == "Genesis") {
+        const PatchDescription& description = patchDescription(game.console);
+        if (!description.available) return {};
+        const auto found = description.identities.find(qs(game.title));
+        if (found == description.identities.end()) return {};
+        for (const auto& [name, identity] : found->second) {
+            const QString entry = name + QStringLiteral("=") + identity;
+            if (!recorded.contains(entry)) {
+                const auto label = description.labels.find(name);
+                reasons << (label != description.labels.end() && !label->second.isEmpty()
+                                ? label->second : name);
+            }
+        }
+        return reasons;
+    }
+    // NES: the recorded list is the runner's own "name=identity" pairs.
+    std::vector<std::string> previous;
+    for (const QString& entry : recorded) previous.push_back(entry.toStdString());
+    for (const std::string& name :
+         rr::runnerPatchChangedSteps(game.title.toStdString(),
+                                     kNesRunnerBuildVersion, previous)) {
+        reasons << QString::fromStdString(name);
+    }
+    return reasons;
+}
+
+/* What a build recorded, so the next launcher run can say what moved.
+ *
+ * Recorded per game rather than derived: the point is to compare against the
+ * inputs of the build that *happened*, not the ones this launcher would use
+ * now. An empty list means the build predates per-title scopes, which is why
+ * callers treat it as "no patch-level reason available". */
+QStringList buildPatchIdentities(const rr::Game& game) {
+    return QString::fromStdString(game.buildPatchIdentities)
+        .split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+/* The identities a build just recorded, as the newline-separated string the
+ * library stores. Taken from the helper's own result when it reported them --
+ * that is the build that actually happened -- and otherwise from this
+ * launcher's table, which is the best available answer for a helper too old to
+ * report. */
+QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult) {
+    const QJsonObject reported =
+        helperResult.value("patch_identities").toObject();
+    QStringList lines;
+    if (!reported.isEmpty()) {
+        auto names = reported.keys();
+        names.sort();
+        for (const QString& name : names)
+            lines << name + QStringLiteral("=") + reported.value(name).toString();
+        return lines.join(QLatin1Char('\n'));
+    }
+    if (game.console == "SNES" || game.console == "Genesis") {
+        const PatchDescription& description = patchDescription(game.console);
+        const auto found = description.identities.find(qs(game.title));
+        if (found != description.identities.end()) {
+            for (const auto& [name, identity] : found->second)
+                lines << name + QStringLiteral("=") + identity;
+            return lines.join(QLatin1Char('\n'));
+        }
+        return QString();
+    }
+    for (const std::string& entry :
+         rr::runnerPatchIdentities(game.title.toStdString(), kNesRunnerBuildVersion)) {
+        lines << QString::fromStdString(entry);
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+QString baseBuildFlavorFor(const rr::Game& game) {
     if (game.console == "SNES") {
         // Keyed to the framework pin *and* the runtime compatibility patch that
         // scripts/build_snes.py applies on top of it. Bumping the patch
@@ -1327,12 +1567,28 @@ QString buildFlavorFor(const rr::Game& game) {
 #else
         const QString frameworkRef = QStringLiteral("80a41241e39bfffd384506fbe7ca65b386e03050");
 #endif
-        return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2").arg(frameworkRef, snesPatchRevision());
+        /* Keyed to the patch fingerprint, not the console-wide revision: a fix
+         * scoped to one title no longer retires the other twenty-four. The
+         * fingerprint covers the framework pin, every patch that applies to
+         * this title, and the revision of each, so a CORE change still moves
+         * every SNES game. See scripts/patch_scope.py. */
+        const QString fingerprint = patchFingerprintFor(game);
+        return QStringLiteral("snesrecomp-%1-generic-frame-v1-%2")
+            .arg(frameworkRef, fingerprint);
     }
     if (game.console == "Genesis") {
         const QString engineRef = genesisEngineRefFor(QString::fromStdString(game.title));
-        return QStringLiteral("genesisrecomp-%1-sonic-v1-%2").arg(engineRef, genesisPatchRevision());
+        /* Per-title fingerprint, as for SNES: a staging change for Sonic 2 no
+         * longer retires Sonic 3 & Knuckles. */
+        return QStringLiteral("genesisrecomp-%1-sonic-v1-%2")
+            .arg(engineRef, patchFingerprintFor(game));
     }
+    /* These per-title branches predate per-title patch scopes and only name the
+     * player module a title gets; `patchFingerprintFor` is what decides whether
+     * a build is current. Several name titles `src/rom_catalog.cpp` does not
+     * accept (Metroid, Excitebike, ...), so they can never match -- harmless,
+     * and left in place rather than pruned in the same change that introduces
+     * the scopes. */
     if (game.title == "Pac-Man") return QStringLiteral("pacman-autostart-v1-audio-v2-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
     if (game.title == "Dr. Mario") return QStringLiteral("dr-mario-autostart-v1-audio-v2-window-v1-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
     if (game.title == "Super Mario Bros.") return QStringLiteral("smb-autostart-v1-world-select-v1-audio-v2-window-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
@@ -1353,6 +1609,24 @@ QString buildFlavorFor(const rr::Game& game) {
     if (game.title == "Mega Man 6") return QStringLiteral("megaman6-stage-select-v2-audio-v2-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-stage-overlay-v1-sigpipe-v1-savestate-gate-v1");
     return QStringLiteral("runner-audio-v2-visual-hold-v1-full-pause-v1-bgpad-v1-input-passthrough-v4-rewind-tcp-v1-tetris-overlay-v1-sigpipe-v1-savestate-gate-v1");
 }
+
+/* The flavour a NES build is keyed to: the per-title NES module chain plus the
+ * runner patch fingerprint from src/runner_patch_scope.cpp.
+ *
+ * The chain below still names the per-title player modules, because it is what
+ * says "this title gets Super Mario Bros.' startup schedule". The fingerprint is
+ * what moves when one of those modules changes: it covers each step's declared
+ * revision and only the steps that reach this title, so a Punch-Out!! change
+ * retires Punch-Out!! and leaves the other NES builds alone.
+ *
+ * The launcher version and the launcher's own source stay in the stamp, not the
+ * flavour, so a launcher-only update does not force a re-cycle of every NES
+ * game -- nativeBuildStampFor already catches a changed launcher. */
+QString buildFlavorFor(const rr::Game& game) {
+    const QString base = baseBuildFlavorFor(game);
+    if (game.console == "SNES" || game.console == "Genesis") return base;
+    return base + QStringLiteral("-patches-") + patchFingerprintFor(game);
+}
 /* A native build belongs to the inputs that produced it, and the flavour alone
  * does not name all of them. `buildFlavorFor` covers the ROM-specific
  * generation choices plus the framework pin and its runtime patch revision, so
@@ -1360,6 +1634,12 @@ QString buildFlavorFor(const rr::Game& game) {
  * `scripts/build_snes.py` (the hosted modules, the level tables, the analysis
  * flags) or about `scripts/build_bnes.py`, and it cannot: those change without
  * anyone remembering to bump a revision string. This digest closes that gap.
+ *
+ * Since per-title patch scopes, the flavour no longer carries the console-wide
+ * SNES or Genesis revision -- a per-game fingerprint does, so a patch scoped to
+ * one title does not retire its siblings. The digest below is unchanged and
+ * still covers the whole script and the launcher version, which is why the
+ * code-only page is still right: a stale binary must never launch silently.
  *
  * It is deliberately the *launcher version too*. An update that changes how a
  * game is launched without changing how it is built does not need a rebuild,
@@ -1370,7 +1650,6 @@ QString buildFlavorFor(const rr::Game& game) {
  * a whole round of reports.
  *
  * Every place that used to compare `buildFlavor` alone asks this instead. */
-inline constexpr int kNesRunnerBuildVersion = 28;
 inline constexpr int kMaxSimultaneousBuilds = 8;
 
 QString snesPatchVersionNumber() {
@@ -1408,6 +1687,17 @@ QString nativeBuildStampFor(const rr::Game& game) {
     return QString::fromLatin1(digest.result().toHex().left(16));
 }
 bool nativeBuildVersionMatches(const rr::Game& game) {
+    /* SNES and Genesis: the flavour is the authority, because it carries the
+     * per-title patch fingerprint. Comparing the console-wide revision here as
+     * well would put the old behaviour straight back -- bumping
+     * `_FRAMEWORK_PATCH_REVISION` moves every SNES title's "required version",
+     * so a fix scoped to one game would still retire all twenty-five. The
+     * revision stays for display and for the helper/launcher match check.
+     *
+     * NES keeps the numeric gate: `kNesRunnerBuildVersion` is the deliberate
+     * whole-console lever, and a player-scoped step changes that title's
+     * flavour without touching it. */
+    if (game.console == "SNES" || game.console == "Genesis") return true;
     return game.buildVersion == ss(requiredRunnerVersionFor(game));
 }
 // Allow launching whenever the built runner's version and flavor match what
@@ -6250,8 +6540,14 @@ private:
         }
         if (!nativeBuildIsCurrent(game)) {
             const QString builtVer = game.buildVersion.empty() ? QStringLiteral("older build") : qs(game.buildVersion);
-            refuseLaunch(QString("Native build needs update (%1; Retro Roulette requires %2). Use UPDATE beside this ROM in the launcher.")
-                .arg(builtVer, requiredRunnerVersionFor(game)));
+            /* Name the patches that moved when we can: "the APU port ring
+             * changed" is actionable, "requires v74" is not. */
+            const QStringList reasons = patchRebuildReasons(game);
+            refuseLaunch(reasons.isEmpty()
+                ? QString("Native build needs update (%1; Retro Roulette requires %2). Use UPDATE beside this ROM in the launcher.")
+                    .arg(builtVer, requiredRunnerVersionFor(game))
+                : QString("Native build needs update (%1; changed: %2). Use UPDATE beside this ROM in the launcher.")
+                    .arg(builtVer, reasons.join(QStringLiteral(", "))));
             return;
         }
         QString mappingError;
@@ -8715,6 +9011,7 @@ private:
             game.romSha1 = ss(hashes->sha1);
             game.buildFlavor = ss(map.value("buildFlavor", QStringLiteral("legacy")).toString());
             game.buildStamp = ss(map.value("buildStamp").toString());
+            game.buildPatchIdentities = ss(map.value("buildPatchIdentities").toString());
             game.buildVersion = ss(map.value("buildVersion").toString());
             // Keep previously built executables so outdated builds surface as
             // UPDATE in the library instead of losing track of existing binaries.
@@ -8736,6 +9033,7 @@ private:
             map.insert("rom", qs(game.romPath)); map.insert("native", qs(game.executablePath));
             map.insert("buildFlavor", qs(game.buildFlavor));
             map.insert("buildStamp", qs(game.buildStamp));
+            map.insert("buildPatchIdentities", qs(game.buildPatchIdentities));
             map.insert("buildVersion", qs(game.buildVersion));
             entries.push_back(map);
         }
@@ -10868,11 +11166,19 @@ private:
                  * patch than this launcher keys its build flavour to: it would
                  * show up as current and run code that predates this release. */
                 const QString appliedPatch = result.value("framework_patch").toString();
-                if (appliedPatch != snesPatchRevision()) {
+                const QString appliedFingerprint = result.value("patch_fingerprint").toString();
+                if (appliedPatch != snesPatchRevision() ||
+                    (!appliedFingerprint.isEmpty() &&
+                     appliedFingerprint != patchFingerprintFor(*game))) {
                     const QString message = QString(
                         "The SNES build helper applied runtime patch %1, but this launcher expects %2. "
                         "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
-                        .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch, snesPatchRevision());
+                        .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch,
+                             snesPatchRevision()) +
+                        (appliedFingerprint.isEmpty() || appliedFingerprint == patchFingerprintFor(*game)
+                             ? QString()
+                             : QString(" Its per-title patch fingerprint was %1, this launcher expects %2.")
+                                   .arg(appliedFingerprint, patchFingerprintFor(*game)));
                     manager->finishTab(tabId, false, message);
                     completeOnce(false, message);
                     return;
@@ -10880,6 +11186,7 @@ private:
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
+                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();
@@ -11033,9 +11340,25 @@ private:
                     completeOnce(false, message);
                     return;
                 }
+                /* Same guard as SNES, for the same reason: a helper too old to
+                 * know this launcher's patch scopes would record a build that
+                 * shows as current while running code from before the fix. */
+                const QString appliedFingerprint = result.value("patch_fingerprint").toString();
+                if (!appliedFingerprint.isEmpty() &&
+                    appliedFingerprint != patchFingerprintFor(*builtGame)) {
+                    const QString message = QString(
+                        "The Genesis build helper reported per-title patch fingerprint %1, but this "
+                        "launcher expects %2. Reinstall or update Retro Roulette so its bundled "
+                        "scripts and binary match, then build again.")
+                        .arg(appliedFingerprint, patchFingerprintFor(*builtGame));
+                    manager->finishTab(tabId, false, message);
+                    completeOnce(false, message);
+                    return;
+                }
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
+                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();
@@ -11399,6 +11722,7 @@ private:
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
+                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();

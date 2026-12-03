@@ -108,6 +108,7 @@ add_executable(retro-roulette
   src/rom_patch.cpp
   src/rom_patch.hpp
   src/runner_audio_patch.cpp
+  src/runner_patch_scope.cpp
   src/runner_audio_patch.hpp
   src/runner_rewind_patch.cpp
   src/runner_rewind_patch.hpp
@@ -150,7 +151,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/invincibility.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/invincibility.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_patch_scope.cpp src/runner_patch_scope.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   if(MSVC)
@@ -172,6 +173,10 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/super_bomberman_host_state_test.py)
     add_test(NAME arcade-snes-host-state
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/arcade_snes_host_state_test.py)
+    # Per-title patch scopes: the property is that editing one title's patch
+    # does not retire another title's build, and that a CORE patch still does.
+    add_test(NAME patch-scopes
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/patch_scope_test.py)
   endif()
 endif()
 
@@ -237,4 +242,4 @@ foreach(_genesis_game_spec
     PATTERN "*.smd" EXCLUDE
   )
 endforeach()
-install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
+install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/patch_scope.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
