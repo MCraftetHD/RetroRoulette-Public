@@ -214,7 +214,7 @@ def configure_rust_build_environment(env: dict[str, str]) -> None:
 # button back into BUILD NATIVE instead of launching a binary built before the
 # fix. The helper also reports the revision it actually applied so the launcher
 # can refuse to record a build made by a mismatched script.
-_FRAMEWORK_PATCH_REVISION = "rr-hosted-aot-invinc-71"
+_FRAMEWORK_PATCH_REVISION = "rr-spc-lost-72"
 
 
 def patch_framework_wai_unwind(framework: pathlib.Path) -> None:
@@ -6139,6 +6139,105 @@ void apu_cycle(Apu* apu) {
         """    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
     g_rr_spc_ops++;
     rr_spc_pc_note(apu->spc->pc);
+    rr_spc_lost_note(apu);
+""",
+    )
+
+    # ── rr-spc-lost-72: name the instruction that loses the SPC ─────────────
+    #
+    # rr-interrupt-slice-10 answers where the SPC is at a stall checkpoint, and
+    # for DKC3 that answer is unmistakable but incomplete: at the checkpoint the
+    # SPC is at $FFDB with $FFD0..$FFFA and $0000..$0042 all zeros, i.e. it is
+    # sliding through a field of NOPs in a region its own driver cannot occupy
+    # ($FFC0..$FFFF belongs to the IPL ROM, and romReadable is false there, so
+    # the area reads back as whatever RAM holds; zero page is data). The guest
+    # meanwhile spins at $B28489 on $2140 waiting for a token (`EC 40 21 D0 FB`
+    # = CPX $2140 / BNE), the latch still carries the previous byte ($E9), and
+    # not one SPC port read or write happens again. So the transfer was not
+    # slow and the handshake was not desynchronised -- the driver was executed
+    # off its own code and never came back.
+    #
+    # A PC sample cannot say which instruction did that: by the time anyone
+    # looks, the ring of distinct PCs has already been overwritten by the NOP
+    # slide. Keep the last 32 EXECUTED instructions -- address, opcode byte and
+    # the register file after it -- and print that history once, at the moment
+    # control first reaches a region no loaded driver can own. The last entry
+    # that is still inside the driver is the instruction that lost the PC, and
+    # its operands (a JMP [$nnnn+X], an indirect branch through a zeroed
+    # pointer, a RTS from a stack that was never pushed to) say why.
+    #
+    # Four reports per run: a title that loses the SPC once at boot and again
+    # per upload needs each entry named, not the same one reproduced.
+    replace_once(
+        "runner/src/snes/apu.c",
+        """static void rr_spc_pc_note(uint16_t pc) {
+  if (pc == s_rr_spc_pc_last) return;
+""",
+        """/* Retro Roulette (rr-spc-lost-72): the last 32 executed SPC instructions.
+ * Recorded before the ring of distinct PCs above can be overwritten by a NOP
+ * slide, so the instruction that lost control is still in it when the loss is
+ * noticed. */
+#define RR_SPC_LOST_RING 32u
+typedef struct {
+  uint16_t op_pc;
+  uint8_t op;
+  uint8_t a, x, y, sp;
+} RrSpcStep;
+static RrSpcStep s_rr_spc_lost[RR_SPC_LOST_RING];
+static unsigned s_rr_spc_lost_n;
+/* Set once the core has executed code that a loaded driver owns. Until then a
+ * low PC is the IPL ROM doing its job, not a crash. */
+static int s_rr_spc_lost_driver_seen;
+static unsigned s_rr_spc_lost_reports;
+
+static void rr_spc_lost_note(Apu *apu) {
+  const Spc *spc = apu->spc;
+  if (!spc) return;
+  {
+    RrSpcStep *s = &s_rr_spc_lost[s_rr_spc_lost_n++ % RR_SPC_LOST_RING];
+    s->op_pc = spc->opPc;
+    s->op = spc->op;
+    s->a = spc->a;
+    s->x = spc->x;
+    s->y = spc->y;
+    s->sp = spc->sp;
+  }
+  /* Above $0200 and below $FFC0 is where every loaded driver keeps its code.
+   * Seeing it there once means a driver is running, which is what makes a
+   * later low or IPL-window PC a loss rather than a boot. */
+  if (spc->opPc >= 0x0200u && spc->opPc < 0xffc0u) s_rr_spc_lost_driver_seen = 1;
+  if (!s_rr_spc_lost_driver_seen || apu->romReadable) return;
+  /* romReadable is false, so the IPL ROM is unmapped: neither zero page
+   * ($0000..$00FF, this driver's variables) nor the IPL window
+   * ($FFC0..$FFFF) can hold driver code. Either is lost control. */
+  if (spc->pc >= 0x0100u && spc->pc < 0xffc0u) return;
+  if (s_rr_spc_lost_reports >= 4u) return;
+  ++s_rr_spc_lost_reports;
+  {
+    unsigned i;
+    const unsigned n = s_rr_spc_lost_n < RR_SPC_LOST_RING
+        ? s_rr_spc_lost_n : RR_SPC_LOST_RING;
+    fprintf(stderr,
+            \"[spc_lost] #%u pc=$%04X from=$%04X op=$%02X a=%02X x=%02X y=%02X \"
+            \"sp=%02X clk=%llu romReadable=%d\\n\",
+            s_rr_spc_lost_reports, (unsigned)spc->pc, (unsigned)spc->opPc,
+            (unsigned)spc->op, (unsigned)spc->a, (unsigned)spc->x,
+            (unsigned)spc->y, (unsigned)spc->sp,
+            (unsigned long long)apu->portClock, apu->romReadable ? 1 : 0);
+    for (i = 0; i < n; i++) {
+      const RrSpcStep *s =
+          &s_rr_spc_lost[(s_rr_spc_lost_n - n + i) % RR_SPC_LOST_RING];
+      fprintf(stderr,
+              \"[spc_lost]   $%04X %02X a=%02X x=%02X y=%02X sp=%02X\\n\",
+              (unsigned)s->op_pc, (unsigned)s->op, (unsigned)s->a,
+              (unsigned)s->x, (unsigned)s->y, (unsigned)s->sp);
+    }
+    fflush(stderr);
+  }
+}
+
+static void rr_spc_pc_note(uint16_t pc) {
+  if (pc == s_rr_spc_pc_last) return;
 """,
     )
 
