@@ -457,6 +457,19 @@ def configure_console_encoding() -> None:
                 pass
 
 
+def build_jobs() -> str:
+    """How many compilation jobs a native build gets.
+
+    Shared rule with build_snes.py: size to the machine, capped so a many-core
+    box does not run out of memory. RR_BUILD_JOBS overrides. This used to cap at
+    8 here and hardcode 2 in the SNES helper.
+    """
+    requested = os.environ.get("RR_BUILD_JOBS", "").strip()
+    if requested.isdigit() and int(requested) > 0:
+        return requested
+    return str(max(2, min(os.cpu_count() or 2, 16)))
+
+
 def emit(message: str) -> None:
     print(message, flush=True)
 
@@ -1419,7 +1432,7 @@ def main() -> int:
         }
     else:
         target = config["target"]
-        jobs = str(max(2, min(os.cpu_count() or 2, 8)))
+        jobs = build_jobs()
         run([cmake, "--build", tool_path(build_root), "--config", "Release", "--target", target, "--parallel", jobs], staged_root)
         exe_name = target + (".exe" if os.name == "nt" else "")
         candidates = [

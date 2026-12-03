@@ -19,6 +19,8 @@ import json
 import pathlib
 import shutil
 import tempfile
+import threading
+import time
 import subprocess
 import sys
 import unittest
@@ -672,6 +674,103 @@ class SourceAssertionTests(unittest.TestCase):
                            "the negative-assertion scanner found almost "
                            "nothing; the pattern in core_test.cpp probably "
                            "changed shape")
+
+class FrameworkCacheTests(unittest.TestCase):
+    """The patched framework is shared, and sharing it must stay safe.
+
+    `writable_framework` copies 483 files and applies thirty-odd textual
+    patches. Every one of those patches takes the framework path and nothing
+    else, so the result is identical for every title on the console -- which is
+    why the cache moved out of each per-build directory and one copy now serves
+    the console.
+
+    The first version of that change released its lock before the copy, so six
+    builds starting together all wrote the same `.copying` directory and five
+    died with FileExistsError. These tests exist because that was found by
+    running concurrent builds, not by reading the diff.
+    """
+
+    ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+    def _module(self):
+        import importlib.util  # noqa: PLC0415
+
+        spec = importlib.util.spec_from_file_location(
+            "build_snes_under_test", self.ROOT / "scripts" / "build_snes.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(self.ROOT / "scripts"))
+        spec.loader.exec_module(module)
+        return module
+
+    def test_cache_key_is_stable_and_tracks_the_source(self):
+        module = self._module()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp) / "src"
+            (src / "runner").mkdir(parents=True)
+            (src / "runner" / "a.c").write_text("int a;", encoding="utf-8")
+            (src / ".git").mkdir()
+            (src / ".git" / "junk").write_text("x", encoding="utf-8")
+
+            first = module._framework_cache_key(src, "ref1")
+            self.assertEqual(first, module._framework_cache_key(src, "ref1"),
+                             "the key must be stable or every build recopies")
+            self.assertNotEqual(first, module._framework_cache_key(src, "ref2"),
+                                "a different engine pin must invalidate")
+            (src / "runner" / "a.c").write_text("int aaaa;", encoding="utf-8")
+            self.assertNotEqual(first, module._framework_cache_key(src, "ref1"),
+                                "an edited framework must invalidate")
+            after_edit = module._framework_cache_key(src, "ref1")
+            (src / ".git" / "junk").write_text("changed", encoding="utf-8")
+            self.assertEqual(after_edit, module._framework_cache_key(src, "ref1"),
+                             "ignored directories must not move the key")
+
+    def test_the_lock_covers_the_copy_and_recovers_from_a_stale_holder(self):
+        module = self._module()
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = pathlib.Path(tmp) / "fw.lock"
+            with module._framework_cache_lock(lock):
+                self.assertTrue(lock.exists(), "the lock must exist while held")
+            self.assertFalse(lock.exists(), "the lock must be released")
+            # A launcher killed mid-build leaves the directory behind.
+            lock.mkdir()
+            started = time.monotonic()
+            with module._framework_cache_lock(lock, timeout=0.3):
+                pass
+            self.assertFalse(lock.exists())
+            self.assertLess(time.monotonic() - started, 30.0,
+                            "a stale lock must be broken, not waited on forever")
+
+    def test_concurrent_builds_share_one_cache(self):
+        """Six builders, one cache directory, one resulting tree."""
+        module = self._module()
+        source = self.ROOT / "third_party" / "snesrecomp"
+        if not (source / "runner" / "runner.cmake").is_file():
+            self.skipTest("snesrecomp submodule is not checked out")
+
+        def build(cache):
+            return str(module.writable_framework(source, cache, "ref"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = pathlib.Path(tmp) / "fw"
+            results = []
+            errors = []
+            def worker():
+                try:
+                    results.append(build(cache))
+                except Exception as exc:  # noqa: BLE001 - reported below
+                    errors.append(exc)
+            threads = [threading.Thread(target=worker) for _ in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(errors, [],
+                             "concurrent builders must not fight over the cache")
+            self.assertEqual(len(set(results)), 1,
+                             "every builder must end up with the same tree")
+            self.assertFalse(cache.with_name(cache.name + ".copying").exists())
+            self.assertFalse(cache.with_name(cache.name + ".lock").exists())
+
 
 class WizardPythonTests(unittest.TestCase):
     """The wizard must be told which Python to use, not left to detect one.

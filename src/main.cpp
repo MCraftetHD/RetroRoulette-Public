@@ -85,6 +85,7 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTabBar>
+#include <QThread>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QToolButton>
@@ -327,6 +328,21 @@ QString appDataRoot() {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(path);
     return path;
+}
+/* Compilation jobs for a native build.
+ *
+ * The NES path pinned this to "2" and the SNES helper did the same, so a
+ * sixteen-core machine compiled with two jobs and a full-console rebuild took
+ * as long as the slowest game. The helpers now size to the CPU as well; this is
+ * the same rule, and RR_BUILD_JOBS overrides it everywhere for a box that would
+ * rather not swap. Capped at 16 because past that the link step, not the
+ * compile, is what dominates. */
+QString nativeBuildJobs() {
+    bool ok = false;
+    const int requested = qEnvironmentVariable("RR_BUILD_JOBS").trimmed().toInt(&ok);
+    if (ok && requested > 0) return QString::number(requested);
+    const int cores = QThread::idealThreadCount();
+    return QString::number(qBound(2, cores, 16));
 }
 QString nesrecompRoot() {
     QStringList candidates;
@@ -11226,7 +11242,12 @@ private:
             "--rom", qs(game->romPath),
             "--projects-root", buildDir,
             "--framework-root", framework,
-            "--framework-cache", buildDir + "/framework",
+            /* One cache for the console, not one per build. The patched
+             * framework is identical for every title -- the patches take the
+             * framework path and nothing else -- so a per-build cache made each
+             * title re-copy 483 files and re-apply thirty-odd patches. That
+             * copy was a large share of a full-console rebuild. */
+            "--framework-cache", appDataRoot() + "/framework-cache/snes",
 #ifdef RR_SNESRECOMP_REF
             "--framework-ref", QStringLiteral(RR_SNESRECOMP_REF),
 #else
@@ -11723,7 +11744,11 @@ private:
                     }
                     *buildPhase = true;
                     manager->appendOutput(tabId, QStringLiteral("\nConfigure succeeded; compiling the native game now…\n"));
-                    process->start(cmake, {"--build", buildDir, "--config", "Release", "--parallel", "2"});
+                    /* Sized to the machine: this was pinned to 2, which left
+                     * every NES native build using a fraction of the cores it
+                     * had. RR_BUILD_JOBS overrides for a low-memory box. */
+                    process->start(cmake, {"--build", buildDir, "--config", "Release",
+                                           "--parallel", nativeBuildJobs()});
                     return;
                 }
                 if (!ok) {

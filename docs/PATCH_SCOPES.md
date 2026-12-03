@@ -177,3 +177,34 @@ Bash is MSYS and parses a backslash path as escapes). The wizard keeps its
 
 This is independent of per-title scoping -- the wizard lives in the pinned
 submodule, which the scoping work never touched.
+
+## Build cost: three things that were serialised for no reason
+
+Per-title scopes changed *which* builds run. They did nothing about how long one
+build takes, and a full-console rebuild still did a lot of avoidable work.
+
+**The patched framework is now shared per console.** It used to be cached inside
+each build directory (`<buildDir>/framework`), so all twenty-five SNES titles
+each copied 483 files and re-applied thirty-odd textual patches to produce a
+tree that came out byte-identical every time — every patch takes the framework
+path and nothing else. It now lives in `appDataRoot()/framework-cache/snes`.
+
+The cache key is the source tree's mtimes and sizes, the engine pin, the patch
+revision, **and a digest of every patch function's own source**. That last part
+is what makes a warm cache safe: an edit inside a patch function changes the
+revision string only when somebody remembers to bump it, and this catches the
+case where they don't. Measured on this repo: cold 0.40 s, warm 0.055 s.
+
+**Concurrent builds share one cache safely.** Several titles may start at once.
+The first version of this change released its lock before doing the copy, so six
+builds all wrote the same `.copying` directory and five died with
+`FileExistsError` — found by running concurrent builds, not by reading the diff.
+`_framework_cache_lock` now holds across the copy and the rename, uses `mkdir`
+for atomicity on Windows as well as POSIX, and breaks a lock left behind by a
+killed launcher instead of waiting on it forever.
+
+**Compilation now uses the machine.** The SNES helper passed `--parallel 2` and
+the launcher did the same for NES, so a sixteen-core box compiled with two jobs.
+All three consoles now use one rule (`build_jobs()` in the helpers,
+`nativeBuildJobs()` in the launcher): `min(max(2, cores), 16)`, overridable with
+`RR_BUILD_JOBS`.
