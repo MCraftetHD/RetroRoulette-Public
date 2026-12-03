@@ -59,6 +59,8 @@ private:
     int costFor(const QString& action) const;
     /* The streamer's reward name for an action, or the catalogue name. */
     QString titleFor(const QString& action) const;
+    /* Remember which reward an action owns, so a rename updates it in place. */
+    void rememberRewardId(const QString& action, const QString& rewardId);
     void openEventSub(const QUrl& url = QUrl());
     void handleEventSubMessage(QWebSocket* socket, const QString& message);
     void reportSubscriptionState();
@@ -97,6 +99,8 @@ private:
     QString status_ = "Not connected";
     QString overlayHost_ = "127.0.0.1";
     quint16 overlayPort_ = 0;
+    /* Reward ids already assigned to an effect during this setup pass. */
+    QSet<QString> claimedRewardIds_;
     QHash<QString, int> costs_;
     /* Streamer-chosen reward names, keyed by action. Missing means use the
      * catalogue title. */

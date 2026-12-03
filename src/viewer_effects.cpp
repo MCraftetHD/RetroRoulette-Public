@@ -33,9 +33,9 @@ QVector<ViewerEffect> buildCatalogue()
 
     /* The duration is the streamer's, not the viewer's: the reward does not
      * prompt for input, so a redemption is always the amount configured in
-     * settings. `takesViewerInput` stays in the struct because the redemption
-     * path still validates and refuses text if a streamer's own reward happens
-     * to carry some, but no Retro Roulette reward asks for it. */
+     * settings. `takesViewerInput` stays in the struct so the field can be
+     * asserted false for every entry, but no Retro Roulette reward asks for
+     * input and the redemption path ignores any that arrives. */
     list.push_back({QStringLiteral("rewind"),
                     QStringLiteral("Rewind"),
                     QStringLiteral("Rewind the current game."),

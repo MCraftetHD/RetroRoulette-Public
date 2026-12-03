@@ -7,6 +7,7 @@
 #include <QJsonParseError>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QWebSocketProtocol>
@@ -137,6 +138,14 @@ void TwitchIntegration::connectAccount(const QString& clientId, const QHash<QStr
     enabled_ = enabled;
     bitsActions_ = bitsActions;
     titles_ = titles;
+    /* Reward ids survive a restart so a rename updates its own reward instead
+     * of creating a second one beside it. Keyed by action, which is stable. */
+    rewardIdByAction_.clear();
+    QSettings settings;
+    for (const auto& effect : rr::viewerEffects()) {
+        const QString saved = settings.value(QStringLiteral("twitch/%1.rewardId").arg(effect.action)).toString();
+        if (!saved.isEmpty()) rewardIdByAction_.insert(effect.action, saved);
+    }
     disconnecting_ = false;
     startAuthorization();
 }
@@ -174,6 +183,26 @@ int TwitchIntegration::costFor(const QString& action) const {
     const auto* effect = rr::findViewerEffect(action);
     const int fallback = effect ? effect->defaultCost : 1000;
     return qBound(1, configured > 0 ? configured : fallback, 1000000);
+}
+
+/* Record the reward an action owns, in memory and in settings so the next run
+ * can update it rather than creating a duplicate after a rename. */
+void TwitchIntegration::rememberRewardId(const QString& action, const QString& rewardId) {
+    if (action.isEmpty()) return;
+    if (rewardId.isEmpty()) {
+        /* Forget, rather than storing an empty id that the next run would load
+         * and then fail to PATCH. */
+        rewardIdByAction_.remove(action);
+        QSettings settings;
+        settings.remove(QStringLiteral("twitch/%1.rewardId").arg(action));
+        return;
+    }
+    rewardIdByAction_.insert(action, rewardId);
+    /* Claim it too: a reward created during this pass must not be adopted by a
+     * later effect that happens to share its title. */
+    claimedRewardIds_.insert(rewardId);
+    QSettings settings;
+    settings.setValue(QStringLiteral("twitch/%1.rewardId").arg(action), rewardId);
 }
 
 /* The reward name the streamer chose, clamped to what Twitch accepts: a
@@ -371,9 +400,35 @@ void TwitchIntegration::loadOrCreateRewards() {
             return;
         }
         const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
+        QSet<QString> liveIds;
         for (const auto& value : data) {
             const auto reward = value.toObject();
-            existingRewards_.insert(reward.value("title").toString(), reward.value("id").toString());
+            const QString id = reward.value("id").toString();
+            existingRewards_.insert(reward.value("title").toString(), id);
+            liveIds.insert(id);
+        }
+        /* A saved id that is no longer in the channel means the reward was
+         * deleted in the Twitch dashboard. Keeping it would make every run try
+         * to PATCH a reward that no longer exists and never recreate it. */
+        for (auto it = rewardIdByAction_.begin(); it != rewardIdByAction_.end();) {
+            if (liveIds.contains(it.value())) { ++it; continue; }
+            QSettings settings;
+            settings.remove(QStringLiteral("twitch/%1.rewardId").arg(it.key()));
+            it = rewardIdByAction_.erase(it);
+        }
+        /* Adopt rewards that already carry a default name -- an existing channel
+         * from before names were editable owns them, and adopting by title is
+         * how the earlier version found them. */
+        for (const auto& effect : rr::viewerEffects()) {
+            if (rewardIdByAction_.contains(effect.action)) continue;
+            const QString byTitle = existingRewards_.value(effect.title);
+            if (!byTitle.isEmpty()) rememberRewardId(effect.action, byTitle);
+        }
+        /* Seed the claim set with every id already bound to an action, so the
+         * title fallback cannot hand out one of them a second time. */
+        claimedRewardIds_.clear();
+        for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+            if (!it.value().isEmpty()) claimedRewardIds_.insert(it.value());
         }
         ensureRewardAt(0);
     });
@@ -402,7 +457,21 @@ void TwitchIntegration::ensureRewardAt(int index) {
     const auto& effect = catalogue.at(index);
     const QString title = titleFor(effect.action);
     const int cost = costFor(effect.action);
-    const QString existing = existingRewards_.value(title);
+    /* Resolve by id where this action already has a reward. Titles are the
+     * streamer's now, so two effects can end up with the same one -- looking up
+     * by title alone then let the second effect PATCH the first one's reward,
+     * silently leaving the channel with a single reward for both. An id, once
+     * known, is unambiguous. */
+    QString existing = rewardIdByAction_.value(effect.action);
+    if (existing.isEmpty()) {
+        /* Falling back to the title is how a pre-existing channel is adopted,
+         * but an id already given to another effect must not be taken twice:
+         * two effects with the same name would otherwise share one reward, and
+         * the second would silently overwrite the first's price. */
+        const QString byTitle = existingRewards_.value(title);
+        if (!byTitle.isEmpty() && !claimedRewardIds_.contains(byTitle)) existing = byTitle;
+    }
+    if (!existing.isEmpty()) claimedRewardIds_.insert(existing);
 
     if (!existing.isEmpty()) {
         QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
@@ -413,7 +482,9 @@ void TwitchIntegration::ensureRewardAt(int index) {
         /* is_user_input_required follows the catalogue: only a reward whose
          * effect reads a viewer-supplied value may prompt for one, or Twitch
          * will collect text nobody looks at. */
-        const QJsonObject body{{"cost", cost}, {"is_enabled", true},
+        /* The title is part of the update: a rename must reach Twitch, or the
+         * reward keeps its old name and the new one appears as a second reward. */
+        const QJsonObject body{{"title", title}, {"cost", cost}, {"is_enabled", true},
                                {"is_user_input_required", effect.takesViewerInput},
                                {"should_redemptions_skip_request_queue", false}};
         setStatus("Configuring Twitch reward: " + title + "…");
@@ -434,6 +505,7 @@ void TwitchIntegration::ensureRewardAt(int index) {
                 ensureRewardAt(index + 1);
                 return;
             }
+            rememberRewardId(effect.action, existing);
             rewardReady(effect.action, existing);
         });
         return;
@@ -460,6 +532,7 @@ void TwitchIntegration::ensureRewardAt(int index) {
         }
         const QString id = data.first().toObject().value("id").toString();
         existingRewards_.insert(title, id);
+        rememberRewardId(effect.action, id);
         rewardReady(effect.action, id);
     });
 }
@@ -563,8 +636,11 @@ void TwitchIntegration::reportSubscriptionState() {
 void TwitchIntegration::subscribeToRedemptions(const QString& sessionId) {
     if (sessionId.isEmpty() || !authorized_) return;
     subscribedRewardIds_.clear();
-    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it)
+    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+        /* An action can carry no id when its reward was not created this run. */
+        if (it.value().isEmpty()) continue;
         subscribeToReward(sessionId, it.value());
+    }
     /* Cheers are one subscription for the whole channel, not one per effect:
      * Twitch scopes channel.cheer by broadcaster, and the effect is chosen from
      * the message text. */
@@ -631,13 +707,19 @@ void TwitchIntegration::handleCheer(const QString& messageId, const QJsonObject&
     const int bits = event.value("bits").toInt();
     if (bits <= 0) return;
     const QString action = rr::effectForCheer(message);
-    if (action.isEmpty() || !bitsActions_.contains(action)) {
-        /* A cheer that names no effect, or names one sold for Channel Points,
-         * is not a purchase. Say so rather than leaving the viewer wondering
-         * why their Bits did nothing. */
-        if (!action.isEmpty())
+    /* bitsActions_ records the currency only, so the On switch has to be
+     * checked separately: without this, a streamer who turned an effect off
+     * but left its currency on Bits would still be selling it by cheer, while
+     * the same effect was correctly withheld from the reward list. */
+    if (action.isEmpty() || !bitsActions_.contains(action) || !enabled_.contains(action)) {
+        /* A cheer that names no effect, or names one that is off or sold for
+         * Channel Points, is not a purchase. Say so rather than leaving the
+         * viewer wondering why their Bits did nothing. */
+        if (!action.isEmpty() && enabled_.contains(action))
             setStatus(QStringLiteral("Ignored a cheer for %1: that effect is sold for Channel Points, not Bits.")
                           .arg(action));
+        else if (!action.isEmpty())
+            setStatus(QStringLiteral("Ignored a cheer for %1: that effect is switched off.").arg(action));
         return;
     }
     /* Cheers cannot be refunded: Twitch has no "give bits back" API, and a cheer
@@ -667,8 +749,13 @@ void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonOb
     const QString rewardId = reward.value("id").toString();
     const QString title = reward.value("title").toString();
     QString action;
-    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
-        if (it.value() == rewardId) { action = it.key(); break; }
+    /* Only non-empty ids can match: an effect whose reward was not created yet
+     * stores an empty id, and "" == "" would hand the redemption to whichever
+     * effect happened to be first in the hash. */
+    if (!rewardId.isEmpty()) {
+        for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+            if (it.value() == rewardId) { action = it.key(); break; }
+        }
     }
     if (action.isEmpty()) {
         /* The reward exists in the channel but no action maps to it: it was
