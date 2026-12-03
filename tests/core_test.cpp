@@ -718,9 +718,9 @@ int main() {
         check(rr::findSupportedRom(rom.fileSize, rom.sha1, rom.crc32) == &rom);
         catalogTitles.insert(rom.gameTitle);
     }
-    check(rr::supportedRoms().size() == 45);
-    check(catalogTitles.size() == 45);
-    check(snesCatalogEntries == 24);
+    check(rr::supportedRoms().size() == 46);
+    check(catalogTitles.size() == 46);
+    check(snesCatalogEntries == 25);
     check(genesisCatalogEntries == 4);
     check(rr::findSupportedRom(262160, "7841c458014849207bb63b60e1da7d5c6884c5dd") == nullptr);
     // A library written before build stamps existed has no stamp to read, so the
@@ -1752,6 +1752,7 @@ int main() {
                 {"Mega Man X2", 1572864, "637079014421563283cded6aeaa0604597b2e33c", 0x947B0355u, 13, 0x00, 0x0C},
                 {"Mega Man X3", 2097152, "b226f7ec59283b05c1e276e2f433893f45027cac", 0xFA0FE671u, 15, 0x00, 0x0E},
                 {"The Jungle Book", 2097152, "f9dbb76fb1a62d47f8de4e7db46bfbcb1a038ca5", 0x3511EFB3u, 11, 0x00, 0x0A},
+                {"The Lion King", 3145728, "e5319132495fd34d03f141962d9d6e3d76fe7b02", 0xC8FBFAA8u, 10, 0x00, 0x09},
                 {"Kirby Super Star", 4194304, "cca1e67fa230bf4f60154f5ea55d06568229dc5d", 0x89D0F7DCu, 31, 0x01, 0x5E},
                 {"Kirby’s Dream Course", 1048576, "e1f29ad02981ec84156b2dc8fb95b2182dc8cd82", 0xDF8153D9u, 128, 0x00, 0x7F},
                 {"Super Castlevania IV", 1048576, "684c1dfaff8e5999422c24d48054d96bb12da2f4", 0xB64FFB12u, 12, 0x00, 0x42},
@@ -1772,8 +1773,8 @@ int main() {
                 check(rr::snesStageFor(item.title, item.stageCount) == nullptr);
                 hostedSnesGames.push_back({item.title, item.title, "SNES", 3, "", "", ""});
             }
-            const auto run = rr::makeRun(hostedSnesGames, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, 60, "snes-hosted-seed");
-            check(run.size() == 60);
+            const auto run = rr::makeRun(hostedSnesGames, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 65, "snes-hosted-seed");
+            check(run.size() == 65);
             for (const auto& st : run) {
                 check(st.gameLevel >= 0 && st.gameLevel < expected[st.gameIndex].stageCount);
             }

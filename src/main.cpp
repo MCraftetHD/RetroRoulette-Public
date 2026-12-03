@@ -3872,6 +3872,7 @@ public:
             const bool mmx2Cleared = completeLines.contains("[rr_mmx2] level_complete");
             const bool mmx3Cleared = completeLines.contains("[rr_mmx3] level_complete");
             const bool jbCleared = completeLines.contains("[rr_jb] level_complete");
+            const bool tlkCleared = completeLines.contains("[rr_tlk] level_complete");
             const bool kssCleared = completeLines.contains("[rr_kss] level_complete");
             const bool kdcCleared = completeLines.contains("[rr_kdc] level_complete");
             const bool scivCleared = completeLines.contains("[rr_sciv] level_complete");
@@ -3882,7 +3883,7 @@ public:
                  arkCleared || bamCleared || c3Cleared ||
                  dkc2Cleared || dkc3Cleared || mm7Cleared ||
                  mmxCleared || mmx2Cleared || mmx3Cleared ||
-                 jbCleared || kssCleared || kdcCleared ||
+                 jbCleared || tlkCleared || kssCleared || kdcCleared ||
                  scivCleared || sgngCleared || smasCleared) &&
                 experimentalAutoAdvance_ && mode_ != RunMode::SoftcoreMedals &&
                 !gameSignalTriggered_ && stage_ < stages_.size()) {
@@ -3911,6 +3912,7 @@ public:
                     : mmx2Cleared ? "Mega Man X2"
                     : mmx3Cleared ? "Mega Man X3"
                     : jbCleared ? "The Jungle Book"
+                    : tlkCleared ? "The Lion King"
                     : kssCleared ? "Kirby Super Star"
                     : kdcCleared ? "Kirby’s Dream Course"
                     : scivCleared ? "Super Castlevania IV"
@@ -6552,7 +6554,9 @@ private:
                                             ? QStringLiteral("RR_MMX3")
                                             : game.title == "The Jungle Book"
                                                 ? QStringLiteral("RR_JB")
-                                                : game.title == "Kirby Super Star"
+                                                : game.title == "The Lion King"
+                                                    ? QStringLiteral("RR_TLK")
+                                                    : game.title == "Kirby Super Star"
                                                     ? QStringLiteral("RR_KSS")
                                                     : game.title == "Kirby’s Dream Course"
                                                         ? QStringLiteral("RR_KDC")
