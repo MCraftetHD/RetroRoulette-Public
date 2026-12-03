@@ -98,6 +98,8 @@ add_executable(retro-roulette
   src/main.cpp
   src/twitch_integration.cpp
   src/twitch_integration.hpp
+  src/viewer_effects.cpp
+  src/viewer_effects.hpp
   src/roulette_core.cpp
   src/roulette_core.hpp
   src/game_completion.hpp
@@ -108,6 +110,8 @@ add_executable(retro-roulette
   src/rom_patch.cpp
   src/rom_patch.hpp
   src/runner_audio_patch.cpp
+  src/runner_effects_patch.cpp
+  src/runner_effects_patch.hpp
   src/runner_patch_scope.cpp
   src/runner_audio_patch.hpp
   src/runner_rewind_patch.cpp
@@ -151,7 +155,7 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/invincibility.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_patch_scope.cpp src/runner_patch_scope.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
+  add_executable(roulette-core-test tests/core_test.cpp src/roulette_core.cpp src/roulette_core.hpp src/game_completion.hpp src/invincibility.hpp src/rom_catalog.cpp src/rom_catalog.hpp src/rom_patch.cpp src/rom_patch.hpp src/runner_audio_patch.cpp src/runner_audio_patch.hpp src/runner_effects_patch.cpp src/runner_effects_patch.hpp src/runner_patch_scope.cpp src/runner_patch_scope.hpp src/runner_rewind_patch.cpp src/runner_rewind_patch.hpp src/run_history.cpp src/run_history.hpp src/shared_seed.cpp src/shared_seed.hpp)
   target_include_directories(roulette-core-test PRIVATE src)
   target_compile_definitions(roulette-core-test PRIVATE RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   if(MSVC)
@@ -177,6 +181,18 @@ if(BUILD_TESTING)
     # does not retire another title's build, and that a CORE patch still does.
     add_test(NAME patch-scopes
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/patch_scope_test.py)
+    # The rr-fx runtime is C injected into the upstream host, so the patcher's
+    # own unit test cannot tell whether it works. This compiles it and drives
+    # it: chaos must be a pure self-inverse relabelling, lag must trail by
+    # exactly N frames, a stale seq must not disturb a running effect, and a
+    # ttl deadline must clear the screen on the runner's own clock.
+    add_test(NAME effects-runtime
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_runtime_test.py)
+    # The reward catalogue and the cheer grammar: duplicate action strings would
+    # make a reward unreachable, and a substring match would let "pixelated" buy
+    # a pixelate.
+    add_test(NAME viewer-effects
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/viewer_effects_test.py)
   endif()
 endif()
 

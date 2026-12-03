@@ -15,8 +15,6 @@ namespace {
 constexpr quint16 OAuthPort = 43870;
 constexpr quint16 OverlayPort = 43871;
 QString oauthRedirectUri() { return QStringLiteral("http://localhost:%1/twitch-auth/").arg(OAuthPort); }
-QString resetRewardTitle() { return QStringLiteral("Retro Roulette: Reset Game"); }
-QString rewindRewardTitle() { return QStringLiteral("Retro Roulette: Rewind"); }
 
 const QByteArray overlayHtml = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -67,15 +65,31 @@ void TwitchIntegration::setStatus(const QString& status) {
     emit statusChanged(status_);
 }
 
-void TwitchIntegration::connectAccount(const QString& clientId, int resetCost, int rewindCost) {
+void TwitchIntegration::connectAccount(const QString& clientId, const QHash<QString, int>& costs,
+                                      const QSet<QString>& enabled,
+                                      const QSet<QString>& bitsActions) {
     const QString trimmed = clientId.trimmed();
     if (trimmed.isEmpty()) { setStatus("Enter a Twitch Developer Application Client ID first."); return; }
     disconnectAccount();
     clientId_ = trimmed;
-    resetCost_ = qBound(1, resetCost, 1000000);
-    rewindCost_ = qBound(1, rewindCost, 1000000);
+    costs_ = costs;
+    enabled_ = enabled;
+    bitsActions_ = bitsActions;
     disconnecting_ = false;
     startAuthorization();
+}
+
+bool TwitchIntegration::wantsChannelPoints(const QString& action) const {
+    /* Bits actions are cheered, not redeemed: they must not get a custom reward,
+     * or the streamer would be offering the same effect for sale twice. */
+    return !bitsActions_.contains(action);
+}
+
+int TwitchIntegration::costFor(const QString& action) const {
+    const int configured = costs_.value(action, 0);
+    const auto* effect = rr::findViewerEffect(action);
+    const int fallback = effect ? effect->defaultCost : 1000;
+    return qBound(1, configured > 0 ? configured : fallback, 1000000);
 }
 
 void TwitchIntegration::disconnectAccount() {
@@ -86,7 +100,7 @@ void TwitchIntegration::disconnectAccount() {
     if (socket_) { socket_->close(); socket_->deleteLater(); socket_ = nullptr; }
     if (reconnectSocket_) { reconnectSocket_->close(); reconnectSocket_->deleteLater(); reconnectSocket_ = nullptr; }
     accessToken_.clear(); broadcasterId_.clear(); broadcasterName_.clear();
-    resetRewardId_.clear(); rewindRewardId_.clear(); oauthState_.clear();
+    rewardIdByAction_.clear(); oauthState_.clear();
     existingRewards_.clear(); seenMessageIds_.clear(); seenMessageOrder_.clear(); redemptionRewardIds_.clear();
     emit connectedChanged(false);
     setStatus("Not connected");
@@ -256,60 +270,92 @@ void TwitchIntegration::loadOrCreateRewards() {
             const auto reward = value.toObject();
             existingRewards_.insert(reward.value("title").toString(), reward.value("id").toString());
         }
-        ensureReward(resetRewardTitle(), resetCost_, "reset");
+        ensureRewardAt(0);
     });
 }
 
-void TwitchIntegration::ensureReward(const QString& title, int cost, const QString& action) {
+void TwitchIntegration::ensureRewardAt(int index) {
+    /* Walk the catalogue. An effect the streamer disabled, or one they chose to
+     * sell for Bits, is skipped without being created -- so turning an effect
+     * off actually removes it from the channel rather than leaving a reward that
+     * points at nothing. */
+    const auto& catalogue = rr::viewerEffects();
+    while (index < catalogue.size()) {
+        const auto& effect = catalogue.at(index);
+        if (!enabled_.contains(effect.action) || !wantsChannelPoints(effect.action)) {
+            ++index;
+            continue;
+        }
+        break;
+    }
+    if (index >= catalogue.size()) {
+        setStatus("Retro Roulette rewards ready · connecting EventSub…");
+        openEventSub();
+        return;
+    }
+
+    const auto& effect = catalogue.at(index);
+    const QString title = effect.title;
+    const int cost = costFor(effect.action);
     const QString existing = existingRewards_.value(title);
+
     if (!existing.isEmpty()) {
         QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
         QUrlQuery query;
         query.addQueryItem("broadcaster_id", broadcasterId_);
         query.addQueryItem("id", existing);
         url.setQuery(query);
-        const QJsonObject body{{"cost", cost}, {"is_enabled", true}, {"is_user_input_required", false},
+        /* is_user_input_required follows the catalogue: only a reward whose
+         * effect reads a viewer-supplied value may prompt for one, or Twitch
+         * will collect text nobody looks at. */
+        const QJsonObject body{{"cost", cost}, {"is_enabled", true},
+                               {"is_user_input_required", effect.takesViewerInput},
                                {"should_redemptions_skip_request_queue", false}};
         setStatus("Configuring Twitch reward: " + title + "…");
-        apiRequest("PATCH", url, body, [this, action, title, existing](QNetworkReply* reply) {
+        apiRequest("PATCH", url, body, [this, effect, title, existing, index](QNetworkReply* reply) {
             const auto data = QJsonDocument::fromJson(reply->readAll()).object().value("data").toArray();
             if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
+                /* One reward failing must not strand the rest: report it and
+                 * carry on, so a channel left in a half-configured state still
+                 * gets every reward it can. */
                 setStatus("Could not configure " + title + ": " + reply->errorString());
+                ensureRewardAt(index + 1);
                 return;
             }
-            rewardReady(action, existing);
+            rewardReady(effect.action, existing);
         });
         return;
     }
+
     QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
     QUrlQuery query; query.addQueryItem("broadcaster_id", broadcasterId_); url.setQuery(query);
-    QJsonObject body{{"title", title}, {"cost", cost}, {"prompt", action == "reset"
-        ? QStringLiteral("Restart the current Retro Roulette game.")
-        : QStringLiteral("Rewind the current NES game by the configured number of seconds.")},
-        {"is_enabled", true}, {"is_user_input_required", false}, {"should_redemptions_skip_request_queue", false}};
+    QJsonObject body{{"title", title}, {"cost", cost}, {"prompt", effect.prompt},
+        {"is_enabled", true}, {"is_user_input_required", effect.takesViewerInput},
+        {"should_redemptions_skip_request_queue", false}};
     setStatus("Creating Twitch reward: " + title + "…");
-    apiRequest("POST", url, body, [this, action, title](QNetworkReply* reply) {
+    apiRequest("POST", url, body, [this, effect, title, index](QNetworkReply* reply) {
         const auto object = QJsonDocument::fromJson(reply->readAll()).object();
         const auto data = object.value("data").toArray();
         if (reply->error() != QNetworkReply::NoError || data.isEmpty()) {
             setStatus("Could not create " + title + ": " + reply->errorString());
+            ensureRewardAt(index + 1);
             return;
         }
         const QString id = data.first().toObject().value("id").toString();
         existingRewards_.insert(title, id);
-        rewardReady(action, id);
+        rewardReady(effect.action, id);
     });
 }
 
 void TwitchIntegration::rewardReady(const QString& action, const QString& rewardId) {
-    if (action == "reset") {
-        resetRewardId_ = rewardId;
-        ensureReward(rewindRewardTitle(), rewindCost_, "rewind");
-    } else {
-        rewindRewardId_ = rewardId;
-        setStatus("Channel-point rewards ready · connecting EventSub…");
-        openEventSub();
+    rewardIdByAction_.insert(action, rewardId);
+    /* Find where we are in the catalogue and continue from the next entry. */
+    const auto& catalogue = rr::viewerEffects();
+    int next = catalogue.size();
+    for (int i = 0; i < catalogue.size(); ++i) {
+        if (catalogue.at(i).action == action) { next = i + 1; break; }
     }
+    ensureRewardAt(next);
 }
 
 void TwitchIntegration::openEventSub(const QUrl& url) {
@@ -362,8 +408,11 @@ void TwitchIntegration::handleEventSubMessage(QWebSocket* socket, const QString&
     } else if (type == "notification") {
         const QString messageId = metadata.value("message_id").toString();
         const auto subscription = payload.value("subscription").toObject();
-        if (subscription.value("type").toString() == "channel.channel_points_custom_reward_redemption.add")
+        const QString subscriptionType = subscription.value("type").toString();
+        if (subscriptionType == "channel.channel_points_custom_reward_redemption.add")
             handleRedemption(messageId, payload.value("event").toObject());
+        else if (subscriptionType == "channel.cheer")
+            handleCheer(messageId, payload.value("event").toObject());
     } else if (type == "revocation") {
         setStatus("Twitch revoked a channel-point subscription. Reconnect your account in settings.");
     }
@@ -372,8 +421,12 @@ void TwitchIntegration::handleEventSubMessage(QWebSocket* socket, const QString&
 void TwitchIntegration::subscribeToRedemptions(const QString& sessionId) {
     if (sessionId.isEmpty() || !authorized_) return;
     subscribedRewardIds_.clear();
-    subscribeToReward(sessionId, resetRewardId_);
-    subscribeToReward(sessionId, rewindRewardId_);
+    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it)
+        subscribeToReward(sessionId, it.value());
+    /* Cheers are one subscription for the whole channel, not one per effect:
+     * Twitch scopes channel.cheer by broadcaster, and the effect is chosen from
+     * the message text. */
+    if (!bitsActions_.isEmpty()) subscribeToCheers(sessionId);
 }
 
 void TwitchIntegration::subscribeToReward(const QString& sessionId, const QString& rewardId) {
@@ -388,9 +441,52 @@ void TwitchIntegration::subscribeToReward(const QString& sessionId, const QStrin
             return;
         }
         subscribedRewardIds_.insert(rewardId);
-        if (subscribedRewardIds_.contains(resetRewardId_) && subscribedRewardIds_.contains(rewindRewardId_))
+        if (subscribedRewardIds_.size() >= rewardIdByAction_.size())
             setStatus("Connected to Twitch as @" + broadcasterName_ + " · Retro Roulette rewards are active.");
     });
+}
+
+void TwitchIntegration::subscribeToCheers(const QString& sessionId) {
+    if (sessionId.isEmpty() || !authorized_) return;
+    QUrl url("https://api.twitch.tv/helix/eventsub/subscriptions");
+    QJsonObject body{{"type", "channel.cheer"}, {"version", "1"},
+        {"condition", QJsonObject{{"broadcaster_user_id", broadcasterId_}}},
+        {"transport", QJsonObject{{"method", "websocket"}, {"session_id", sessionId}}}};
+    apiRequest("POST", url, body, [this](QNetworkReply* reply) {
+        if (reply->error() != QNetworkReply::NoError) {
+            setStatus("Could not subscribe to cheers: " + reply->errorString());
+            return;
+        }
+        cheersSubscribed_ = true;
+    });
+}
+
+void TwitchIntegration::handleCheer(const QString& messageId, const QJsonObject& event) {
+    if (messageId.isEmpty() || seenMessageIds_.contains(messageId)) return;
+    seenMessageIds_.insert(messageId);
+    seenMessageOrder_.append(messageId);
+    while (seenMessageOrder_.size() > 2048) {
+        seenMessageIds_.remove(seenMessageOrder_.takeFirst());
+    }
+    const QString message = event.value("message").toString();
+    const int bits = event.value("bits").toInt();
+    if (bits <= 0) return;
+    const QString action = rr::effectForCheer(message);
+    if (action.isEmpty() || !bitsActions_.contains(action)) return;
+    /* Cheers cannot be refunded: Twitch has no "give bits back" API, and a cheer
+     * is already public. So the cost is checked before anything happens, and a
+     * cheer that is too small buys nothing rather than half an effect. */
+    const int price = costFor(action);
+    if (bits < price) {
+        setStatus(QString("A %1-bit cheer for %2 was below its %3-bit price; nothing applied.")
+            .arg(bits).arg(action).arg(price));
+        return;
+    }
+    const QString viewer = event.value("user_name").toString(event.value("user_login").toString("viewer"));
+    broadcastOverlayAlert(action, viewer, QString("%1 bits").arg(bits));
+    /* Bits purchases have no redemption id: there is nothing to fulfil or cancel,
+     * so the empty id tells the handler not to call completeAction. */
+    emit redemptionReceived(action, viewer, QString("%1 bits").arg(bits), QString());
 }
 
 void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonObject& event) {
@@ -404,11 +500,32 @@ void TwitchIntegration::handleRedemption(const QString& messageId, const QJsonOb
     const QString rewardId = reward.value("id").toString();
     const QString title = reward.value("title").toString();
     QString action;
-    if (rewardId == resetRewardId_) action = "reset";
-    else if (rewardId == rewindRewardId_) action = "rewind";
+    for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+        if (it.value() == rewardId) { action = it.key(); break; }
+    }
     if (action.isEmpty()) return;
     const QString redemptionId = event.value("id").toString();
     if (!redemptionId.isEmpty()) redemptionRewardIds_.insert(redemptionId, rewardId);
+
+    /* A reward whose effect takes viewer input carries the viewer's text here.
+     * It is validated against the catalogue's range rather than trusted: a
+     * viewer can type anything, and an out-of-range rewind must be refused and
+     * refunded, not clamped into something the streamer never agreed to give. */
+    QString input = event.value("user_input").toString().trimmed();
+    const auto* effect = rr::findViewerEffect(action);
+    if (effect && effect->takesViewerInput) {
+        const int value = rr::clampViewerDuration(*effect, input);
+        if (value < 0) {
+            if (!redemptionId.isEmpty()) completeAction(redemptionId, action, false);
+            setStatus(QString("Refunded a %1 redemption: \"%2\" is not a valid value.")
+                .arg(action, input));
+            return;
+        }
+        /* The validated number travels with the action so the handler does not
+         * have to re-parse viewer text. */
+        action = QString("%1:%2").arg(action).arg(value);
+    }
+
     const QString viewer = event.value("user_name").toString(event.value("user_login").toString("viewer"));
     broadcastOverlayAlert(action, viewer, title);
     emit redemptionReceived(action, viewer, title, redemptionId);

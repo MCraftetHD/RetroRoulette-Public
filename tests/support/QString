@@ -1,0 +1,29 @@
+#pragma once
+#include <string>
+#include <cstdio>
+#include <cstdlib>
+#include <cctype>
+#define QStringLiteral(x) QString(x)
+namespace Qt { enum CaseSensitivity { CaseSensitive, CaseInsensitive }; }
+inline char QLatin1Char(char c){return c;}
+class QString {
+public:
+  std::string s;
+  QString()=default; QString(const char* p):s(p){}
+  static QString fromStdString(const std::string&v){QString q;q.s=v;return q;}
+  std::string toStdString() const {return s;}
+  int size() const {return (int)s.size();}
+  bool isEmpty() const {return s.empty();}
+  QString trimmed() const { std::string t=s; size_t a=t.find_first_not_of(" \t\n\r"); if(a==std::string::npos) return QString(); size_t b=t.find_last_not_of(" \t\n\r"); QString q; q.s=t.substr(a,b-a+1); return q; }
+  int toInt(bool* ok=nullptr) const { if(s.empty()){if(ok)*ok=false;return 0;} size_t i; int v; try{v=std::stoi(s,&i);}catch(...){if(ok)*ok=false;return 0;} if(i!=s.size()){if(ok)*ok=false;return 0;} if(ok)*ok=true; return v; }
+  int indexOf(const QString& n,int from=0,Qt::CaseSensitivity cs=Qt::CaseSensitive) const {
+    std::string hay=s, needle=n.s;
+    if(cs==Qt::CaseInsensitive){for(auto&c:hay)c=std::tolower((unsigned char)c);for(auto&c:needle)c=std::tolower((unsigned char)c);}
+    if(from<0||from>(int)hay.size())return -1;
+    auto p=hay.find(needle,(size_t)from);
+    return p==std::string::npos?-1:(int)p;
+  }
+  bool operator==(const QString&o) const{return s==o.s;}
+  static QString number(int v){char b[32];snprintf(b,32,"%d",v);return QString(b);}
+};
+class QStringList { public: void push_back(const QString&){} QString join(char) const {return QString();} };

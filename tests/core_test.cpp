@@ -7,6 +7,7 @@
 #include "run_history.hpp"
 #include "runner_audio_patch.hpp"
 #include "runner_patch_scope.hpp"
+#include "runner_effects_patch.hpp"
 #include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
 
@@ -489,6 +490,78 @@ int main() {
     check(rewindTcp && rewindTcp->find("seconds < 1 || seconds > 60") != std::string::npos);
     check(rewindTcp && rewindTcp->find("RrRewindSlot s_rr_rw_slots") != std::string::npos);
     check(rewindTcp && rewindTcp->find("rr_rw_rewind_seconds") != std::string::npos);
+
+    // ---- viewer effects (rr-fx-1) ----
+    // Each hook is an exact single-occurrence anchor. A fixture carrying the
+    // anchor must patch; the same fixture lacking it must fail closed, and a
+    // duplicated anchor must be refused rather than guessed at.
+    {
+        const std::string fxFixture =
+            "static void present_shot(long frame)\n"
+            "{\n"
+            "    const uint32_t *pic = NULL;\n"
+            "    if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);\n"
+            "        next += frame_ticks;\n"
+            "            if (s_sc_hold[i]) st.shortcut[i] = true;\n"
+            "}\n";
+
+        const auto runtime = rr::patchRunnerEffectsRuntime(fxFixture);
+        check(runtime.has_value());
+        // The runtime is inserted *before* the presentation function so the
+        // hooks below it can call into it.
+        check(runtime && runtime->find("rr-fx-1") != std::string::npos);
+        check(runtime && runtime->find("RR_EFFECTS_CONTROL_FILE") != std::string::npos);
+        check(runtime && runtime->find("static void rr_fx_pixels(") != std::string::npos);
+        check(runtime && runtime->find("static uint8_t rr_fx_chaos(") != std::string::npos);
+        check(runtime && runtime->find("static double rr_fx_pace_factor(") != std::string::npos);
+        check(runtime && runtime->find("static void present_shot(long frame)") != std::string::npos);
+
+        const auto pixels = rr::patchRunnerPixelEffects(fxFixture);
+        check(pixels.has_value());
+        check(pixels && pixels->find("rr_fx_poll(frames_done())") != std::string::npos);
+        check(pixels && pixels->find("rr_fx_pixels(pic, rr_fx_buf") != std::string::npos);
+        check(pixels && pixels->find("pic = rr_fx_buf;") != std::string::npos);
+        // The filtered buffer must be what SDL_UpdateTexture is handed: the
+        // swap has to happen before the upload, not after it.
+        check(pixels && pixels->find("pic = rr_fx_buf;") < pixels->rfind("SDL_UpdateTexture(s_tex"));
+
+        const auto slowmo = rr::patchRunnerSlowMotion(fxFixture);
+        check(slowmo.has_value());
+        check(slowmo && slowmo->find("rr_fx_pace_factor()") != std::string::npos);
+        check(slowmo && slowmo->find("next += frame_ticks;") == std::string::npos);
+
+        const auto chaos = rr::patchRunnerControllerChaos(fxFixture);
+        check(chaos.has_value());
+        // Lag feeds the relabelling, so an inverted press is still inverted
+        // after it has been delayed.
+        check(chaos && chaos->find("rr_fx_lag(rr_pad, p)") != std::string::npos);
+        check(chaos && chaos->find("st.buttons[p] = rr_fx_chaos(rr_pad);") != std::string::npos);
+        check(chaos && chaos->find("rr_fx_lag_reset()") != std::string::npos);
+        check(chaos && chaos->find("rr_fx_poll(frames_done())") != std::string::npos);
+
+        // Fail closed: no anchor means no patch, never a silent no-op.
+        check(!rr::patchRunnerEffectsRuntime("static void show(void) {}\n"));
+        check(!rr::patchRunnerPixelEffects("SDL_UpdateTexture(s_tex, NULL, pic, w * 4);\n"));
+        check(!rr::patchRunnerSlowMotion("next += other_ticks;\n"));
+        check(!rr::patchRunnerControllerChaos("st.shortcut[i] = true;\n"));
+
+        // A duplicated anchor is ambiguous: refuse rather than patch one of them.
+        check(!rr::patchRunnerSlowMotion(
+            "        next += frame_ticks;\n        next += frame_ticks;\n"));
+        check(!rr::patchRunnerPixelEffects(
+            "    if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);\n"
+            "    if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);\n"));
+
+        // CRLF sources patch the same way as LF ones.
+        std::string crlf;
+        for (const char c : fxFixture) {
+            if (c == '\n') crlf += "\r\n";
+            else crlf.push_back(c);
+        }
+        check(rr::patchRunnerSlowMotion(crlf).has_value());
+        check(rr::patchRunnerControllerChaos(crlf).has_value());
+        check(rr::patchRunnerPixelEffects(crlf).has_value());
+    }
 
     const auto nativeRewindPrePause = rr::patchRunnerNativeRewindLoop(
         "        if (online || (!open && !inactive)) {\n"

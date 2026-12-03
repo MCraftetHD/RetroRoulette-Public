@@ -1,0 +1,17 @@
+#pragma once
+#include "QString"
+#include <regex>
+class QRegularExpression {
+public:
+  enum PatternOption { NoPatternOption=0, CaseInsensitiveOption=1 };
+  enum GlobalMatch{};
+  struct Match { bool m; std::string g; bool hasMatch()const{return m;} QString captured(int)const{return QString::fromStdString(g);} };
+  std::regex re;
+  QRegularExpression(const QString& p, PatternOption o=NoPatternOption)
+    : re(p.s, (o==CaseInsensitiveOption)?std::regex::icase:std::regex::ECMAScript){}
+  Match match(const QString& s) const {
+    std::smatch m; std::string t=s.s;
+    if(std::regex_search(t,m,re)) return {true, m.size()>1?m[1].str():std::string()};
+    return {false,{}};
+  }
+};
