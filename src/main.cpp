@@ -1462,7 +1462,7 @@ PatchDescription& patchDescription(const QString& console) {
  * same promise: a step scoped to one title retires that title alone. */
 QString patchFingerprintFor(const rr::Game& game) {
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(game.console);
+        const PatchDescription& description = patchDescription(qs(game.console));
         if (description.available) {
             const auto found = description.fingerprints.find(qs(game.title));
             if (found != description.fingerprints.end() && !found->second.isEmpty())
@@ -1473,7 +1473,7 @@ QString patchFingerprintFor(const rr::Game& game) {
         return game.console == "SNES" ? snesPatchRevision() : genesisPatchRevision();
     }
     return QString::fromStdString(
-        rr::runnerPatchFingerprint(game.title.toStdString(), kNesRunnerBuildVersion));
+        rr::runnerPatchFingerprint(game.title, kNesRunnerBuildVersion));
 }
 
 /* Which patches moved, in words, for the UPDATE message. Empty when the reason
@@ -1484,7 +1484,7 @@ QStringList patchRebuildReasons(const rr::Game& game) {
     if (recorded.isEmpty()) return {};
     QStringList reasons;
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(game.console);
+        const PatchDescription& description = patchDescription(qs(game.console));
         if (!description.available) return {};
         const auto found = description.identities.find(qs(game.title));
         if (found == description.identities.end()) return {};
@@ -1502,7 +1502,7 @@ QStringList patchRebuildReasons(const rr::Game& game) {
     std::vector<std::string> previous;
     for (const QString& entry : recorded) previous.push_back(entry.toStdString());
     for (const std::string& name :
-         rr::runnerPatchChangedSteps(game.title.toStdString(),
+         rr::runnerPatchChangedSteps(game.title,
                                      kNesRunnerBuildVersion, previous)) {
         reasons << QString::fromStdString(name);
     }
@@ -1534,23 +1534,23 @@ QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult
         names.sort();
         for (const QString& name : names)
             lines << name + QStringLiteral("=") + reported.value(name).toString();
-        return lines.join(QLatin1Char('\n'));
+        return lines.join(QStringLiteral("\n"));
     }
     if (game.console == "SNES" || game.console == "Genesis") {
-        const PatchDescription& description = patchDescription(game.console);
+        const PatchDescription& description = patchDescription(qs(game.console));
         const auto found = description.identities.find(qs(game.title));
         if (found != description.identities.end()) {
             for (const auto& [name, identity] : found->second)
                 lines << name + QStringLiteral("=") + identity;
-            return lines.join(QLatin1Char('\n'));
+            return lines.join(QStringLiteral("\n"));
         }
         return QString();
     }
     for (const std::string& entry :
-         rr::runnerPatchIdentities(game.title.toStdString(), kNesRunnerBuildVersion)) {
+         rr::runnerPatchIdentities(game.title, kNesRunnerBuildVersion)) {
         lines << QString::fromStdString(entry);
     }
-    return lines.join(QLatin1Char('\n'));
+    return lines.join(QStringLiteral("\n"));
 }
 
 QString baseBuildFlavorFor(const rr::Game& game) {
@@ -11167,18 +11167,21 @@ private:
                  * show up as current and run code that predates this release. */
                 const QString appliedPatch = result.value("framework_patch").toString();
                 const QString appliedFingerprint = result.value("patch_fingerprint").toString();
+                const rr::Game* applyingTo = findGame(gameId);
+                const QString expectedFingerprint =
+                    applyingTo ? patchFingerprintFor(*applyingTo) : QString();
                 if (appliedPatch != snesPatchRevision() ||
-                    (!appliedFingerprint.isEmpty() &&
-                     appliedFingerprint != patchFingerprintFor(*game))) {
+                    (!appliedFingerprint.isEmpty() && applyingTo &&
+                     appliedFingerprint != expectedFingerprint)) {
                     const QString message = QString(
                         "The SNES build helper applied runtime patch %1, but this launcher expects %2. "
                         "Reinstall or update Retro Roulette so its bundled scripts and binary match, then build again.")
                         .arg(appliedPatch.isEmpty() ? QStringLiteral("(unreported)") : appliedPatch,
                              snesPatchRevision()) +
-                        (appliedFingerprint.isEmpty() || appliedFingerprint == patchFingerprintFor(*game)
+                        (appliedFingerprint.isEmpty() || appliedFingerprint == expectedFingerprint
                              ? QString()
                              : QString(" Its per-title patch fingerprint was %1, this launcher expects %2.")
-                                   .arg(appliedFingerprint, patchFingerprintFor(*game)));
+                                   .arg(appliedFingerprint, expectedFingerprint));
                     manager->finishTab(tabId, false, message);
                     completeOnce(false, message);
                     return;
@@ -11186,7 +11189,8 @@ private:
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
-                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
+                builtGame->buildPatchIdentities =
+                    ss(patchIdentitiesFor(*builtGame, result));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();
@@ -11358,7 +11362,8 @@ private:
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
-                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
+                builtGame->buildPatchIdentities =
+                    ss(patchIdentitiesFor(*builtGame, result));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();
@@ -11722,7 +11727,8 @@ private:
                 builtGame->executablePath = ss(QFileInfo(executable).absoluteFilePath());
                 builtGame->buildFlavor = ss(buildFlavorFor(*builtGame));
                 builtGame->buildStamp = ss(nativeBuildStampFor(*builtGame));
-                builtGame->buildPatchIdentities = ss(patchIdentitiesFor(*builtGame, result));
+                builtGame->buildPatchIdentities =
+                    ss(patchIdentitiesFor(*builtGame, QJsonObject()));
                 builtGame->buildVersion = ss(requiredRunnerVersionFor(*builtGame));
                 saveLibrary();
                 refreshTable();
