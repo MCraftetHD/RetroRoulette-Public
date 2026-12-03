@@ -323,20 +323,27 @@ static void test_dkc2(void) {
   assert(s_rr_dkc2.enabled && s_rr_dkc2.target == 0x9A && s_rr_dkc2.auto_advance);
   s_rr_dkc2.field = 121;
   assert(rr_dkc2_boot_press() == RR_SB_PAD_START);
-  g_interp816_cur_pc = 0x800000u;
+  /* Stale AOT PC must not block warp when world-map RAM preconditions hold. */
+  g_interp816_cur_pc = 0xDEADBEEFu;
   assert(g_rr_host_store_filter(0x08A8, 0x03) == 0x03);
   assert(!s_rr_dkc2.warped);
-  g_interp816_cur_pc = 0xB5D47Cu;
+  s_fake_ram[0x06A4] = 0x40;
+  s_fake_ram[0x06A6] = 0x40;
+  s_fake_ram[0x0024] = 0xD9;
+  s_fake_ram[0x0025] = 0x87;
   assert(g_rr_host_store_filter(0x08A8, 0x03) == 0x9A);
   assert(s_rr_dkc2.warped && s_fake_ram[0x00D3] == 0x9A);
   s_fake_ram[0x08A8] = 0x9A;
   s_fake_ram[0x0591] = 0xB2;
   for (int i = 0; i < 35; ++i) rr_dkc2_step();
-  g_interp816_cur_pc = 0xBBC112u;
+  s_fake_ram[0x06D7] = 0x00;
   s_fake_ram[0x059D] = 0xFF;
   g_rr_host_store_filter(0x06D7, 0x01);
   assert(!s_rr_dkc2.completed);
   s_fake_ram[0x059D] = 0x00;
+  /* Non-+1 write (e.g., reset) does not complete; INC (+1) does. */
+  g_rr_host_store_filter(0x06D7, 0x00);
+  assert(!s_rr_dkc2.completed);
   g_rr_host_store_filter(0x06D7, 0x01);
   assert(s_rr_dkc2.completed);
 }
@@ -351,25 +358,74 @@ static void test_dkc3(void) {
   assert(s_rr_dkc3.enabled && s_rr_dkc3.target == 0x24 && s_rr_dkc3.auto_advance);
   s_rr_dkc3.field = 301;
   assert(rr_dkc3_boot_press() == RR_SB_PAD_B);
-  g_interp816_cur_pc = 0x80838Bu;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  /* Overworld entry from B4:8009 with AOT $4A/$4C=0x8362. */
+  s_fake_ram[0x004E] = 0x09;
+  s_fake_ram[0x004F] = 0x80;
+  s_fake_ram[0x0050] = 0xB4;
   s_fake_ram[0x004A] = 0x62;
-  s_fake_ram[0x00C0] = 0x01;
-  assert(g_rr_host_store_filter(0x004B, 0x83) == 0x83);
+  s_fake_ram[0x004B] = 0x83;
+  s_fake_ram[0x004C] = 0x62;
+  s_fake_ram[0x004D] = 0x83;
+  s_fake_ram[0x00C0] = 0x1D; /* non-world-1 stage still warps */
+  assert(g_rr_host_store_filter(0x004C, 0x62) == 0x48);
   assert(s_rr_dkc3.warped && s_fake_ram[0x00C0] == 0x24 && s_fake_ram[0x004A] == 0x48);
   for (int i = 0; i < 35; ++i) rr_dkc3_step();
-  g_interp816_cur_pc = 0xBBA358u;
-  g_rr_host_store_filter(0x05E7, 0x00);
+  s_fake_ram[0x05E8] = 0x01;
+  g_rr_host_store_filter(0x05E8, 0x81);
+  assert(s_rr_dkc3.completed);
+
+  /* Also verify SRAM reopen ($80:B378 with 0x8370) warps and $0655 bit 1 completes. */
+  reset_all();
+  setenv("RR_DKC3_TARGET_STAGE", "3A", 1);
+  setenv("RR_DKC3_AUTO_ADVANCE", "1", 1);
+  rr_dkc3_load();
+  s_fake_ram[0x004E] = 0x78;
+  s_fake_ram[0x004F] = 0xB3;
+  s_fake_ram[0x0050] = 0x80;
+  s_fake_ram[0x004A] = 0x70;
+  s_fake_ram[0x004B] = 0x83;
+  s_fake_ram[0x004C] = 0x70;
+  s_fake_ram[0x004D] = 0x83;
+  assert(g_rr_host_store_filter(0x004A, 0x70) == 0x48);
+  assert(s_rr_dkc3.warped && s_fake_ram[0x00C0] == 0x3A);
+  for (int i = 0; i < 35; ++i) rr_dkc3_step();
+  s_fake_ram[0x0655] = 0x00;
+  g_rr_host_store_filter(0x0655, 0x02);
   assert(s_rr_dkc3.completed);
 }
 
 static void test_mm7(void) {
+  /* Intro stage (0x00): warps under stale AOT PC, skips $C1:2539 cutscene ($0B75 1->2),
+   * and completes on boss defeat ($0BCB |= 0x80) before post-boss cutscenes. */
+  reset_all();
+  unsetenv("RR_MM7_TARGET_STAGE");
+  unsetenv("RR_MM7_AUTO_ADVANCE");
+  setenv("RR_MM7_TARGET_STAGE", "00", 1);
+  setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
+  rr_mm7_load();
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00DF] = 0x04;
+  assert(g_rr_host_store_filter(0x0B73, 0x00) == 0x00);
+  assert(s_rr_mm7.warped);
+  s_fake_ram[0x00DF] = 0x06;
+  s_fake_ram[0x0B73] = 0x00;
+  assert(g_rr_host_store_filter(0x0B75, 0x01) == 0x02);
+  s_fake_ram[0x00E0] = 0x02;
+  s_fake_ram[0x0C2E] = 0x1C;
+  for (int i = 0; i < 35; ++i) rr_mm7_step();
+  s_fake_ram[0x0BCB] = 0x01;
+  g_rr_host_store_filter(0x0BCB, 0x80);
+  assert(s_rr_mm7.completed);
+
   reset_all();
   unsetenv("RR_MM7_TARGET_STAGE");
   unsetenv("RR_MM7_AUTO_ADVANCE");
   setenv("RR_MM7_TARGET_STAGE", "04", 1);
   setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
   rr_mm7_load();
-  g_interp816_cur_pc = 0xC00C54u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00DF] = 0x04;
   assert(g_rr_host_store_filter(0x0B73, 0x00) == 0x04);
   s_fake_ram[0x00DF] = 0x06;
   s_fake_ram[0x00E0] = 0x02;
@@ -389,7 +445,8 @@ static void test_mm7(void) {
   setenv("RR_MM7_AUTO_ADVANCE", "1", 1);
   rr_mm7_load();
   assert(s_rr_mm7.enabled && s_rr_mm7.target == 0x0A && s_rr_mm7.auto_advance);
-  g_interp816_cur_pc = 0xC00C54u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00DF] = 0x04;
   assert(g_rr_host_store_filter(0x0B73, 0x00) == 0x0A);
   assert(s_rr_mm7.warped);
   s_fake_ram[0x00DF] = 0x06;
@@ -399,21 +456,24 @@ static void test_mm7(void) {
   for (int i = 0; i < 35; ++i) rr_mm7_step();
   assert(s_rr_mm7.items_granted);
   for (int i = 1; i <= 8; ++i) assert(s_fake_ram[0x0B83 + i * 2] == 0x9Cu);
-  g_interp816_cur_pc = 0xC00DFCu;
+  s_fake_ram[0x00E0] = 0x06;
   g_rr_host_store_filter(0x0B7C, 0x01);
   assert(s_rr_mm7.completed);
 }
 
 static void test_mmx_family(void) {
-  /* MMX */
+  /* MMX (stale AOT PC) */
   reset_all();
   unsetenv("RR_MMX_TARGET_STAGE");
   unsetenv("RR_MMX_AUTO_ADVANCE");
   setenv("RR_MMX_TARGET_STAGE", "04", 1);
   rr_mmx_load();
-  g_interp816_cur_pc = 0x809567u;
-  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x04);
+  g_interp816_cur_pc = 0xDEADBEEFu;
   s_fake_ram[0x00D1] = 0x02;
+  s_fake_ram[0x00D2] = 0x00;
+  s_fake_ram[0x00D3] = 0x01;
+  s_fake_ram[0x1F9B] = 0x00;
+  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x04);
   s_fake_ram[0x00D2] = 0x04;
   s_fake_ram[0x00D3] = 0x04;
   s_fake_ram[0x1F7A] = 0x04;
@@ -427,27 +487,33 @@ static void test_mmx_family(void) {
   setenv("RR_MMX_TARGET_STAGE", "0C", 1);
   setenv("RR_MMX_AUTO_ADVANCE", "1", 1);
   rr_mmx_load();
-  g_interp816_cur_pc = 0x809567u;
-  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x0C);
+  g_interp816_cur_pc = 0xDEADBEEFu;
   s_fake_ram[0x00D1] = 0x02;
+  s_fake_ram[0x00D2] = 0x00;
+  s_fake_ram[0x00D3] = 0x01;
+  s_fake_ram[0x1F9B] = 0x00;
+  assert(g_rr_host_store_filter(0x1F7A, 0x00) == 0x0C);
   s_fake_ram[0x00D2] = 0x04;
   s_fake_ram[0x00D3] = 0x04;
   s_fake_ram[0x1F7A] = 0x0C;
   for (int i = 0; i < 35; ++i) rr_mmx_step();
   assert((s_fake_ram[0x1F99] & 0x0Fu) == 0x0Fu);
   for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1F88 + i * 2] == 0x5Cu);
-  g_interp816_cur_pc = 0x809B88u;
   g_rr_host_store_filter(0x00D3, 0x0A);
   assert(s_rr_mmx.completed);
 
-  /* MMX2 */
+  /* MMX2 (stale AOT PC) */
   reset_all();
   unsetenv("RR_MMX2_TARGET_STAGE");
   unsetenv("RR_MMX2_AUTO_ADVANCE");
   setenv("RR_MMX2_TARGET_STAGE", "09", 1);
   setenv("RR_MMX2_AUTO_ADVANCE", "1", 1);
   rr_mmx2_load();
-  g_interp816_cur_pc = 0x0096D6u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00D0] = 0x02;
+  s_fake_ram[0x00D1] = 0x00;
+  s_fake_ram[0x00D2] = 0x01;
+  s_fake_ram[0x1FD2] = 0x00;
   assert(g_rr_host_store_filter(0x1FAD, 0x00) == 0x09);
   s_fake_ram[0x00D1] = 0x04;
   s_fake_ram[0x00D2] = 0x04;
@@ -455,17 +521,20 @@ static void test_mmx_family(void) {
   for (int i = 0; i < 35; ++i) rr_mmx2_step();
   assert(s_rr_mmx2.items_granted && (s_fake_ram[0x1FD0] & 0x0Fu) == 0x0Fu);
   for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBB + i * 2] == 0x5Cu);
-  g_interp816_cur_pc = 0x009A08u;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx2.completed);
 
-  /* MMX3 */
+  /* MMX3 (stale AOT PC) */
   reset_all();
   unsetenv("RR_MMX3_TARGET_STAGE");
   unsetenv("RR_MMX3_AUTO_ADVANCE");
   setenv("RR_MMX3_TARGET_STAGE", "04", 1);
   rr_mmx3_load();
-  g_interp816_cur_pc = 0x009A21u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00D0] = 0x02;
+  s_fake_ram[0x00D1] = 0x00;
+  s_fake_ram[0x00D2] = 0x01;
+  s_fake_ram[0x1FD3] = 0x00;
   assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x04);
   s_fake_ram[0x00D1] = 0x04;
   s_fake_ram[0x00D2] = 0x04;
@@ -481,7 +550,11 @@ static void test_mmx_family(void) {
   setenv("RR_MMX3_TARGET_STAGE", "0E", 1);
   setenv("RR_MMX3_AUTO_ADVANCE", "1", 1);
   rr_mmx3_load();
-  g_interp816_cur_pc = 0x009A21u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x00D0] = 0x02;
+  s_fake_ram[0x00D1] = 0x00;
+  s_fake_ram[0x00D2] = 0x01;
+  s_fake_ram[0x1FD3] = 0x00;
   assert(g_rr_host_store_filter(0x1FAE, 0x00) == 0x0E);
   s_fake_ram[0x00D1] = 0x04;
   s_fake_ram[0x00D2] = 0x04;
@@ -491,7 +564,6 @@ static void test_mmx_family(void) {
   assert((s_fake_ram[0x1FD8] & 0x0Fu) == 0x0Fu);
   assert((s_fake_ram[0x1FD3] & 0x40u) == 0x40u);
   for (int i = 0; i < 8; ++i) assert(s_fake_ram[0x1FBC + i * 2] == 0x5Cu);
-  g_interp816_cur_pc = 0x009D74u;
   g_rr_host_store_filter(0x00D2, 0x0A);
   assert(s_rr_mmx3.completed);
 }
@@ -527,13 +599,23 @@ static void test_sgng(void) {
   setenv("RR_SGNG_AUTO_ADVANCE", "1", 1);
   rr_sgng_load();
   assert(s_rr_sgng.enabled && s_rr_sgng.target == 9);
-  g_interp816_cur_pc = 0x81AADEu;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_fake_ram[0x0278] = 0x01;
+  s_fake_ram[0x1FC6] = 0x00;
   assert(g_rr_host_store_filter(0x028D, 0x00) == 0x09);
   assert(s_rr_sgng.warped && s_fake_ram[0x0291] == 1);
   s_fake_ram[0x0278] = 0x04;
   for (int i = 0; i < 35; ++i) rr_sgng_step();
-  g_interp816_cur_pc = 0x03D095u;
+  /* Death ($0278=0x05) or time-over ($0278=0x0B with $1FD4==0) must NOT complete. */
+  s_fake_ram[0x1FD4] = 0x30;
   g_rr_host_store_filter(0x0278, 0x05);
+  assert(!s_rr_sgng.completed);
+  s_fake_ram[0x1FD4] = 0x00;
+  g_rr_host_store_filter(0x0278, 0x0B);
+  assert(!s_rr_sgng.completed);
+  /* Clear ($0278=0x0B or 0x02 with $1FD4 > 0) completes. */
+  s_fake_ram[0x1FD4] = 0x30;
+  g_rr_host_store_filter(0x0278, 0x0B);
   assert(s_rr_sgng.completed);
 }
 
@@ -545,12 +627,17 @@ static void test_sciv(void) {
   setenv("RR_SCIV_AUTO_ADVANCE", "1", 1);
   rr_sciv_load();
   assert(s_rr_sciv.enabled && s_rr_sciv.target == 0x42);
-  g_interp816_cur_pc = 0x0094D5u;
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_rr_sciv.field = 40;
+  s_fake_ram[0x007E] = 0x00;
+  s_fake_ram[0x007F] = 0x20;
+  s_fake_ram[0x13C2] = 0x00;
+  s_fake_ram[0x13C4] = 0x00;
+  s_fake_ram[0x1E02] = 0x00;
   assert(g_rr_host_store_filter(0x0086, 0x00) == 0x42);
   assert(s_rr_sciv.warped);
   s_fake_ram[0x0070] = 0x06;
   for (int i = 0; i < 35; ++i) rr_sciv_step();
-  g_interp816_cur_pc = 0x06C19Au;
   g_rr_host_store_filter(0x0070, 0x0B);
   assert(s_rr_sciv.completed);
 }
@@ -565,14 +652,30 @@ static void test_jb(void) {
   assert(s_rr_jb.enabled && s_rr_jb.target == 0x0A);
   s_rr_jb.field = 91;
   assert(rr_jb_boot_press() == RR_SB_PAD_A);
-  g_interp816_cur_pc = 0x008085u;
-  assert(g_rr_host_store_filter(0x015F, 0x02) == 0x02);
-  assert(s_rr_jb.warped && s_fake_ram[0x014F] == 0x0A);
+  /* Cold-boot reset writes (field < 30 / $010F == 0x03) must NOT warp under stale AOT PC. */
+  g_interp816_cur_pc = 0xDEADBEEFu;
+  s_rr_jb.field = 5;
+  s_fake_ram[0x010F] = 0x03;
+  assert(g_rr_host_store_filter(0x014F, 0x00) == 0x00);
+  assert(!s_rr_jb.warped);
+  /* New Game $014F clear at field >= 30 with $010F != 0x03 warps to target stage. */
+  s_rr_jb.field = 40;
   s_fake_ram[0x010F] = 0x00;
+  assert(g_rr_host_store_filter(0x014F, 0x00) == 0x0A);
+  assert(s_rr_jb.warped && s_fake_ram[0x014F] == 0x0A && s_fake_ram[0x0150] == 0x00);
   for (int i = 0; i < 35; ++i) rr_jb_step();
-  g_interp816_cur_pc = 0x00F34Fu;
   g_rr_host_store_filter(0x015E, 0x00);
   assert(s_rr_jb.completed);
+  /* Verify $00:80B0 pre-opcode hook fallback also warps when store filter didn't run. */
+  reset_all();
+  unsetenv("RR_JB_TARGET_STAGE");
+  unsetenv("RR_JB_AUTO_ADVANCE");
+  setenv("RR_JB_TARGET_STAGE", "05", 1);
+  rr_jb_load();
+  assert(s_pre_hook_count == 1 && s_pre_hooks[0].pc == 0x0080B0u);
+  CpuState cpu = { s_fake_ram };
+  s_pre_hooks[0].hook(&cpu, 0x0080B0u);
+  assert(s_rr_jb.warped && s_fake_ram[0x014F] == 0x05 && s_fake_ram[0x0150] == 0x00);
 }
 
 static void test_kss(void) {

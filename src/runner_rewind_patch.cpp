@@ -43,6 +43,11 @@ std::optional<std::string> patchRunnerRewindStateUi(std::string_view source) {
     constexpr std::string_view anchor = "extern \"C\" bool cyc_state_ui_open(int rewind) {";
     constexpr std::string_view implementation =
         "extern \"C\" bool cyc_state_ui_rewind_seconds(int seconds) {\n"
+        "    const char *rr_rw_u = std::getenv(\"RR_REWIND_UNLOCKED\");\n"
+        "    if (!rr_rw_u || rr_rw_u[0] != '1') {\n"
+        "        announce(\"Rewind is locked (unlock in 1337 menu)\");\n"
+        "        return false;\n"
+        "    }\n"
         "    if (seconds < 1 || seconds > 60 || !enabled || !available() || history.empty() ||\n"
         "        !host.frames_done || host.frame_seconds <= 0.0) return false;\n"
         "    const long now = host.frames_done();\n"
@@ -77,6 +82,10 @@ std::optional<std::string> patchRunnerRewindStateUi(std::string_view source) {
     constexpr std::string_view openAnchor = "extern \"C\" bool cyc_state_ui_open(int rewind) {";
     constexpr std::string_view openGate =
         "extern \"C\" bool cyc_state_ui_open(int rewind) {\n"
+        "    if (rewind) {\n"
+        "        const char *rr_rw_u = std::getenv(\"RR_REWIND_UNLOCKED\");\n"
+        "        if (!rr_rw_u || rr_rw_u[0] != '1') { announce(\"Rewind is locked (unlock in 1337 menu)\"); return false; }\n"
+        "    }\n"
         "    if (rewind && !enabled) { announce(\"Rewind is locked (enable in 1337 menu)\"); return false; }\n"
         "    if (!rewind) {\n"
         "        const char *rr_u = std::getenv(\"RR_SAVESTATES_UNLOCKED\");\n"
@@ -187,6 +196,11 @@ std::optional<std::string> patchRunnerRewindTcp(std::string_view source) {
     constexpr std::string_view stateRegistration =
         "    cyc_tcp_register(\"state\", \"frame, menu, drive, toast, HLE, disk save, bindings, build\", tcp_state);";
     constexpr std::string_view handler =
+        "static bool rr_rewind_unlocked(void)\n"
+        "{\n"
+        "    const char *v = getenv(\"RR_REWIND_UNLOCKED\");\n"
+        "    return v && v[0] == '1';\n"
+        "}\n\n"
         "static bool s_rr_rw_active;\n"
         "#ifndef CYC_WITH_RECOMP_UI\n"
         "typedef struct {\n"
@@ -214,7 +228,7 @@ std::optional<std::string> patchRunnerRewindTcp(std::string_view source) {
         "{\n"
         "    int depth = s_set.rewind_depth;\n"
         "    int interval = s_set.rewind_interval;\n"
-        "    if (!s_set.rewind_enabled || !states_available()) {\n"
+        "    if (!rr_rewind_unlocked() || !s_set.rewind_enabled || !states_available()) {\n"
         "        if (s_rr_rw_count > 0) rr_rw_clear();\n"
         "        return;\n"
         "    }\n"
@@ -278,7 +292,7 @@ std::optional<std::string> patchRunnerRewindTcp(std::string_view source) {
         "}\n\n"
         "static bool rr_rw_rewind_seconds(int seconds)\n"
         "{\n"
-        "    if (seconds < 1 || seconds > 60 || !s_set.rewind_enabled || s_rr_rw_count <= 0) return false;\n"
+        "    if (seconds < 1 || seconds > 60 || !rr_rewind_unlocked() || !s_set.rewind_enabled || s_rr_rw_count <= 0) return false;\n"
         "    long frames_back = (long)seconds * 60L;\n"
         "    if (frames_back < 1) frames_back = 1;\n"
         "    const long target = s_frames_done - frames_back;\n"
@@ -325,7 +339,7 @@ std::optional<std::string> patchRunnerNativeRewindLoop(std::string_view source) 
     constexpr std::string_view pausedLoopReplacement =
         "#ifndef CYC_WITH_RECOMP_UI\n"
         "        s_rr_rw_active = !online && !open && !inactive && !s_rr_full_paused &&\n"
-        "                         s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
+        "                         rr_rewind_unlocked() && s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
         "        if (s_rr_rw_active) {\n"
         "            if (edge[CYC_SC_REWIND] || s_rr_rw_cooldown <= 0) {\n"
         "                rr_rw_step_back();\n"
@@ -341,7 +355,7 @@ std::optional<std::string> patchRunnerNativeRewindLoop(std::string_view source) 
     constexpr std::string_view rawLoopReplacement =
         "#ifndef CYC_WITH_RECOMP_UI\n"
         "        s_rr_rw_active = !online && !open && !inactive &&\n"
-        "                         s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
+        "                         rr_rewind_unlocked() && s_set.rewind_enabled && st.shortcut[CYC_SC_REWIND];\n"
         "        if (s_rr_rw_active) {\n"
         "            if (edge[CYC_SC_REWIND] || s_rr_rw_cooldown <= 0) {\n"
         "                rr_rw_step_back();\n"

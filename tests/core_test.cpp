@@ -1345,6 +1345,25 @@ int main() {
         check(ngCheats[0].formatUnholdCommand() == "UNHOLD 0065");
 
         check(rr::invincibilityHoldCommandsForStage("Tetris").empty());
+        // SNES & Genesis invincibility specs.
+        check(rr::supportedInvincibilitySpecs().size() == 16);
+        const auto* smwSpec = rr::findInvincibilitySpec("Super Mario World");
+        check(smwSpec != nullptr && smwSpec->console == "SNES");
+        check(rr::invincibilityHoldCommandsForStage("Super Mario World").size() == 1);
+        check(rr::invincibilityHoldCommandsForStage("Super Mario World")[0] == "HOLD 1497 02");
+        const auto* mm7Spec = rr::findInvincibilitySpec("Mega Man 7");
+        check(mm7Spec != nullptr && mm7Spec->console == "SNES");
+        check(rr::invincibilityHoldCommandsForStage("Mega Man 7")[0] == "HOLD 0C2E 1C");
+        const auto* scivSpec = rr::findInvincibilitySpec("Super Castlevania IV");
+        check(scivSpec != nullptr && scivSpec->console == "SNES");
+        check(rr::invincibilityHoldCommandsForStage("Super Castlevania IV")[0] == "HOLD 13F4 10");
+        const auto* s3Spec = rr::findInvincibilitySpec("Sonic the Hedgehog 3");
+        check(s3Spec != nullptr && s3Spec->console == "Genesis");
+        check(rr::invincibilityHoldCommandsForStage("Sonic the Hedgehog 3")[0] == "HOLD B034 02");
+        const auto* s3kSpec = rr::findInvincibilitySpec("Sonic 3 & Knuckles");
+        check(s3kSpec != nullptr && s3kSpec->console == "Genesis");
+        check(rr::invincibilityHoldCommandsForStage("Sonic 3 & Knuckles")[0] == "HOLD B034 02");
+
         for (const auto& rom : rr::supportedRoms()) {
             if (!rr::findInvincibilitySpec(rom.gameTitle)) {
                 check(!rr::invincibilityUnsupportedReason(rom).empty());
@@ -1662,6 +1681,26 @@ int main() {
             check(mainCpp.find("RR_AUDIO_NORMALIZE") != std::string::npos);
             check(mainCpp.find("RR_AUDIO_MUTE") != std::string::npos);
             check(mainCpp.find("audio-v2") != std::string::npos);
+
+            // Raster mid-frame CGRAM + V=0 HDMAEN baseline & JB warp regression checks.
+            check(buildSnes.find("def patch_framework_raster_cgram_and_hdma(") != std::string::npos);
+            check(buildSnes.find("patch_framework_raster_cgram_and_hdma(temporary)") != std::string::npos);
+            check(buildSnes.find("0x00E2BDu") != std::string::npos);
+
+            // Session-only rewind lock, SNES/Genesis live invincibility, AOT-safe stage hooks,
+            // and MM7 cutscene skips.
+            check(mainCpp.find("rewindUnlocked_") != std::string::npos);
+            check(mainCpp.find("configuredRewindEnabled") == std::string::npos);
+            check(mainCpp.find("RR_INVINCIBILITY_CONTROL_FILE") != std::string::npos);
+            check(mainCpp.find("RR_INVINCIBILITY_HOLDS") != std::string::npos);
+            check(buildSnes.find("SnesRewindUnlocked") != std::string::npos);
+            check(buildSnes.find("RR_REWIND_UNLOCKED") != std::string::npos);
+            check(buildSnes.find("def patch_framework_invincibility(") != std::string::npos);
+            check(buildSnes.find("rr_invinc_tick();") != std::string::npos);
+            check(buildGenesis.find("rr_genesis_invinc_tick()") != std::string::npos);
+            const std::string rewindPatch = readSource("src/runner_rewind_patch.cpp");
+            check(rewindPatch.find("RR_REWIND_UNLOCKED") != std::string::npos);
+            check(rewindPatch.find("rr_rewind_unlocked()") != std::string::npos);
 #endif
         }
 
@@ -1738,6 +1777,9 @@ int main() {
             for (const auto& st : run) {
                 check(st.gameLevel >= 0 && st.gameLevel < expected[st.gameIndex].stageCount);
             }
+            check(std::string(rr::snesStageFor("Mega Man X2", 1)->name) == "Morph Moth");
+            check(std::string(rr::snesStageFor("Mega Man X2", 2)->name) == "Wire Sponge");
+            check(std::string(rr::snesStageFor("Mega Man X2", 8)->name) == "Wheel Gator");
         }
 
         // Ninja Gaiden (NES): RAM-based stage-clear detector tests.
