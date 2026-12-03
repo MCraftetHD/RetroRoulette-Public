@@ -5175,11 +5175,10 @@ public:
             /* gbcllr rewinds in place while Backspace (or its pad shortcut) is
              * held, from a fixed 300-frame ring -- five seconds at 60 Hz. There
              * is no depth to pass and no overlay to open, and claiming either
-             * would be a promise the engine does not keep. */
-            if (!rewindEnabled) {
-                if (callback) callback(false, QStringLiteral("Rewind is disabled (enable in 1337 menu)."));
-                return;
-            }
+             * would be a promise the engine does not keep.
+             *
+             * No lock check here: `rewindUnlocked_` is already tested at the top
+             * of this function, before any console is dispatched on. */
             if (statusLabel_) statusLabel_->setText(QStringLiteral("Rewind · hold Backspace in the game window (5s)"));
             if (callback) callback(true, QStringLiteral("Game Boy rewind is in the game window: hold Backspace for up to five seconds."));
             return;
