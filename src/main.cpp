@@ -7,9 +7,11 @@
 #include "run_history.hpp"
 #include "runner_audio_patch.hpp"
 #include "runner_patch_scope.hpp"
+#include "runner_effects_patch.hpp"
 #include "runner_rewind_patch.hpp"
 #include "shared_seed.hpp"
 #include "twitch_integration.hpp"
+#include "viewer_effects.hpp"
 
 #include <QApplication>
 #include <QAudioOutput>
@@ -2561,6 +2563,18 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
         error = "The pinned NESRecomp stage-overlay TCP, SIGPIPE, exit RAM-dump, fill-window, savestate-gate, or audio-controller hook did not match the expected source; no upstream file was modified.";
         return false;
     }
+    // Viewer effects (visual filters, slow motion, controller chaos). The
+    // runtime goes in first: the three hooks below call into it, so applying a
+    // hook to a file without the runtime would produce source that does not
+    // compile -- a failure that would surface only in the upstream build.
+    const auto fxRuntimePatched = rr::patchRunnerEffectsRuntime(*audioCtrlPatched);
+    const auto fxPixelsPatched = fxRuntimePatched ? rr::patchRunnerPixelEffects(*fxRuntimePatched) : std::nullopt;
+    const auto fxSlowMoPatched = fxPixelsPatched ? rr::patchRunnerSlowMotion(*fxPixelsPatched) : std::nullopt;
+    const auto effectsPatched = fxSlowMoPatched ? rr::patchRunnerControllerChaos(*fxSlowMoPatched) : std::nullopt;
+    if (!effectsPatched) {
+        error = "The pinned NESRecomp viewer-effects hook did not match the expected source; no upstream file was modified.";
+        return false;
+    }
     const QString destination = buildDir + "/retro-roulette/cyc_sdl.c";
     const QString rewindUiDestination = buildDir + "/retro-roulette/cyc_state_ui.cpp";
     const QString rewindUiHeaderDestination = buildDir + "/retro-roulette/cyc_state_ui.h";
@@ -2571,7 +2585,7 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     }
     QSaveFile output(destination);
     if (!output.open(QIODevice::WriteOnly) ||
-        output.write(audioCtrlPatched->data(), static_cast<qint64>(audioCtrlPatched->size())) != static_cast<qint64>(audioCtrlPatched->size()) ||
+        output.write(effectsPatched->data(), static_cast<qint64>(effectsPatched->size())) != static_cast<qint64>(effectsPatched->size()) ||
         !output.commit()) {
         error = "Could not write the per-build SDL runner source copy.";
         return false;
@@ -3015,6 +3029,84 @@ bool writeLiveInvincibilityControlFile(const QString& holds) {
         return false;
     }
     return file.commit();
+}
+
+QString effectsControlFilePath() {
+    const QString root = appDataRoot();
+    QDir().mkpath(root);
+    return root + QStringLiteral("/effects-live.cfg");
+}
+
+/* One live effect at a time, deliberately.
+ *
+ * The file the runner reads describes the whole screen state, not a delta, so
+ * writing it always means "this and nothing else". That makes expiry trivial --
+ * the runner clears on its own deadline, and the next write cannot leave a
+ * stale effect behind because it never carried one forward.
+ *
+ * `ttlMs` is a duration, not a timestamp: the launcher's clock and the runner's
+ * SDL performance clock share no epoch.
+ */
+struct LiveEffect {
+    int pixelate = 0;
+    bool ink = false;
+    int zoom = 100;
+    int shake = 0;
+    bool invert = false;
+    bool swap = false;
+    int lag = 0;
+    int slowmo = 100;
+    QString control;
+};
+
+bool writeLiveEffectsControlFile(const LiveEffect& effect, int ttlMs) {
+    static std::atomic<qint64> nextSeq{QDateTime::currentMSecsSinceEpoch()};
+    const qint64 seq = nextSeq.fetch_add(1, std::memory_order_relaxed);
+    const QString path = effectsControlFilePath();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return false;
+    }
+    const QByteArray payload = QStringLiteral(
+        "seq=%1\ncontrol=%2\npixelate=%3\nink=%4\nzoom=%5\nshake=%6\ninvert=%7\nswap=%8\nlag=%9\nslowmo=%10\nttl_ms=%11\n")
+        .arg(seq)
+        .arg(effect.control)
+        .arg(std::clamp(effect.pixelate, 0, 24))
+        .arg(effect.ink ? 1 : 0)
+        .arg(std::clamp(effect.zoom, 100, 300))
+        .arg(std::clamp(effect.shake, 0, 24))
+        .arg(effect.invert ? 1 : 0)
+        .arg(effect.swap ? 1 : 0)
+        .arg(std::clamp(effect.lag, 0, 20))
+        .arg(std::clamp(effect.slowmo, 100, 400))
+        .arg(std::max(0, ttlMs))
+        .toUtf8();
+    if (file.write(payload) != payload.size()) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
+}
+
+/* Translate a catalogue action plus a duration into the runner's fields. */
+LiveEffect liveEffectFor(const QString& action) {
+    LiveEffect effect;
+    effect.control = action;
+    if (action == QStringLiteral("pixelate")) {
+        effect.pixelate = 10;
+    } else if (action == QStringLiteral("ink")) {
+        effect.ink = true;
+    } else if (action == QStringLiteral("zoom")) {
+        effect.zoom = 220;
+        effect.shake = 6;
+    } else if (action == QStringLiteral("slowmo")) {
+        effect.slowmo = 250;
+    } else if (action == QStringLiteral("chaos")) {
+        effect.invert = true;
+        effect.swap = true;
+        effect.lag = 4;
+    }
+    return effect;
 }
 
 QString rewindControlFilePath() {
@@ -4530,10 +4622,32 @@ public:
         if (statusLabel_) statusLabel_->setText("Restarted current stage from the beginning.");
     }
     void showTwitchAlert(const QString& viewer, const QString& reward, const QString& action) {
+        /* The action is shown as-is. The old two-way ternary labelled anything
+         * that was not a rewind as "GAME RESET", which was true when there were
+         * two rewards and is a lie now that there are nine. */
+        const QString shown = action.isEmpty() ? reward : action.toUpper();
         twitchAlertLabel_->setText(QString("TWITCH REDEEM · %1 · %2 · %3")
-            .arg(viewer, reward, action == "rewind" ? QStringLiteral("REWIND") : QStringLiteral("GAME RESET")));
+            .arg(viewer, reward, shown));
         twitchAlertLabel_->show();
         twitchAlertTimer_.start(7000);
+    }
+
+    /* Skip: end the current game early and move on.
+     *
+     * This is deliberately the same path as losing a life -- the run treats a
+     * skip as a forfeited level, not a free pass. Reusing loseLifeAndAdvance
+     * means the split is recorded, the heart is spent, the seed advances, and a
+     * skip that exhausts the last heart ends the run properly. Anything else
+     * would let a viewer buy a stage with no cost to the run's accounting.
+     *
+     * Returns false when there is nothing to skip, so the caller can refund.
+     */
+    bool skipCurrentGameFromTwitch() {
+        if (stage_ >= stages_.size() || historyRecorded_) return false;
+        if (mode_ == RunMode::SoftcoreMedals) return false;
+        if (saveCheckpointRequestId_ > 0) return false;
+        loseLifeAndAdvance();
+        return true;
     }
     bool restartCurrentGameFromTwitch() {
         if (stage_ >= stages_.size()) return false;
@@ -4541,6 +4655,25 @@ public:
         resumeStatePath_.clear();
         launchCurrent();
         return process_.waitForStarted(1500);
+    }
+    /* Invincibility: apply it live if the running game has a spec. Returns
+     * whether it took effect now; false means the caller queues it for the next
+     * supported game. */
+    bool grantInvincibilityFromTwitch(int seconds) {
+        if (stage_ >= stages_.size() || historyRecorded_) return false;
+        if (!invincibilityEnabled_) return false;
+        const auto& game = games_.at(stages_.at(stage_).gameIndex);
+        const auto* spec = rr::findInvincibilitySpec(qs(game.title).toStdString());
+        if (!spec) return false;
+        /* The console must match too: the same title can exist on two systems
+         * with different addresses, and the hold file is address-based. */
+        if (spec->console != game.console.toStdString()) return false;
+        const QString holds = formatRuntimeInvincibilityHolds(game, true, invincibilityTitles_);
+        if (holds.isEmpty()) return false;
+        writeLiveInvincibilityControlFile(holds);
+        invincibilityUntil_ = QDateTime::currentDateTime().addSecs(std::max(1, seconds));
+        if (statusLabel_) statusLabel_->setText(QString("Twitch reward · invincible for %1s").arg(seconds));
+        return true;
     }
     bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
         if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
@@ -7456,6 +7589,9 @@ private:
     int resumeLoadRequestId_ = 0;
     int saveCheckpointRequestId_ = 0;
     int rewindRequestId_ = 0;
+    /* When temporary invincibility lapses. Written by grantInvincibilityFromTwitch
+     * and checked by the queue drain, so a queued grant cannot live forever. */
+    QDateTime invincibilityUntil_;
     int tetrisReadRequestId_ = 0;
     int tetrisLines_ = 0;
     int tetrisSecondsRemaining_ = 180;
@@ -8268,16 +8404,7 @@ public:
             [this](const QString& action, const QString& viewer, const QString& reward, const QString& redemptionId) {
                 statusBar()->showMessage(QString("Twitch · %1 redeemed %2").arg(viewer, reward), 7000);
                 if (activeRun_) activeRun_->showTwitchAlert(viewer, reward, action);
-                if (action == "rewind" && activeRun_) {
-                    const int seconds = configuredRewindSeconds();
-                    if (activeRun_->rewindCurrentGameFromTwitch(seconds, [this, redemptionId](bool applied) {
-                            twitchIntegration_.completeAction(redemptionId, "rewind", applied);
-                            if (!applied) statusBar()->showMessage("Twitch rewind could not be applied; points were refunded.", 9000);
-                        })) return;
-                }
-                bool applied = action == "reset" && activeRun_ && activeRun_->restartCurrentGameFromTwitch();
-                if (!applied) statusBar()->showMessage("Twitch action unavailable: start a supported active game first; points will be refunded.", 9000);
-                twitchIntegration_.completeAction(redemptionId, action, applied);
+                applyViewerEffect(action, redemptionId, viewer, reward);
             });
         setWindowTitle("Retro Roulette");
         setMinimumSize(1024, 620);
@@ -8292,6 +8419,150 @@ public:
         buildUi();
         refreshTable();
     }
+    /* The streamer's per-effect duration, clamped to the effect's own range.
+     * Falls back to the catalogue default when nothing has been configured. */
+    int configuredEffectDuration(const rr::ViewerEffect& effect) const {
+        QSettings settings;
+        const int saved = settings.value(QStringLiteral("twitch/%1.duration").arg(effect.action),
+                                         effect.defaultDuration).toInt();
+        if (effect.maxDuration <= 0) return 0;
+        return std::clamp(saved, effect.minDuration, effect.maxDuration);
+    }
+
+    /* One entry point for every viewer effect, Channel Points or Bits.
+     *
+     * The refund rule is uniform and lives here rather than in each branch: an
+     * effect that cannot run right now is either *queued* (invincibility, which
+     * is worth waiting for) or *refused with a refund* (everything else).
+     * Nothing is ever silently dropped, and a redemption is never left pending
+     * in the channel's queue.
+     */
+    void applyViewerEffect(const QString& actionWithValue, const QString& redemptionId,
+                           const QString& viewer, const QString& reward) {
+        /* A reward that takes viewer input arrives as "action:value". */
+        QString action = actionWithValue;
+        QString value;
+        const qsizetype sep = actionWithValue.indexOf(QLatin1Char(':'));
+        if (sep > 0) { action = actionWithValue.left(sep); value = actionWithValue.mid(sep + 1); }
+
+        const auto* effect = rr::findViewerEffect(action);
+        if (!effect) {
+            refuse(redemptionId, action, "unknown effect");
+            return;
+        }
+        /* The streamer's configured duration, not the catalogue default: a value
+         * set in the settings UI must be what the viewer actually gets. */
+        const int configuredSeconds = configuredEffectDuration(*effect);
+
+        if (action == QStringLiteral("reset")) {
+            const bool applied = activeRun_ && activeRun_->restartCurrentGameFromTwitch();
+            if (applied) { flash(QStringLiteral("RESET by %1").arg(viewer.trimmed().isEmpty() ? reward : viewer)); }
+            else refuse(redemptionId, action, "no game running");
+            return;
+        }
+
+        if (action == QStringLiteral("rewind")) {
+            if (!activeRun_) { refuse(redemptionId, action, "no game running"); return; }
+            bool ok = false;
+            const int seconds = value.isEmpty() ? configuredRewindSeconds() : value.toInt(&ok);
+            const int clamped = ok || value.isEmpty()
+                ? std::clamp(seconds, effect->minDuration, effect->maxDuration)
+                : -1;
+            if (clamped < 0) { refuse(redemptionId, action, "invalid duration"); return; }
+            const bool started = activeRun_->rewindCurrentGameFromTwitch(clamped,
+                [this, redemptionId](bool applied) {
+                    twitchIntegration_.completeAction(redemptionId, QStringLiteral("rewind"), applied);
+                    if (!applied) statusBar()->showMessage(
+                        "Twitch rewind could not be applied; points were refunded.", 9000);
+                });
+            if (started) flash(QStringLiteral("REWIND %1s by %2").arg(clamped).arg(viewer));
+            else refuse(redemptionId, action, "rewind unavailable");
+            return;
+        }
+
+        if (action == QStringLiteral("skip")) {
+            if (!activeRun_) { refuse(redemptionId, action, "no game running"); return; }
+            const bool applied = activeRun_->skipCurrentGameFromTwitch();
+            if (applied) flash(QStringLiteral("SKIPPED by %1").arg(viewer));
+            else refuse(redemptionId, action, "skip unavailable");
+            return;
+        }
+
+        if (action == QStringLiteral("invincible")) {
+            /* Queued rather than refused: invincibility is worth waiting for, and
+             * a viewer who spends points on a puzzle game should get it on the
+             * next game that can use it. */
+            const int seconds = value.isEmpty() ? configuredSeconds : value.toInt();
+            /* Queue only when it did not apply: appending unconditionally would
+             * hand the viewer a second, free grant on the next game. */
+            if (activeRun_ && activeRun_->grantInvincibilityFromTwitch(seconds)) {
+                flash(QStringLiteral("INVINCIBLE %1s by %2").arg(seconds).arg(viewer));
+                twitchIntegration_.completeAction(redemptionId, action, true);
+            } else {
+                pendingInvincibility_.append(seconds);
+                flash(QStringLiteral("INVINCIBILITY QUEUED by %1").arg(viewer),
+                      QStringLiteral("Applies when a supported game starts."));
+                /* Fulfilled, not refunded: the promise is kept, just later. A
+                 * refund here would let the viewer keep the points and still
+                 * receive the queued effect. */
+                twitchIntegration_.completeAction(redemptionId, action, true);
+            }
+            return;
+        }
+
+        /* The timed visual and control effects all go through the same runner
+         * control file. No active run means nothing to affect. */
+        if (!activeRun_) { refuse(redemptionId, action, "no game running"); return; }
+        const int seconds = value.isEmpty() ? configuredSeconds : value.toInt();
+        const LiveEffect live = liveEffectFor(action);
+        if (!writeLiveEffectsControlFile(live, seconds * 1000)) {
+            refuse(redemptionId, action, "control file unwritable");
+            return;
+        }
+        effectUntil_ = QDateTime::currentDateTime().addSecs(seconds);
+        flash(QStringLiteral("%1 for %2s by %3").arg(action.toUpper()).arg(seconds).arg(viewer));
+        twitchIntegration_.completeAction(redemptionId, action, true);
+        startEffectHeartbeat();
+    }
+
+    void refuse(const QString& redemptionId, const QString& action, const QString& why) {
+        statusBar()->showMessage(
+            QStringLiteral("Twitch %1 unavailable (%2); points were refunded.").arg(action, why), 9000);
+        /* An empty id means a Bits purchase: there is no redemption to cancel,
+         * and Twitch cannot refund bits. Say so rather than doing nothing
+         * silently. */
+        if (redemptionId.isEmpty())
+            statusBar()->showMessage(
+                QStringLiteral("A bits purchase for %1 could not be applied.").arg(action), 12000);
+        else
+            twitchIntegration_.completeAction(redemptionId, action, false);
+    }
+
+    /* Three arguments, all meaningful: the alert label renders
+     * "TWITCH REDEEM · <viewer> · <reward> · <action>", so passing a detail
+     * string as the viewer would put a sentence where a name belongs. */
+    void flash(const QString& headline, const QString& detail = QString()) {
+        const QString line = detail.isEmpty() ? headline
+                                              : headline + QStringLiteral(" · ") + detail;
+        if (activeRun_) activeRun_->showTwitchAlert(line, detail, QString());
+        statusBar()->showMessage(line, 9000);
+    }
+
+    /* Write the effect file once more on the deadline, so the runner's own
+     * expiry and the launcher agree even if the runner polled late. */
+    void startEffectHeartbeat() {
+        QTimer::singleShot(1000, this, [this] {
+            if (effectUntil_.isValid() && QDateTime::currentDateTime() < effectUntil_) {
+                startEffectHeartbeat();
+                return;
+            }
+            writeLiveEffectsControlFile(LiveEffect(), 0);
+            effectUntil_ = QDateTime();
+            /* Anything queued for a game that never started is not lost: it is
+             * retried on the next launch. */
+        });
+    }
+
     ~MainWindow() override {
         shuttingDown_ = true;
         if (compileManager_) {
@@ -8795,32 +9066,104 @@ private:
         // ── 4. Twitch ─────────────────────────────────────────────────────────
         auto* twitchPage = makePage();
 
-        auto* twitchCard = makeCard(twitchPage, "CHANNEL POINTS INTEGRATION",
-            "Connect your channel to manage Reset Game and Rewind rewards via EventSub WebSocket.");
+        auto* twitchCard = makeCard(twitchPage, "VIEWER REWARDS",
+            "Sell viewer interactions for Channel Points, Bits, or both. Every effect is configured separately.");
         auto* twitchForm = new QFormLayout;
         twitchForm->setSpacing(10);
         auto* twitchClientId = new QLineEdit(QSettings().value("twitch/clientId").toString());
         twitchClientId->setPlaceholderText("Twitch Developer Application Client ID");
         styleInput(twitchClientId);
-        auto* resetCost = new QSpinBox;
-        resetCost->setRange(1, 1000000);
-        resetCost->setValue(std::clamp(QSettings().value("twitch/resetCost", 1000).toInt(), 1, 1000000));
-        resetCost->setSuffix(" pts");
-        styleInput(resetCost);
-        auto* rewindCost = new QSpinBox;
-        rewindCost->setRange(1, 1000000);
-        rewindCost->setValue(std::clamp(QSettings().value("twitch/rewindCost", 1000).toInt(), 1, 1000000));
-        rewindCost->setSuffix(" pts");
-        styleInput(rewindCost);
-        auto* costsRow = new QHBoxLayout;
-        costsRow->setSpacing(12);
-        costsRow->addWidget(new QLabel("Reset Game"));
-        costsRow->addWidget(resetCost, 1);
-        costsRow->addWidget(new QLabel("Rewind"));
-        costsRow->addWidget(rewindCost, 1);
         twitchForm->addRow("Client ID", twitchClientId);
-        twitchForm->addRow("Reward costs", costsRow);
         twitchCard->addLayout(twitchForm);
+
+        /* One row per catalogue entry, built from the table so a new effect
+         * appears here without touching this file. Each row carries its own
+         * enable switch, price, currency and (where the effect has one)
+         * duration -- the task's requirement that costs, durations and toggles
+         * are per effect, not global. */
+        auto* rewardGrid = new QGridLayout;
+        rewardGrid->setHorizontalSpacing(10);
+        rewardGrid->setVerticalSpacing(8);
+        const QStringList headers{QStringLiteral("Effect"), QStringLiteral("On"),
+                                  QStringLiteral("Price"), QStringLiteral("Currency"),
+                                  QStringLiteral("Duration")};
+        for (int col = 0; col < headers.size(); ++col) {
+            auto* label = new QLabel(headers.at(col));
+            label->setStyleSheet("color:#8b93a1;font-size:10px;font-weight:700;letter-spacing:0.08em;");
+            rewardGrid->addWidget(label, 0, col);
+        }
+
+        struct RewardRow {
+            QCheckBox* enabled = nullptr;
+            QSpinBox* cost = nullptr;
+            QComboBox* currency = nullptr;
+            QSpinBox* duration = nullptr;
+        };
+        QHash<QString, RewardRow> rewardRows;
+
+        int row = 1;
+        for (const auto& effect : rr::viewerEffects()) {
+            RewardRow widgets;
+            QSettings settings;
+            const QString enabledKey = QStringLiteral("twitch/%1.enabled").arg(effect.action);
+            const QString currencyKey = QStringLiteral("twitch/%1.currency").arg(effect.action);
+            const QString durationKey = QStringLiteral("twitch/%1.duration").arg(effect.action);
+
+            auto* name = new QLabel(effect.title);
+            name->setToolTip(effect.summary);
+            name->setStyleSheet("font-weight:600;");
+
+            widgets.enabled = new QCheckBox;
+            widgets.enabled->setChecked(settings.value(enabledKey, effect.defaultEnabled).toBool());
+
+            widgets.cost = new QSpinBox;
+            widgets.cost->setRange(effect.minCost, effect.maxCost);
+            widgets.cost->setValue(std::clamp(settings.value(QStringLiteral("twitch/%1").arg(effect.settingsKey),
+                                                            effect.defaultCost).toInt(),
+                                              effect.minCost, effect.maxCost));
+            styleInput(widgets.cost);
+
+            widgets.currency = new QComboBox;
+            widgets.currency->addItem("Channel Points", 0);
+            /* Bits are only offered for effects the cheer grammar can name. */
+            if (effect.supportsBits) widgets.currency->addItem("Bits", 1);
+            const int savedCurrency = settings.value(currencyKey, 0).toInt();
+            widgets.currency->setCurrentIndex(std::max(0, widgets.currency->findData(savedCurrency)));
+            styleInput(widgets.currency);
+            /* A duration is meaningless for a one-shot effect; disable rather
+             * than hide, so the row keeps its shape. */
+            widgets.duration = new QSpinBox;
+            widgets.duration->setRange(std::max(0, effect.minDuration),
+                                       std::max(0, effect.maxDuration));
+            widgets.duration->setValue(std::clamp(settings.value(durationKey, effect.defaultDuration).toInt(),
+                                                  effect.minDuration, effect.maxDuration));
+            widgets.duration->setSuffix(" s");
+            widgets.duration->setEnabled(effect.maxDuration > 0);
+            styleInput(widgets.duration);
+
+            /* The price suffix follows the currency, so "1200 pts" never sits
+             * next to a currency dropdown set to Bits. */
+            auto syncSuffix = [cost = widgets.cost, currency = widgets.currency] {
+                cost->setSuffix(currency->currentData().toInt() == 1 ? QStringLiteral(" bits")
+                                                                     : QStringLiteral(" pts"));
+            };
+            syncSuffix();
+            QObject::connect(widgets.currency, &QComboBox::currentIndexChanged, cost,
+                             [syncSuffix](int) { syncSuffix(); });
+
+            rewardGrid->addWidget(name, row, 0);
+            rewardGrid->addWidget(widgets.enabled, row, 1);
+            rewardGrid->addWidget(widgets.cost, row, 2);
+            rewardGrid->addWidget(widgets.currency, row, 3);
+            rewardGrid->addWidget(widgets.duration, row, 4);
+            rewardRows.insert(effect.action, widgets);
+            ++row;
+        }
+        twitchCard->addLayout(rewardGrid);
+        twitchCard->addWidget(makeHint(
+            "Bits purchases work by cheering the effect name, e.g. \"Cheer500 pixelate\". "
+            "A cheer below the effect's price applies nothing. Channel Points refund automatically "
+            "when an effect cannot run."));
         twitchCard->addWidget(makeHint("Redirect URL: http://localhost:43870/twitch-auth/ · OAuth tokens stay in memory only."));
 
         auto* twitchActions = new QHBoxLayout;
@@ -8852,13 +9195,26 @@ private:
         twitchPage->addStretch();
 
         connect(&twitchIntegration_, &TwitchIntegration::statusChanged, twitchStatusLabel, &QLabel::setText);
-        connect(twitchConnect, &QPushButton::clicked, this, [this, twitchClientId, resetCost, rewindCost, twitchStatusLabel] {
+        connect(twitchConnect, &QPushButton::clicked, this,
+            [this, twitchClientId, rewardRows, twitchStatusLabel] {
             QSettings settings;
             settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
-            settings.setValue("twitch/resetCost", resetCost->value());
-            settings.setValue("twitch/rewindCost", rewindCost->value());
+            QHash<QString, int> costs;
+            QSet<QString> enabled, bitsActions;
+            for (auto it = rewardRows.cbegin(); it != rewardRows.cend(); ++it) {
+                const auto* effect = rr::findViewerEffect(it.key());
+                if (!effect) continue;
+                settings.setValue(QStringLiteral("twitch/%1").arg(effect->settingsKey), it.value().cost->value());
+                settings.setValue(QStringLiteral("twitch/%1.enabled").arg(it.key()), it.value().enabled->isChecked());
+                settings.setValue(QStringLiteral("twitch/%1.currency").arg(it.key()),
+                                  it.value().currency->currentData());
+                settings.setValue(QStringLiteral("twitch/%1.duration").arg(it.key()), it.value().duration->value());
+                costs.insert(it.key(), it.value().cost->value());
+                if (it.value().enabled->isChecked()) enabled.insert(it.key());
+                if (it.value().currency->currentData().toInt() == 1) bitsActions.insert(it.key());
+            }
             settings.sync();
-            twitchIntegration_.connectAccount(twitchClientId->text(), resetCost->value(), rewindCost->value());
+            twitchIntegration_.connectAccount(twitchClientId->text(), costs, enabled, bitsActions);
             twitchStatusLabel->setText(twitchIntegration_.status());
         });
         connect(twitchDisconnect, &QPushButton::clicked, this, [this, twitchStatusLabel] {
@@ -8952,9 +9308,10 @@ private:
         settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
         settings.setValue("tetris/goalLines", tetrisGoalLines->value());
         settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
+        /* Per-effect costs, currencies, durations and toggles are written by the
+         * "connect" handler, which owns those widgets. Only the client id is
+         * global enough to save here. */
         settings.setValue("twitch/clientId", twitchClientId->text().trimmed());
-        settings.setValue("twitch/resetCost", resetCost->value());
-        settings.setValue("twitch/rewindCost", rewindCost->value());
         settings.setValue("audio/globalVolume", cueVolumePercent_);
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("audio/autoNormalize", autoNormalizeCheck->isChecked());
@@ -13221,6 +13578,7 @@ private:
         run->setInvincibilityOverride(invincibilityEnabled_, invincibilityGames_);
         run->onOpenCheatMenu = [this] { openSecretInvincibilityDialog(); };
         run->onAudioSettingsChanged = [this] { cueVolumePercent_ = configuredCueVolumePercent(); };
+        drainQueuedInvincibility();
         if (allowPlayAgain) {
             run->onPlayAgain = [this] {
                 QTimer::singleShot(0, this, [this] {
@@ -13230,6 +13588,25 @@ private:
             };
         }
     }
+    /* Fire a queued invincibility grant as soon as a game that supports it is
+     * running, and only then.
+     *
+     * The grant is attempted once per stage launch: if the stage that just
+     * started is not supported, the queue is left alone so the next supported
+     * game still gets it. A viewer's points are never spent on nothing, and they
+     * are never spent twice -- the entry is removed the moment it applies.
+     */
+    void drainQueuedInvincibility() {
+        if (pendingInvincibility_.isEmpty() || !activeRun_) return;
+        const int seconds = pendingInvincibility_.first();
+        if (!activeRun_->grantInvincibilityFromTwitch(seconds)) return;
+        pendingInvincibility_.removeFirst();
+        statusBar()->showMessage(
+            QStringLiteral("Queued invincibility applied for %1s.").arg(seconds), 9000);
+        if (!pendingInvincibility_.isEmpty())
+            QTimer::singleShot(0, this, [this] { drainQueuedInvincibility(); });
+    }
+
     bool promptInvincibilityPassword() {
         if (invincibilitySessionUnlocked_) return true;
         QWidget* dialogParent = (activeRun_ && activeRun_->isVisible())
@@ -13930,6 +14307,14 @@ private:
     QLabel* librarySummaryLabel_ = nullptr;
     QLabel* runnerVersionLabel_ = nullptr;
     QLabel* versionBadge_ = nullptr;
+    /* Viewer effects that could not run when bought and are waiting for a game
+     * that can use them. Only invincibility queues; everything else is refunded,
+     * because making a viewer wait for a pixelate is worse than letting them
+     * try again. Seconds, oldest first. */
+    QList<int> pendingInvincibility_;
+    /* Wall-clock deadline of the running timed effect, used to write the "off"
+     * control file at the same moment the runner's own deadline passes. */
+    QDateTime effectUntil_;
     bool invincibilitySessionUnlocked_ = false;
     bool rewindUnlocked_ = false;
     bool savestatesUnlocked_ = false;

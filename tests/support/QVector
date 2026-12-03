@@ -1,0 +1,3 @@
+#pragma once
+#include <vector>
+template<class T> class QVector : public std::vector<T> {};

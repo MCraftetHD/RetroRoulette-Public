@@ -14,6 +14,8 @@
 #include <QWebSocket>
 #include <functional>
 
+#include "viewer_effects.hpp"
+
 class QNetworkReply;
 
 class TwitchIntegration final : public QObject {
@@ -22,7 +24,13 @@ public:
     explicit TwitchIntegration(QObject* parent = nullptr);
     QString overlayUrl() const;
     QString status() const { return status_; }
-    void connectAccount(const QString& clientId, int resetCost, int rewindCost);
+    /* Costs and enable switches come from settings, one entry per effect in the
+     * catalogue. Passing the catalogue in rather than reading QSettings here
+     * keeps this class testable and keeps the settings UI the single owner of
+     * what a streamer configured. */
+    void connectAccount(const QString& clientId, const QHash<QString, int>& costs,
+                        const QSet<QString>& enabled,
+                        const QSet<QString>& bitsActions);
     void disconnectAccount();
     void completeAction(const QString& redemptionId, const QString& action, bool success);
 
@@ -39,12 +47,19 @@ private:
     void finishAuthorization(const QString& token, const QString& state);
     void validateToken();
     void loadOrCreateRewards();
-    void ensureReward(const QString& title, int cost, const QString& action);
+    /* Ensure the effect at `index` exists and is configured, then move to the
+     * next one. The chain is index-driven because the catalogue is data: adding
+     * an effect must not mean editing four places in this file. */
+    void ensureRewardAt(int index);
     void rewardReady(const QString& action, const QString& rewardId);
+    bool wantsChannelPoints(const QString& action) const;
+    int costFor(const QString& action) const;
     void openEventSub(const QUrl& url = QUrl());
     void handleEventSubMessage(QWebSocket* socket, const QString& message);
     void subscribeToRedemptions(const QString& sessionId);
     void subscribeToReward(const QString& sessionId, const QString& rewardId);
+    void subscribeToCheers(const QString& sessionId);
+    void handleCheer(const QString& messageId, const QJsonObject& event);
     void apiRequest(const QByteArray& method, const QUrl& url, const QJsonObject& body,
                     std::function<void(QNetworkReply*)> completion);
     void handleRedemption(const QString& messageId, const QJsonObject& event);
@@ -69,16 +84,17 @@ private:
     QString accessToken_;
     QString broadcasterId_;
     QString broadcasterName_;
-    QString resetRewardId_;
-    QString rewindRewardId_;
+    QHash<QString, QString> rewardIdByAction_;
     QString oauthState_;
     QHash<QString, QString> existingRewards_;
     QHash<QString, QString> redemptionRewardIds_;
     QString status_ = "Not connected";
     QString overlayHost_ = "127.0.0.1";
     quint16 overlayPort_ = 0;
-    int resetCost_ = 1000;
-    int rewindCost_ = 1000;
+    QHash<QString, int> costs_;
+    QSet<QString> enabled_;
+    QSet<QString> bitsActions_;
+    bool cheersSubscribed_ = false;
     bool disconnecting_ = false;
     bool authorized_ = false;
     QSet<QString> seenMessageIds_;
