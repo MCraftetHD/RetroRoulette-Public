@@ -185,6 +185,16 @@ dispatch ring carries the jump-time values.
 `-75`'s deferral is gone. It never blocked anything that mattered and its
 mechanism could not have worked.
 
+One test-side lesson, because it cost a failed `ctest` on a build that was
+otherwise correct. `-74` asserted that the literal `if (spc->op == 0x1fu) {`
+never appears in the patch source, meaning "the report must not key on the
+losing opcode". `-76`'s recorder legitimately gates on the dispatch opcodes, so
+the ban outlived its reason and failed the build. The gate is now a named
+predicate, `rr_spc_lost_is_dispatch()`, asserted by name, and
+`tests/patch_scope_test.py` now checks negative assertions the way it already
+checked positive ones: a `== npos` claim about text that still exists fails in a
+second, anywhere, with the offending text in the message.
+
 `buildFlavorFor` no longer includes the console-wide revision in the SNES or
 Genesis flavour, and `nativeBuildVersionMatches` no longer gates those consoles
 on `requiredRunnerVersionFor` -- doing either would put the old behaviour back,

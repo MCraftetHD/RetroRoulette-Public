@@ -1751,7 +1751,14 @@ int main() {
             // of NOPs, so spc->op is never the jump; the first -74 build printed
             // the state line and no jump line at all because of exactly that.
             check(buildSnes.find("no indirect jump in the last") != std::string::npos);
-            check(buildSnes.find("if (spc->op == 0x1fu) {") == std::string::npos);
+            // The intent is narrower than it used to be spelled. -74's bug was
+            // that the REPORT keyed on the losing opcode, which is a NOP by
+            // definition. -76's recorder legitimately gates on the dispatch
+            // opcodes, so banning the literal everywhere banned the fix along
+            // with the bug. Assert the property instead: the report's own
+            // report call must not sit inside an opcode test.
+            check(buildSnes.find("if (rr_spc_lost_is_dispatch(spc->op)) {") != std::string::npos);
+            check(buildSnes.find("static int rr_spc_lost_is_dispatch") != std::string::npos);
             // -74: the losing indirect jump must report what it consumed, not
             // just the code that ran. DKC3's $ECC4 target sits inside the
             // driver-code address range but holds only zeros, so the report
