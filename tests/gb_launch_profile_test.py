@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -413,6 +414,100 @@ class ScopeTest(unittest.TestCase):
                 self.assertLess(defined, class_at,
                                 f"{function} is called from RunWindow but "
                                 f"defined after the class")
+
+
+class SubmoduleTest(unittest.TestCase):
+    """A fresh clone has to end up with an engine `gameboyRoot()` can find.
+
+    This is the defect that replaced the last one. After the dispatch was fixed,
+    every GB build failed with "The pinned gbcllr engine was not found", because
+    `third_party/gbcllr` was in `.gitmodules` and in `scripts/build.py`'s spec
+    table -- but it was never a *tracked gitlink*, so `git clone` did not create
+    the directory and `--init-submodules` never fetched it. Two more faults sat
+    behind that one: the launcher's engine path was never compiled in, and the
+    nested-submodule hints were passed from the superproject, where the paths do
+    not exist, so the init command failed with a pathspec error.
+    """
+
+    @staticmethod
+    def gitlink_paths() -> set[str]:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-s"],
+            capture_output=True, text=True, check=True)
+        paths = set()
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and parts[0] == "160000":
+                paths.add(parts[3])
+        return paths
+
+    def test_every_gitmodules_entry_is_a_tracked_gitlink(self):
+        """`.gitmodules` alone initialises nothing; the index needs the gitlink."""
+        gitmodules = (ROOT / ".gitmodules").read_text(encoding="utf-8")
+        declared = set(re.findall(r"^\s*path\s*=\s*(\S+)\s*$", gitmodules, re.M))
+        self.assertIn("third_party/gbcllr", declared)
+        tracked = self.gitlink_paths()
+        for path in sorted(declared):
+            with self.subTest(path=path):
+                self.assertIn(
+                    path, tracked,
+                    f"{path} is declared in .gitmodules but has no gitlink in the "
+                    f"index, so a fresh clone never creates it")
+
+    def test_gbcllr_gitlink_is_the_pinned_commit(self):
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-s", "--", "third_party/gbcllr"],
+            capture_output=True, text=True, check=True).stdout.split()
+        pinned = re.search(r"RR_GBCLLR_REF\s+\"([0-9a-f]{40})\"",
+                           (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")).group(1)
+        self.assertEqual(result[1], pinned,
+                         "the gitlink must be the revision RR_GBCLLR_REF names")
+
+    def test_engine_path_is_compiled_into_the_launcher(self):
+        """Defined but not passed through is the bug that hit RR_GBCLLR_REF."""
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('RR_GBCLLR_SOURCE_DIR="${GBCLLR_SOURCE_DIR}"', cmake)
+
+    def test_init_submodules_includes_the_gb_engine(self):
+        build = (ROOT / "scripts" / "build.py").read_text(encoding="utf-8")
+        self.assertIn('"third_party" / "gbcllr"', build)
+        # It must be in a table the init loop iterates, not merely mentioned.
+        self.assertIn("optional_by_submodule", build)
+        self.assertIn("required_by_submodule + optional_by_submodule", build)
+
+    def test_nested_submodule_paths_are_relative_to_the_submodule(self):
+        """The hints are used inside `git -C <submodule>`, not from the root.
+
+        Passing them from the superproject produced
+        `pathspec 'external' did not match any file(s) known to git`, so the
+        engine's own submodules were never initialised.
+        """
+        build = (ROOT / "scripts" / "build.py").read_text(encoding="utf-8")
+        start = build.index("def _init_nested(")
+        end = build.index('print("+ Initializing missing', start)
+        body = build[start:end]
+        self.assertNotIn('"--", *nested', body,
+                         "pathspecs are relative to the submodule and must not "
+                         "be forwarded from the superproject")
+        self.assertIn('"submodule", "update", "--init", "--recursive"', body)
+
+
+class EnginePathAgreementTest(unittest.TestCase):
+    """The three places that name the engine's marker file must agree."""
+
+    MARKER = "cmake/GBCLLRGame.cmake"
+
+    def test_launcher_and_helper_search_the_same_file(self):
+        body = function_body(MAIN_CPP, "QString gameboyRoot()")
+        self.assertIn(f'"/{self.MARKER}"', body)
+        helper = (ROOT / "scripts" / "build_gb.py").read_text(encoding="utf-8")
+        self.assertIn(self.MARKER, helper)
+
+    def test_build_py_checks_the_same_file(self):
+        # build.py composes the path with `Path /` parts, so the literal
+        # "cmake/GBCLLRGame.cmake" never appears; the file name is the check.
+        build = (ROOT / "scripts" / "build.py").read_text(encoding="utf-8")
+        self.assertIn("GBCLLRGame.cmake", build)
 
 
 class InstallTest(unittest.TestCase):

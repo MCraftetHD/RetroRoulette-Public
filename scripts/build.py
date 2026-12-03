@@ -250,30 +250,64 @@ def check_submodules(*, auto_init: bool = True) -> None:
             },
         ),
     ]
+    # Game Boy is not in `required_by_submodule`: the launcher neither links
+    # gbcllr nor needs it to build, so a checkout without it is still a working
+    # launcher for the other three consoles. It is listed here and initialized
+    # anyway, because the alternative is what actually happened --
+    # `--init-submodules` skipped it, gameboyRoot() found nothing, and every GB
+    # build failed with "engine not found" after the player pressed BUILD.
+    optional_by_submodule: list[tuple[Path, dict[str, Path]]] = [
+        (
+            ROOT / "third_party" / "gbcllr",
+            {
+                "gbcllr": ROOT / "third_party" / "gbcllr" / "cmake" / "GBCLLRGame.cmake",
+                "gbcllr recomp-ui": ROOT / "third_party" / "gbcllr" / "third_party" / "recomp-ui" / "CMakeLists.txt",
+                "gbcllr recomp-net": ROOT / "third_party" / "gbcllr" / "third_party" / "recomp-net" / "CMakeLists.txt",
+                "gbcllr shared-cores": ROOT / "third_party" / "gbcllr" / "external" / "shared-cores" / "recomp-mod-core" / "CMakeLists.txt",
+            },
+        ),
+    ]
     missing_subdirs = {
         subdir
         for subdir, markers in required_by_submodule
         if any(not marker.is_file() for marker in markers.values())
     }
+    missing_subdirs |= {
+        subdir
+        for subdir, markers in optional_by_submodule
+        if any(not marker.is_file() for marker in markers.values())
+    }
+    # `required_by_submodule` keeps its promise: the hard failure below only
+    # ever names a submodule the launcher genuinely cannot do without.
+    _ = optional_by_submodule
     if missing_subdirs and auto_init:
         git = _find_git_executable()
         if not git:
             fail("Git is required to initialize submodules. Install Git and retry.")
 
         def _init_nested(subdir: Path, nested: list[str] | None) -> None:
-            if nested is None:
-                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
-                return
-            if "segagenesisrecomp" in nested:
-                run([git, "-C", str(subdir), "submodule", "update", "--init", "--", *nested])
-                run([git, "-C", str(subdir / "segagenesisrecomp"), "submodule", "update", "--init", "--recursive", "--", "external"])
-            elif nested:
-                run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive", "--", *nested])
+            """Finish the nested submodules of one freshly added submodule.
+
+            This runs *inside* `subdir` (`git -C`), so every path it names is
+            relative to that submodule, not to the superproject. That distinction
+            is not cosmetic: the Game Boy entry used to pass its hints
+            ("external", "third_party/recomp-ui") from the superproject, where
+            neither path exists, so `--init-submodules` failed on
+            `pathspec ... did not match any file(s) known to git` every time --
+            which is why a fresh clone had no engine.
+
+            `--recursive` with no pathspec is used throughout: it initialises
+            every nested submodule but the ones git marks `update = none`
+            ("shallow" entries), which is the behaviour wanted here. Naming the
+            paths adds nothing and is what broke.
+            """
+            _ = nested  # kept for the call sites; see the docstring above
+            run([git, "-C", str(subdir), "submodule", "update", "--init", "--recursive"])
 
         print("+ Initializing missing recompilation submodules...", flush=True)
         specs_by_dir = {subdir: (url, ref, nested) for subdir, url, ref, nested in _pinned_submodule_specs()}
         if (ROOT / ".git").exists():
-            for subdir, _markers in required_by_submodule:
+            for subdir, _markers in required_by_submodule + optional_by_submodule:
                 if subdir not in missing_subdirs:
                     continue
                 _url, _ref, nested = specs_by_dir[subdir]
@@ -285,7 +319,7 @@ def check_submodules(*, auto_init: bool = True) -> None:
                     _init_nested(subdir, nested)
         else:
             print("+ No .git metadata found (source ZIP); fetching pinned public submodules.", flush=True)
-            for subdir, _markers in required_by_submodule:
+            for subdir, _markers in required_by_submodule + optional_by_submodule:
                 if subdir not in missing_subdirs:
                     continue
                 url, ref, nested = specs_by_dir[subdir]

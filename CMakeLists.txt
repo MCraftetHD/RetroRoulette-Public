@@ -58,6 +58,21 @@ endif()
 string(REGEX REPLACE [[.*"([^"]+)".*]] [[\1]] RR_GENESIS_PATCH_REVISION "${RR_GENESIS_PATCH_LINES}")
 message(STATUS "Genesis runtime stage hook patch: ${RR_GENESIS_PATCH_REVISION}")
 
+# Game Boy is optional: unlike the other three consoles the launcher does not
+# link its engine, and a checkout without it still builds and plays everything
+# else. But a checkout that *has* the submodule must have the file the launcher
+# searches for, or gameboyRoot() silently returns empty and every GB build dies
+# with "engine not found" after the player pressed BUILD.
+if(EXISTS "${GBCLLR_SOURCE_DIR}/.git" AND
+   NOT EXISTS "${GBCLLR_SOURCE_DIR}/cmake/GBCLLRGame.cmake")
+  message(FATAL_ERROR
+    "third_party/gbcllr is checked out but cmake/GBCLLRGame.cmake is missing. "
+    "Run: git submodule update --init --recursive")
+endif()
+if(NOT EXISTS "${GBCLLR_SOURCE_DIR}/cmake/GBCLLRGame.cmake")
+  message(STATUS "Game Boy engine not present; Game Boy titles cannot be built")
+endif()
+
 if(NOT EXISTS "${SNESRECOMP_SOURCE_DIR}/runner/runner.cmake")
   message(FATAL_ERROR "SNESRecomp source is required. Clone with --recurse-submodules or run: git submodule update --init --recursive")
 endif()
@@ -139,6 +154,7 @@ target_compile_definitions(retro-roulette PRIVATE
   RR_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 target_compile_definitions(retro-roulette PRIVATE
+  RR_GBCLLR_SOURCE_DIR="${GBCLLR_SOURCE_DIR}"
   RR_SNESRECOMP_SOURCE_DIR="${SNESRECOMP_SOURCE_DIR}"
   RR_SNESRECOMP_REF="${RR_SNESRECOMP_REF}"
   RR_SNES_PATCH_REVISION="${RR_SNES_PATCH_REVISION}"
