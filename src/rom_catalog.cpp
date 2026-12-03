@@ -124,6 +124,22 @@ const std::vector<SupportedRom>& supportedRoms() {
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x63522553u},
         {"Sonic the Hedgehog 3", "USA", 2097152, "", 3,
          "Sega", "Sonic the Hedgehog", 1994, {"Action", "Platformer"}, "Genesis", 0x9BC192CEu},
+        /* Game Boy. Handheld DMG cartridges only: gbcllr recompiles these to
+         * native code, and the SGB-enhanced images below are still plain DMG
+         * cartridges -- they merely advertise Super Game Boy borders. */
+        {"Bubble Bobble", "USA, Europe", 131072, "569881bea21cf5fd542ff3dfc40e1626c6748ceb", 2,
+         "Taito", "Bubble Bobble", 1991, {"Action", "Arcade", "Platformer"}, "GB", 0xD516841Du},
+        {"Bubble Bobble Part 2", "USA, Europe", 131072, "e258d852713f392454d4291032ce50ad325aba86", 3,
+         "Taito", "Bubble Bobble", 1993, {"Action", "Arcade", "Platformer"}, "GB", 0x4106D781u},
+        {"Donkey Kong Land 2", "USA, Europe", 524288, "89cc4f01653a6105ee5c00e10fc65aa1437fd320", 3,
+         "Rare", "Donkey Kong", 1996, {"Action", "Platformer"}, "GB", 0x2827E5D4u},
+        {"Donkey Kong Land III", "USA, Europe", 524288, "a33f10194b5b228863c04abd0e65c7cc5d73fc3e", 4,
+         "Rare", "Donkey Kong", 1997, {"Action", "Platformer"}, "GB", 0xB40C159Cu},
+        {"Super Mario Land 2: 6 Golden Coins", "USA, Europe", 524288,
+         "bba408539ecbf8d322324956d859bc86e2a9977b", 2,
+         "Nintendo", "Super Mario", 1992, {"Action", "Platformer"}, "GB", 0xD5EC24E4u},
+        {"Wario Land II", "USA, Europe", 1048576, "c65820b2e52d00e6ce60e0a432fab002fec4386f", 2,
+         "Nintendo", "Wario", 1998, {"Action", "Platformer"}, "GB", 0x9C54358Du},
     };
     return catalog;
 }

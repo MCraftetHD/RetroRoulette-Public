@@ -7,11 +7,13 @@ ROMs/
 ├── finished/
 │   ├── nes/       # Catalogued NES ROMs accepted by the launcher
 │   ├── snes/      # Catalogued SNES ROMs accepted by the launcher
-│   └── genesis/   # Catalogued Sega Genesis ROMs accepted by the launcher
+│   ├── genesis/   # Catalogued Sega Genesis ROMs accepted by the launcher
+│   └── gb/        # Catalogued Game Boy ROMs accepted by the launcher
 └── experimental/
     ├── nes/       # Uncatalogued / WIP / alternate-region NES ROMs
     ├── snes/      # Uncatalogued / WIP SNES ROMs
-    └── genesis/   # Uncatalogued / unsupported-revision Sega Genesis ROMs
+    ├── genesis/   # Uncatalogued / unsupported-revision Sega Genesis ROMs
+    └── gb/        # Uncatalogued / WIP Game Boy ROMs
 ```
 
 ## Finished vs. Experimental
