@@ -604,6 +604,61 @@ class BuildSpeedTest(unittest.TestCase):
                       "a tree another build is writing must be left alone")
 
 
+class StaleBuildTest(unittest.TestCase):
+    """A Game Boy build must be retired when the *engine* changes.
+
+    The reported failure: cheat support landed, the library showed the existing
+    builds as current with no UPDATE, and launching one exited 1 with
+    "gbcllr: unknown option: --cheats". The identity that decides "is this build
+    current" did not mention the engine patch, so nothing asked for a rebuild.
+    """
+
+    def test_the_identity_covers_the_engine_patch(self):
+        body = function_body(MAIN_CPP, "QString gameboyBuildRevision()")
+        self.assertIn("scripts/gb_engine_patch.py", body,
+                      "the engine patch is part of what a GB build contains")
+        self.assertIn("PATCH_REVISION", body)
+        self.assertIn("_GB_BUILD_REVISION", body)
+
+    def test_both_revisions_are_in_the_returned_string(self):
+        body = function_body(MAIN_CPP, "QString gameboyBuildRevision()")
+        self.assertIn("staging + QLatin1Char('+') + engine", body,
+                      "the identity must differ when either revision moves")
+
+    def test_reading_the_constant_is_a_start_of_line_match(self):
+        """`PATCH_REVISION` is a prefix of nothing else, but `_GB_BUILD_REVISION`
+        would also match a line that merely mentions it; anchors make the intent
+        explicit."""
+        body = function_body(MAIN_CPP, "QString helperScriptConstant(")
+        self.assertIn("line.startsWith(name)", body)
+
+    def test_the_stamp_covers_the_patch_script_too(self):
+        body = function_body(MAIN_CPP, "QString nativeBuildStampFor(")
+        # Read as a *file*, not as prose: the comment above mentions the name.
+        self.assertIn('QFile patchScript(supportRoot() + "/scripts/gb_engine_patch.py")', body,
+                      "hashing only build_gb.py let an engine edit leave a build "
+                      "looking current")
+        self.assertIn("digest.addData(patchScript.readAll())", body)
+        self.assertIn('if (game.console == "GB") {', body)
+
+    def test_the_revisions_really_differ_when_the_patch_moves(self):
+        """Against the real files, the way the launcher reads them."""
+        def constant(script, name):
+            for line in script.read_text(encoding="utf-8").splitlines():
+                if not line.startswith(name):
+                    continue
+                open_quote, close_quote = line.find('"'), line.rfind('"')
+                if open_quote >= 0 and close_quote > open_quote:
+                    return line[open_quote + 1:close_quote]
+            return None
+        staging = constant(ROOT / "scripts" / "build_gb.py", "_GB_BUILD_REVISION")
+        engine = constant(ROOT / "scripts" / "gb_engine_patch.py", "PATCH_REVISION")
+        self.assertTrue(staging and engine)
+        self.assertNotEqual(f"{staging}+{engine}", staging,
+                            "a build's identity must not equal the staging "
+                            "revision alone, which is what shipped the bug")
+
+
 class AutoAdvanceTest(unittest.TestCase):
     """A Game Boy stage must not start a detector that cannot work.
 
