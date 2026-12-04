@@ -12,9 +12,11 @@ to the user. Two ways the install rules broke in the field:
 
         file INSTALL cannot find "E:/retro-roulette-main/E"
 
-    This is not a Windows-only bug in a testable sense: a POSIX directory may
-    legally be named "E:", which is what this test uses to reproduce the same
-    path shape without a Windows host.
+    The defect is reproducible on any host: an absolute Windows path already
+    begins with a drive letter, and on POSIX a directory may legally be named
+    "E:", so the probe gets a colon two characters into the string either way.
+    Paths are written with forward slashes, because a backslash in a CMake
+    string is an escape and CMake rejects "C:\\Users" outright.
 
   * `install(DIRECTORY "${SOME_SOURCE_DIR}/")` with an empty variable becomes
     `install(DIRECTORY "/")` and copies the filesystem root. Every install
@@ -32,6 +34,7 @@ The CMake checks are skipped when no `cmake` binary is available.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -141,8 +144,77 @@ def test_source_trees_are_guarded(text: str) -> None:
               f"the filesystem root")
 
 
+def probe_tree(src: pathlib.Path, title: str, windows: bool | None = None) -> pathlib.Path:
+    """Where the probe build puts one game tree.
+
+    The point is the *shape* of the path a CMake variable holds, not the tree
+    itself. An absolute Windows path already begins with a drive letter, so the
+    colon sits two characters into the string -- which is the whole bug. A
+    directory literally named "E:" cannot exist on Windows, so there we use the
+    temp path as it is.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        return src / "retro-roulette-main" / "third_party" / title
+    return src / "E:" / "retro-roulette-main" / "third_party" / title
+
+
+def probe_cmake_path(path: pathlib.Path) -> str:
+    """A path as CMake can read it.
+
+    Backslashes are the problem: a Windows path in a CMake string is an escape
+    sequence: a temp path under C:\\Users makes CMake stop with "Invalid
+    character escape". Forward slashes are valid separators on every platform
+    CMake supports.
+    """
+    return path.as_posix()
+
+
+def old_split_source_dir(name: str, source_dir: str) -> str:
+    """What the previous CMakeLists.txt computed for a "name:path" spec.
+
+    Kept so the test can prove it still reproduces the defect instead of
+    quietly asserting nothing.
+    """
+    pair = f"{name}:{source_dir}".replace(":", ";").split(";")
+    return pair[1] if len(pair) > 1 else ""
+
+
+def test_probe_reproduces_a_drive_letter_path() -> None:
+    """The probe must actually carry a ':' inside the path, on any host."""
+    for is_windows in (False, True):
+        if is_windows:
+            fake = pathlib.Path("C:/Users/Druzi/AppData/Local/Temp/tmp1/src")
+        else:
+            fake = pathlib.Path("/tmp/tmp1/src")
+
+        rendered = probe_cmake_path(probe_tree(fake, "sonicthehedgehogrecomp", is_windows))
+        check(":" in rendered,
+              f"probe path {rendered!r} has no colon, so it does not reproduce "
+              f"the drive-letter path shape the install rules must survive")
+
+        # And the defect must still be reproducible from that path: the old
+        # "name:path" split loses the tail after the drive letter.
+        truncated = old_split_source_dir("sonicthehedgehogrecomp", rendered)
+        check(truncated != rendered,
+              f"the old name:path split still recovers {rendered!r}, so this "
+              f"probe no longer reproduces the defect")
+
+    # The failure this test exists to prevent: a Windows source path written
+    # into a CMake string makes CMake stop with "Invalid character escape".
+    windows_definition = (
+        'set(SONIC1RECOMP_SOURCE_DIR "'
+        + probe_cmake_path(probe_tree(fake, "sonicthehedgehogrecomp", True))
+        + '")'
+    )
+    check("\\" not in windows_definition,
+          "the probe writes a backslash into a CMake string, which CMake reads "
+          "as an escape and rejects: " + windows_definition)
+
+
 def test_cmake_installs_drive_letter_paths() -> None:
-    """The real thing: a source dir under a directory named "E:".
+    """The real thing: the install rules run against a drive-letter path.
 
     Only run when cmake is present. This reproduces the Windows path shape on
     any host without needing Windows.
@@ -160,24 +232,16 @@ def test_cmake_installs_drive_letter_paths() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         src = pathlib.Path(tmp) / "src"
         src.mkdir()
-        # "E:" is a legal POSIX directory name and gives the same path shape as
-        # an absolute Windows path: a colon two characters into the string.
         for index, (title, _variable) in enumerate(GENESIS_TITLES):
-            tree = src / "E:" / "retro-roulette-main" / "third_party" / title
-            (tree / "sub").mkdir(parents=True)
+            tree = probe_tree(src, title)
+            (tree / "sub").mkdir(parents=True, exist_ok=True)
             (tree / "sub" / f"{index}.txt").write_text(f"{title}\n", encoding="utf-8")
 
         # The third title gets an empty source dir: it must be skipped, not
         # fatally copy the filesystem root.
-        # Absolute, and still carrying a "E:" path segment: ':' appears inside
-        # the string, which is the shape that broke the old "name:path" split.
-        roots = {
-            variable: f"{src}/E:/retro-roulette-main/third_party/{title}"
-            for title, variable in GENESIS_TITLES
-        }
         definitions = "\n".join(
-            f'set({variable} "{roots[variable]}")'
-            for _title, variable in GENESIS_TITLES[:2]
+            f'set({variable} "{probe_cmake_path(probe_tree(src, title))}")'
+            for title, variable in GENESIS_TITLES[:2]
         ) + f"\nset({GENESIS_TITLES[2][1]} \"\")"
 
         (src / "CMakeLists.txt").write_text(
@@ -188,21 +252,24 @@ def test_cmake_installs_drive_letter_paths() -> None:
         )
 
         dist = pathlib.Path(tmp) / "dist"
+        build = src / "build"
         configure = subprocess.run(
-            [cmake, "-S", str(src), "-B", str(src / "build")],
+            [cmake, "-S", str(src), "-B", str(build)],
             capture_output=True, text=True,
         )
         if configure.returncode != 0:
-            check(False, f"install rules do not configure: {configure.stderr.strip()[:400]}")
+            output = (configure.stderr or "") + (configure.stdout or "")
+            check(False,
+                  "install rules do not configure: " + output.strip()[:600])
             return
 
         install = subprocess.run(
-            [cmake, "--install", str(src / "build"), "--prefix", str(dist)],
+            [cmake, "--install", str(build), "--prefix", str(dist)],
             capture_output=True, text=True,
         )
         check(install.returncode == 0,
               "cmake --install failed on a drive-letter source path: "
-              f"{(install.stderr or install.stdout).strip()[:400]}")
+              + ((install.stderr or "") + (install.stdout or "")).strip()[:600])
 
         for index, (title, _variable) in enumerate(GENESIS_TITLES[:2]):
             installed = dist / "share" / "retro-roulette" / title / "sub" / f"{index}.txt"
@@ -220,6 +287,7 @@ def main() -> int:
     test_no_name_path_splitting(text)
     test_genesis_titles_are_separate_arguments(text)
     test_source_trees_are_guarded(text)
+    test_probe_reproduces_a_drive_letter_path()
     test_cmake_installs_drive_letter_paths()
 
     if FAILURES:
