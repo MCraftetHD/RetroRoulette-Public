@@ -144,8 +144,11 @@ namespace {
 QMutex diagnosticLogMutex;
 QFile diagnosticLogFile;
 /* The descriptor the session log is open on, mirrored for the crash handler:
- * that path may not touch Qt, so it cannot ask the QFile. */
+ * that path may not touch Qt, so it cannot ask the QFile. POSIX only -- the
+ * handler writes to it with write(2). */
+#ifdef __unix__
 int diagnosticLogFd = -1;
+#endif
 bool diagnosticFileLogging = false;
 bool verboseLogging = false;
 
@@ -313,23 +316,34 @@ void reproduceSignal(int signum) {
     switch (signum) {
     case SIGSEGV: name = "SIGSEGV (segmentation fault)"; break;
     case SIGABRT: name = "SIGABRT (abort)"; break;
+#ifdef SIGBUS
     case SIGBUS:  name = "SIGBUS"; break;
+#endif
     case SIGILL:  name = "SIGILL"; break;
     case SIGFPE:  name = "SIGFPE"; break;
     default: break;
     }
     char line[256];
     const int length = std::snprintf(line, sizeof(line),
-        "\n[crash] launcher terminated by %s; backtrace follows\n", name);
+        "\n[crash] launcher terminated by %s\n", name);
     if (length > 0) {
         const std::size_t count = static_cast<std::size_t>(std::min<int>(length, sizeof(line) - 1));
         std::fwrite(line, 1, count, stderr);
         std::fflush(stderr);
+#ifdef __unix__
         if (diagnosticLogFd >= 0) (void)!::write(diagnosticLogFd, line, count);
+#endif
     }
 #ifdef __unix__
+    /* A backtrace is POSIX-only here: execinfo.h does not exist on Windows, and
+     * this file has to compile there too. The signal line above is still worth
+     * having without it. */
     void* frames[64];
     const int captured = ::backtrace(frames, 64);
+    const char trailer[] = "[crash] backtrace follows\n";
+    std::fwrite(trailer, 1, sizeof(trailer) - 1, stderr);
+    std::fflush(stderr);
+    if (diagnosticLogFd >= 0) (void)!::write(diagnosticLogFd, trailer, sizeof(trailer) - 1);
     ::backtrace_symbols_fd(frames, captured, STDERR_FILENO);
     if (diagnosticLogFd >= 0) ::backtrace_symbols_fd(frames, captured, diagnosticLogFd);
 #endif
@@ -340,7 +354,10 @@ void reproduceSignal(int signum) {
 void installCrashHandler() {
     std::signal(SIGSEGV, reproduceSignal);
     std::signal(SIGABRT, reproduceSignal);
+#ifdef SIGBUS
+    /* Bus error: POSIX only, and not defined by MSVC. */
     std::signal(SIGBUS, reproduceSignal);
+#endif
     std::signal(SIGILL, reproduceSignal);
     std::signal(SIGFPE, reproduceSignal);
 }
@@ -370,7 +387,9 @@ void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
     const QString path = sessionLogPath(logDirectory, started);
     diagnosticLogFile.setFileName(path);
     if (diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+#ifdef __unix__
         diagnosticLogFd = diagnosticLogFile.handle();
+#endif
     } else {
         std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
                      path.toLocal8Bit().constData(), diagnosticLogFile.errorString().toLocal8Bit().constData());

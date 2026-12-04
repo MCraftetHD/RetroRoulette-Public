@@ -57,55 +57,26 @@ def function_body(text: str, signature: str) -> str:
     raise AssertionError(f"unbalanced braces after {signature!r}")
 
 
-HARNESS = r"""
-#include <csignal>
-#include <cstdio>
-#include <algorithm>
-#include <fcntl.h>
-#include <execinfo.h>
-#include <unistd.h>
+def extract_handler() -> str:
+    """The handler *verbatim* from src/main.cpp.
 
-int diagnosticLogFd = -1;
-
-void reproduceSignal(int signum) {
-    const char* name = "unknown";
-    switch (signum) {
-    case SIGSEGV: name = "SIGSEGV (segmentation fault)"; break;
-    case SIGABRT: name = "SIGABRT (abort)"; break;
-    case SIGBUS:  name = "SIGBUS"; break;
-    case SIGILL:  name = "SIGILL"; break;
-    case SIGFPE:  name = "SIGFPE"; break;
-    default: break;
-    }
-    char line[256];
-    const int length = std::snprintf(line, sizeof(line),
-        "\n[crash] launcher terminated by %s; backtrace follows\n", name);
-    if (length > 0) {
-        const std::size_t count = static_cast<std::size_t>(std::min<int>(length, sizeof(line) - 1));
-        std::fwrite(line, 1, count, stderr);
-        std::fflush(stderr);
-        if (diagnosticLogFd >= 0) (void)!::write(diagnosticLogFd, line, count);
-    }
-    void* frames[64];
-    const int captured = ::backtrace(frames, 64);
-    ::backtrace_symbols_fd(frames, captured, STDERR_FILENO);
-    if (diagnosticLogFd >= 0) ::backtrace_symbols_fd(frames, captured, diagnosticLogFd);
-    std::signal(signum, SIG_DFL);
-    std::raise(signum);
-}
-
-int main() {
-    diagnosticLogFd = ::open(LOGPATH, O_WRONLY|O_CREAT|O_TRUNC, 0644);
-    std::signal(SIGSEGV, reproduceSignal);
-    std::signal(SIGABRT, reproduceSignal);
-    std::signal(SIGBUS, reproduceSignal);
-    std::signal(SIGILL, reproduceSignal);
-    std::signal(SIGFPE, reproduceSignal);
-    volatile int* p = nullptr;
-    *p = 42;
-    return 0;
-}
-"""
+    An earlier version of this test carried a hand-copied copy of the handler
+    and compiled that. The copy drifted from the real code exactly once already
+    -- the real one had an unguarded write(2) that broke the Windows build while
+    the copy compiled fine. Compiling the real text is the only version of this
+    test that cannot lie.
+    """
+    text = MAIN.read_text(encoding="utf-8")
+    start = text.index("void reproduceSignal(int signum)")
+    depth = 0
+    for i in range(text.index("{", start), len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    raise AssertionError("unbalanced braces in reproduceSignal")
 
 
 def compile_and_crash() -> None:
@@ -113,19 +84,55 @@ def compile_and_crash() -> None:
     if not compiler:
         print("skip (no C++ compiler)")
         return
+    handler = extract_handler()
+    prologue = """#include <csignal>
+#include <cstdio>
+#include <algorithm>
+#include <cstddef>
+#ifdef __unix__
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
+int diagnosticLogFd = -1;
+#endif
+
+"""
+    epilogue = """
+int main() {
+#ifdef __unix__
+    diagnosticLogFd = ::open(LOGPATH, O_WRONLY|O_CREAT|O_TRUNC, 0644);
+#endif
+    installCrashHandler();
+    volatile int* p = nullptr;
+    *p = 42;   /* the crash this reports on */
+    return 0;
+}
+"""
     with tempfile.TemporaryDirectory() as tmp:
         directory = pathlib.Path(tmp)
         log = directory / "crash.log"
         source = directory / "crash.cpp"
-        source.write_text(HARNESS.replace("LOGPATH", f'"{log}"'), encoding="utf-8")
+        source.write_text(
+            prologue + handler + "\n" + extract_installer() + "\n"
+            + epilogue.replace("LOGPATH", f'"{log}"'),
+            encoding="utf-8")
+
+        # The Windows path: no unistd.h, no execinfo.h, no SIGBUS.
+        portable = subprocess.run([compiler, "-fsyntax-only", "-U__unix__", "-U__linux__",
+                                   str(source)], capture_output=True, text=True)
+        check(portable.returncode == 0,
+              "the real handler compiles without POSIX symbols (Windows path)")
+        if portable.returncode != 0:
+            print(portable.stderr[:2000])
+
         binary = directory / "crash"
         build = subprocess.run([compiler, "-O1", "-rdynamic", "-o", str(binary), str(source)],
                                capture_output=True, text=True)
         if build.returncode != 0:
-            check(False, "the crash-report shape compiles")
+            check(False, "the real handler compiles")
             print(build.stderr[:2000])
             return
-        check(True, "the crash-report shape compiles")
+        check(True, "the real handler compiles")
         run = subprocess.run([str(binary)], capture_output=True, text=True)
         check(run.returncode < 0 or run.returncode == 139,
               "the process still dies from the signal (exit status preserved)")
@@ -134,6 +141,20 @@ def compile_and_crash() -> None:
               "the session log says which signal arrived")
         check("backtrace follows" in report and report.count("\n") > 3,
               "the session log carries a backtrace")
+
+
+def extract_installer() -> str:
+    text = MAIN.read_text(encoding="utf-8")
+    start = text.index("void installCrashHandler()")
+    depth = 0
+    for i in range(text.index("{", start), len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    raise AssertionError("unbalanced braces in installCrashHandler")
 
 
 def main() -> int:
@@ -162,6 +183,24 @@ def main() -> int:
     check("::write(" in handler and "backtrace_symbols_fd" in handler,
           "the handler reports with write(2) and backtrace_symbols_fd(3)")
     check("diagnosticLogFd" in handler, "the handler appends to the session log")
+
+    # This file builds on Windows too, where there is no unistd.h, no execinfo.h
+    # and no SIGBUS. A POSIX call outside a guard is a build break, not a style
+    # issue -- it caught this handler once already.
+    # Collect every __unix__ block (there is more than one) and count only there.
+    guarded = "".join(m.group(0) for m in
+                      re.finditer(r"#ifdef __unix__.*?#endif", handler, re.S))
+    unguarded = re.sub(r"#ifdef __unix__.*?#endif", "", handler, flags=re.S)
+    for posix_only in ("::write(", "backtrace", "STDERR_FILENO"):
+        check(posix_only not in unguarded,
+              f"{posix_only} does not appear outside a __unix__ guard")
+        if posix_only in handler:
+            check(posix_only in guarded, f"{posix_only} is behind a __unix__ guard")
+    check("#ifdef SIGBUS" in handler or "SIGBUS" not in handler,
+          "SIGBUS is guarded inside the handler (undefined on MSVC)")
+    installer = function_body(text, "void installCrashHandler()")
+    check("SIGBUS" not in installer or "#ifdef SIGBUS" in installer,
+          "SIGBUS is guarded in the installer")
 
     # The descriptor the handler writes to must be the log's own.
     check("diagnosticLogFd = diagnosticLogFile.handle();" in text,
