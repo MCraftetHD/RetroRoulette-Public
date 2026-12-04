@@ -528,19 +528,45 @@ QString supportRoot() {
  * script's revision plus the engine pin it stages against. Both are part of the
  * flavour, so bumping either retires every GB build instead of launching a
  * binary built before the change. */
-QString gameboyBuildRevision() {
-    const QString fallback = QStringLiteral("gbcllr-first-light-v1");
-    QFile helper(supportRoot() + "/scripts/build_gb.py");
+/* One constant out of a helper script, by name: `NAME = "value"`.
+ *
+ * Deliberately dumb. The alternative is importing Python from the launcher, and
+ * the only thing needed here is the text of a revision, which is what decides
+ * whether a build is current. */
+QString helperScriptConstant(const QString& script, const QString& name, const QString& fallback) {
+    QFile helper(supportRoot() + "/" + script);
     if (!helper.open(QIODevice::ReadOnly | QIODevice::Text)) return fallback;
     const QStringList lines = QString::fromUtf8(helper.readAll()).split(QLatin1Char('\n'));
     for (const QString& line : lines) {
-        const int marker = line.indexOf(QStringLiteral("_GB_BUILD_REVISION"));
-        if (marker != 0) continue;
+        if (!line.startsWith(name)) continue;
         const int open = line.indexOf(QLatin1Char('"'));
         const int close = line.lastIndexOf(QLatin1Char('"'));
         if (open >= 0 && close > open) return line.mid(open + 1, close - open - 1);
     }
     return fallback;
+}
+
+QString gameboyBuildRevision() {
+    /* Two revisions, not one.
+     *
+     * `_GB_BUILD_REVISION` describes how scripts/build_gb.py stages a cartridge.
+     * It says nothing about the engine's *own* source, which this launcher
+     * rewrites at build time via scripts/gb_engine_patch.py. Leaving the patch
+     * revision out was a real bug: the cheat support landed, the builds already
+     * on disk had none of it, and the library showed them as current and
+     * offered no UPDATE -- then the binary exited 1 with "unknown option:
+     * --cheats" the moment it was launched.
+     *
+     * Both halves are in the identity now, so either one moving retires every
+     * Game Boy build and the library shows UPDATE instead of a broken launch. */
+    const QString staging = helperScriptConstant(QStringLiteral("scripts/build_gb.py"),
+                                                 QStringLiteral("_GB_BUILD_REVISION"),
+                                                 QStringLiteral("gbcllr-first-light-v1"));
+    const QString engine = helperScriptConstant(QStringLiteral("scripts/gb_engine_patch.py"),
+                                                QStringLiteral("PATCH_REVISION"),
+                                                QString());
+    if (engine.isEmpty()) return staging;
+    return staging + QLatin1Char('+') + engine;
 }
 bool resetBuildDirectoryIfCMakeSourceMoved(const QString& buildDir, const QString& sourceDir,
                                            QString& error) {
@@ -1783,6 +1809,14 @@ QString nativeBuildStampFor(const rr::Game& game) {
     QFile source(supportRoot() + "/" + script);
     if (source.open(QIODevice::ReadOnly)) digest.addData(source.readAll());
     else digest.addData("<unreadable>");
+    /* A Game Boy build is the helper *and* the engine patch it applies, so the
+     * stamp has to cover both. Hashing only build_gb.py meant an edit to
+     * gb_engine_patch.py could leave a build looking current. */
+    if (game.console == "GB") {
+        QFile patchScript(supportRoot() + "/scripts/gb_engine_patch.py");
+        if (patchScript.open(QIODevice::ReadOnly)) digest.addData(patchScript.readAll());
+        else digest.addData("<no engine patch script>");
+    }
     digest.addData(buildFlavorFor(game).toUtf8());
     return QString::fromLatin1(digest.result().toHex().left(16));
 }
