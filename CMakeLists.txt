@@ -247,6 +247,12 @@ if(BUILD_TESTING)
     # the title screen. The module is C in the patch script, so it is compiled.
     add_test(NAME sb3-host-module
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/sb3_host_module_test.py)
+    # A segfault used to leave one shell line and nothing in the log. This checks
+    # the handler is installed once logging is up, that it stays async-signal-
+    # safe, and then compiles it and makes it crash: the marker and a backtrace
+    # must land in the file the handler was given.
+    add_test(NAME crash-report
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/crash_report_test.py)
   endif()
 endif()
 
