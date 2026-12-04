@@ -10253,8 +10253,8 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
     )
 
     # The window title. OBS matches a capture source by title, and each runner
-    # names its window differently; RR_WINDOW_TITLE gives every console one
-    # constant prefix to capture on. Applied here because this is the statement
+    # names its window differently; RR_WINDOW_TITLE gives every console the same
+    # window name to capture on. Applied here because this is the statement
     # that sets the title from the game's own header, and the branch below it is
     # the "(Recompiled)" fallback.
     replace_once(
