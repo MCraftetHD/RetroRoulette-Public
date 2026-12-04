@@ -633,6 +633,126 @@ class AutoAdvanceTest(unittest.TestCase):
                          MAIN_CPP[gb:gb + 400])
 
 
+class AccessControlTest(unittest.TestCase):
+    """A method added to a class must not change who can reach its neighbours.
+
+    This one is here because it happened. ``setOnTop`` was added next to
+    ``syncAudioControllerFromSettings`` with a ``private:`` in front of it and a
+    ``private:`` after it. That looked tidy and was wrong: the class was
+    ``public:`` at that point, so the trailing specifier quietly made a dozen
+    existing methods private, and the launcher stopped compiling. The compiler
+    caught it; nothing here did.
+    """
+
+    def run_window_text(self) -> str:
+        start = MAIN_CPP.index("class RunWindow final")
+        # The class ends at the first closing brace in column zero after it.
+        end = MAIN_CPP.index("\n};", start)
+        return MAIN_CPP[start:end]
+
+    def specifiers(self) -> list[str]:
+        return [line.strip() for line in self.run_window_text().splitlines()
+                if line.strip() in ("public:", "private:", "protected:")]
+
+    def test_the_class_has_the_specifiers_it_always_had(self):
+        """Pinned literally, so a new one is a deliberate edit.
+
+        Order and count both matter: an access specifier applies to everything
+        after it, so inserting one mid-class silently changes the meaning of
+        every declaration below it.
+        """
+        self.assertEqual(self.specifiers(),
+                         ["public:", "protected:", "private:"])
+
+    def test_the_methods_the_launcher_calls_are_reachable(self):
+        """Every one of these is called on activeRun_ from MainWindow."""
+        body = self.run_window_text()
+        # Index of the section each method lives in.
+        sections = []
+        for line in body.splitlines():
+            sections.append(line)
+        first_private = body.index("private:")
+        for name in ["setOnTop", "syncAudioControllerFromSettings", "setAutoAdvanceEnabled",
+                     "setInvincibilityOverride", "triggerCheatForceClear",
+                     "triggerCheatRewindSeconds", "triggerCheatRawCommand",
+                     "triggerCheatReadRam", "forceQuitRun", "isNesRunnerConnected",
+                     "activeConsoleName", "activeGameTitle", "onPlayAgain",
+                     "onOpenCheatMenu", "onAudioSettingsChanged"]:
+            position = body.index(name)
+            self.assertLess(position, first_private,
+                            f"{name} is called on activeRun_ from MainWindow, so it "
+                            f"must be reachable there; it is below the first private:")
+
+    def test_every_method_called_on_another_instance_is_public(self):
+        """The general form of the mistake, so a future one is caught too.
+
+        For each of these classes, find the methods MainWindow calls on another
+        instance and check the access specifier in effect where each is declared.
+        This is what the compiler does -- and what it did here, which is why the
+        build failed and nothing in this file did.
+        """
+        for class_name, members in self.member_access().items():
+            called = {m for m in self.called_on_other_instances() if m in members}
+            offenders = sorted(m for m in called if members[m] != "public")
+            self.assertEqual(offenders, [],
+                             f"{class_name}: called on another instance but not "
+                             f"public -- adding an access specifier moved them")
+
+    def called_on_other_instances(self) -> set[str]:
+        found = set(re.findall(r"\bactiveRun_->(\w+)\s*\(", MAIN_CPP))
+        found |= set(re.findall(r"\brun->(\w+)\s*\(", MAIN_CPP))
+        found |= set(re.findall(r"\bactiveRun_->(\w+)\s*=\s*", MAIN_CPP))
+        found |= set(re.findall(r"\brun->(\w+)\s*=\s*", MAIN_CPP))
+        return found
+
+    def member_access(self) -> dict[str, dict[str, str]]:
+        """{class: {member: access}} for top-level members, depth-aware.
+
+        Depth matters: an inline body contains calls that look like declarations
+        if you read line by line, and the first version of this check did exactly
+        that and reported nonsense.
+        """
+        result: dict[str, dict[str, str]] = {}
+        for match in re.finditer(r"^class (\w+)[^;{]*\{$", MAIN_CPP, re.M):
+            name = match.group(1)
+            depth, index = 0, match.end() - 1
+            while index < len(MAIN_CPP):
+                if MAIN_CPP[index] == "{":
+                    depth += 1
+                elif MAIN_CPP[index] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                index += 1
+            body = MAIN_CPP[match.end():index]
+            access, members, inner = "private", {}, 0
+            for line in body.splitlines():
+                if inner == 0:
+                    stripped = line.strip()
+                    if stripped in ("public:", "private:", "protected:"):
+                        access = stripped[:-1]
+                        continue
+                    declared = re.match(r"\s*(?:[\w:<>,\*&\s]+?)\b(\w+)\s*\(", line)
+                    if declared:
+                        members.setdefault(declared.group(1), access)
+                inner = max(0, inner + line.count("{") - line.count("}"))
+            result[name] = members
+        return result
+
+    def test_set_on_top_is_not_wrapped_in_its_own_section(self):
+        body = self.run_window_text()
+        neighbour = body.index("void syncAudioControllerFromSettings(")
+        setter = body.index("void setOnTop(")
+        self.assertLess(setter, neighbour)
+        between = body[setter:neighbour]
+        self.assertNotIn("private:", between,
+                         "a specifier here makes the rest of the class private; "
+                         "this is the exact mistake")
+        self.assertNotIn("public:", between,
+                         "the class is already public here, so this is redundant "
+                         "and hides the mistake rather than fixing it")
+
+
 class AlwaysOnTopTest(unittest.TestCase):
     """"Never keep any window above the game" must actually win.
 
