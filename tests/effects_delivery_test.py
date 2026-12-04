@@ -118,7 +118,7 @@ def main() -> int:
     #    is a checkbox that does nothing -- the same failure shape as link 2.
     check('gameEnvironment.insert(QStringLiteral("RR_WINDOW_TITLE")' in code,
           "the launcher exports RR_WINDOW_TITLE when the option is on")
-    check(re.search(r'if\s*\(\s*unanimousGameWindowTitle_\s*\)\s*\{\s*'
+    check(re.search(r'if\s*\(\s*configuredUnanimousGameWindowTitle\(\)\s*\)\s*\{\s*'
                     r'gameEnvironment\.insert\(QStringLiteral\("RR_WINDOW_TITLE"\)', code)
           is not None,
           "the export is gated on the setting, not unconditional")
@@ -150,6 +150,19 @@ def main() -> int:
           "SNES rewind is driven by the control file the engine polls")
     check("rewindRequestId_" not in code,
           "the removed single-request rewind state is gone, not left dead")
+
+    # 8. The export must not read a MainWindow member from RunWindow's launch
+    #    path. That is exactly the shape of the first shipped attempt: the
+    #    member was declared on MainWindow (its settings dialog needs it) and
+    #    read in RunWindow::launchCurrent(), which does not own it. A source-shape
+    #    test cannot compile C++, but it can hold the class boundary.
+    launch = function_body(code, "void launchCurrent(")
+    check("configuredUnanimousGameWindowTitle()" in launch,
+          "launchCurrent reads the setting through an accessor, not a member")
+    check("unanimousGameWindowTitle_" not in launch,
+          "launchCurrent does not reference a member of another window")
+    check("bool configuredUnanimousGameWindowTitle()" in code,
+          "the accessor exists")
 
     if FAILURES:
         print(f"{len(FAILURES)} failure(s)")
