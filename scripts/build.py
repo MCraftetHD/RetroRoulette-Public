@@ -184,6 +184,47 @@ def _find_git_executable() -> str | None:
     return None
 
 
+def _normalize_patch_line_endings(root: Path) -> None:
+    """Rewrite CRLF back to LF in any patch file under `root`.
+
+    A `.patch` file is a byte-for-byte description of another file, so its line
+    endings are part of its meaning. Git for Windows, installed with its default
+    core.autocrlf=true, converts them to CRLF on checkout, and then every hunk
+    fails to match because each context line carries a trailing CR.
+
+    This is not theoretical. The pinned Sonic 2 tree applies
+    cmake/gme-ym2612-dac.patch with `git apply` while it configures, so a CRLF
+    patch fails the whole Genesis build with
+
+        error: patch failed: gme/Vgm_Emu_Impl.h:54
+        error: gme/Vgm_Emu_Impl.h: patch does not apply
+
+    A real clone is covered by .gitattributes ("*.patch -text"). A source ZIP
+    carries no .gitattributes and no .git, so the conversion happens in whatever
+    git fallback checked the tree out; normalize it here instead.
+
+    Only CRLF is rewritten. A patch that is deliberately CRLF in its own right
+    keeps its meaning because the context lines it describes are CRLF too, and
+    normalizing both sides of the comparison is not what this does -- it only
+    fixes files that git itself converted.
+    """
+    for patch in sorted(root.rglob("*.patch")):
+        try:
+            data = patch.read_bytes()
+        except OSError:
+            continue
+        if b"\r\n" not in data:
+            continue
+        # Do not touch a CRLF patch that git did not produce: if the file has no
+        # LF-only lines at all it may be intentionally CRLF.
+        crlf = data.count(b"\r\n")
+        bare_lf = data.count(b"\n") - crlf
+        if crlf and bare_lf:
+            continue
+        patch.write_bytes(data.replace(b"\r\n", b"\n"))
+        print(f"+ Normalized line endings in {patch.relative_to(ROOT)}", flush=True)
+
+
 def check_submodules(*, auto_init: bool = True) -> None:
     required_by_submodule: list[tuple[Path, dict[str, Path]]] = [
         (
@@ -341,6 +382,14 @@ def check_submodules(*, auto_init: bool = True) -> None:
             f"Required recompilation submodule(s) missing: {', '.join(missing)}. "
             "Run: python3 scripts/build.py --init-submodules (or git submodule update --init --recursive)."
         )
+
+    # Runs on every invocation, not only when a submodule is initialized: an
+    # existing tree can already have CRLF patches from an earlier checkout, and
+    # "Already initialized ... (skipping)" means the fast path would never fix
+    # them. Cheap: it stats a handful of files.
+    for subdir, _markers in required_by_submodule + optional_by_submodule:
+        if subdir.is_dir():
+            _normalize_patch_line_endings(subdir)
 
 
 def _env_get(env: dict[str, str], name: str, default: str | None = None) -> str | None:
