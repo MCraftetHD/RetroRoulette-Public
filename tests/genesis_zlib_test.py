@@ -118,6 +118,24 @@ def test_windows_runtime_is_shipped() -> None:
           "the runtime copy does not look for the zlib DLL")
 
 
+def find_built_program(build_dir: pathlib.Path, name: str) -> pathlib.Path | None:
+    """Locate an executable a CMake build produced, whatever the generator.
+
+    Single-config generators put it at <build>/<name>; Visual Studio, the default
+    on Windows, is multi-config and puts it at <build>/<Config>/<name>.exe. Both
+    are checked rather than assuming one.
+    """
+    suffixes = ("", ".exe")
+    candidates = [build_dir / f"{name}{suffix}" for suffix in suffixes]
+    for suffix in suffixes:
+        candidates += sorted(build_dir.glob(f"*/{name}{suffix}"))
+        candidates += sorted(build_dir.glob(f"*/*/{name}{suffix}"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def test_prefix_layout_matches_findzlib() -> None:
     """Build zlib for real and confirm CMake's FindZLIB accepts the layout."""
     module = load_build_module()
@@ -179,14 +197,27 @@ def test_prefix_layout_matches_findzlib() -> None:
                   + ((configure.stderr or "") + (configure.stdout or "")).strip()[-500:])
             return
 
-        build = subprocess.run([cmake, "--build", str(project / "b")],
-                               capture_output=True, text=True)
+        # Build a known configuration and pin the output location. A single-config
+        # generator (Ninja, Makefiles) writes b/t; Visual Studio is multi-config
+        # and writes b/Release/t.exe, which is exactly where the first version
+        # of this test looked for a file that was never there.
+        build = subprocess.run(
+            [cmake, "--build", str(project / "b"), "--config", "Release"],
+            capture_output=True, text=True,
+        )
         if build.returncode != 0:
             check(False, "a program could not link against the built zlib: "
                          + ((build.stderr or "") + (build.stdout or "")).strip()[-500:])
             return
 
-        run = subprocess.run([str(project / "b" / "t")], capture_output=True, text=True)
+        executable = find_built_program(project / "b", "t")
+        if executable is None:
+            check(False,
+                  "the probe program was built but no executable was found under "
+                  f"{project / 'b'}; the test cannot tell whether the zlib works")
+            return
+
+        run = subprocess.run([str(executable)], capture_output=True, text=True)
         check(run.returncode == 0 and run.stdout.startswith("0 "),
               f"the built zlib does not compress correctly: {run.stdout.strip()!r}")
 
