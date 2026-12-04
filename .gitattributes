@@ -1,0 +1,29 @@
+# Keep the working tree byte-identical on every platform.
+#
+# Git for Windows installs with core.autocrlf=true, which rewrites text files to
+# CRLF on checkout. Patch files must never be rewritten: their content is not
+# text to be read, it is a byte-for-byte description of another file, and a CR
+# on each line makes every hunk fail to match.
+#
+# third_party/sonicthehedgehog2recomp can only be fixed upstream (it ships no
+# .gitattributes of its own) and cmake/Sonic2CustomMusic.cmake applies
+# cmake/gme-ym2612-dac.patch with `git apply`, which fails outright when that
+# patch is CRLF:
+#
+#   error: patch failed: gme/Vgm_Emu_Impl.h:54
+#   error: gme/Vgm_Emu_Impl.h: patch does not apply
+#
+# scripts/build.py also normalizes the patch files it knows about, because a
+# source ZIP carries no .gitattributes. These rules cover everything else.
+*.patch -text
+*.diff -text
+
+# Shell and Python helpers are executed directly on POSIX; a CRLF shebang is
+# an "bad interpreter" error, and a CRLF Python file is a syntax hazard.
+*.sh text eol=lf
+*.py text eol=lf
+
+# CMake treats "\" in a string as an escape, and the line endings of a CMake
+# file have no reason to differ per platform.
+CMakeLists.txt text eol=lf
+*.cmake text eol=lf

@@ -261,6 +261,14 @@ if(BUILD_TESTING)
     # shape, on any host, and skips itself when cmake is unavailable.
     add_test(NAME install-rules
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_rules_test.py)
+    # A .patch file is a byte-for-byte description of another file, so its line
+    # endings are part of its meaning. Git for Windows (core.autocrlf=true)
+    # rewrites them to CRLF on checkout and every hunk then fails to match,
+    # which broke the Sonic 2 build in cmake/Sonic2CustomMusic.cmake. This checks
+    # .gitattributes keeps patches unconverted, and that the build script
+    # normalizes the trees a source ZIP checked out without it.
+    add_test(NAME patch-line-endings
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/patch_line_endings_test.py)
   endif()
 endif()
 
