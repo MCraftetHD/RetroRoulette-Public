@@ -51,8 +51,13 @@ struct InvincibilityGameSpec {
      *
      * These are handed to the engine, which decodes them with SameBoy's own
      * decoder, so a typo here is an engine-side rejection rather than a
-     * misunderstanding of what the code means. */
-    std::vector<std::string> gameGenieCodes;
+     * misunderstanding of what the code means.
+     *
+     * ``= {}`` is not decoration: every spec written before this member existed
+     * omits it, and without a default each one raises
+     * -Wmissing-field-initializers. Fifteen warnings for a member they cannot
+     * possibly use would train the reader to ignore the warning. */
+    std::vector<std::string> gameGenieCodes = {};
 
     /* rr::Game::console is "GB" -- the same string every dispatch in main.cpp
      * compares against, so a spec that said "Game Boy" would silently never

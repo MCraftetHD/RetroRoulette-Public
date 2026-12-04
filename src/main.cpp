@@ -5222,8 +5222,11 @@ public:
      * shown again immediately; a settings change should not make the panel
      * vanish. Re-showing also re-asserts the flag, which is what makes turning
      * the option *off* take effect -- clearing a flag on a visible window is not
-     * acted on by some window managers until the window is recreated. */
-public:
+     * acted on by some window managers until the window is recreated.
+     *
+     * Public because the launcher calls it whether or not this panel is the
+     * active run's; the class is already public at this point, and adding an
+     * access specifier here would quietly make every method below private. */
     void setOnTop(bool onTop) {
         const bool wasVisible = isVisible();
         const auto flags = windowFlags();
@@ -5233,8 +5236,6 @@ public:
         setWindowFlags(wanted);
         if (wasVisible) show();
     }
-private:
-
     void syncAudioControllerFromSettings() {
         const int masterPct = configuredCueVolumePercent();
         const int gamePct = configuredGameVolumePercent(currentAudioGameId());
