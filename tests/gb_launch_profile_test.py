@@ -976,12 +976,34 @@ class SubmoduleTest(unittest.TestCase):
     """
 
     @staticmethod
-    def gitlink_paths() -> set[str]:
-        result = subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-s"],
-            capture_output=True, text=True, check=True)
+    def git_index_output(*extra: str) -> str | None:
+        """``git ls-files -s`` for this tree, or None when there is no index.
+
+        Not every copy of this source is a checkout: the Windows setup accepts a
+        ZIP, and a ZIP has no .git. ``git ls-files`` then exits 128 with "not a
+        git repository" -- an environment fact, not a defect in the repo, so
+        treating it as a test failure fails a Windows build for a property that
+        cannot be observed there at all.
+
+        None means "could not look". The caller skips, and says so loudly enough
+        that a genuine "ran git, learned nothing" is still visible in the log.
+        """
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(ROOT), "ls-files", "-s", *extra],
+                capture_output=True, text=True)
+        except OSError:
+            return None
+        if result.returncode != 0:
+            return None
+        return result.stdout
+
+    def gitlink_paths(self) -> set[str] | None:
+        output = self.git_index_output()
+        if output is None:
+            return None
         paths = set()
-        for line in result.stdout.splitlines():
+        for line in output.splitlines():
             parts = line.split()
             if len(parts) >= 4 and parts[0] == "160000":
                 paths.add(parts[3])
@@ -993,6 +1015,9 @@ class SubmoduleTest(unittest.TestCase):
         declared = set(re.findall(r"^\s*path\s*=\s*(\S+)\s*$", gitmodules, re.M))
         self.assertIn("third_party/gbcllr", declared)
         tracked = self.gitlink_paths()
+        if tracked is None:
+            self.skipTest("no git index in this copy of the source (a source "
+                          "ZIP has none), so gitlinks cannot be inspected")
         for path in sorted(declared):
             with self.subTest(path=path):
                 self.assertIn(
@@ -1001,9 +1026,11 @@ class SubmoduleTest(unittest.TestCase):
                     f"index, so a fresh clone never creates it")
 
     def test_gbcllr_gitlink_is_the_pinned_commit(self):
-        result = subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-s", "--", "third_party/gbcllr"],
-            capture_output=True, text=True, check=True).stdout.split()
+        output = self.git_index_output("--", "third_party/gbcllr")
+        if output is None:
+            self.skipTest("no git index in this copy of the source (a source "
+                          "ZIP has none), so the gitlink cannot be inspected")
+        result = output.split()
         pinned = re.search(r"RR_GBCLLR_REF\s+\"([0-9a-f]{40})\"",
                            (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")).group(1)
         self.assertEqual(result[1], pinned,
