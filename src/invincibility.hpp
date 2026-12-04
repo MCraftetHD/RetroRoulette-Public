@@ -40,6 +40,24 @@ struct InvincibilityGameSpec {
     std::string summary;
     std::vector<InvincibilityHoldCheat> cheats;
     std::string console = "NES";
+    /* Game Boy titles are written as Game Genie codes rather than addresses.
+     *
+     * The reason is not tidiness: a Game Boy code carries a *compare* byte, so
+     * it only fires when the cartridge byte it expects is there. That is what
+     * makes "invincible after being hit" (Bubble Bobble Part 2) expressible --
+     * the code patches the one instruction that clears the i-frame counter, and
+     * it refuses to fire anywhere else. Reproducing that from an address and a
+     * value would mean knowing which instruction it was.
+     *
+     * These are handed to the engine, which decodes them with SameBoy's own
+     * decoder, so a typo here is an engine-side rejection rather than a
+     * misunderstanding of what the code means. */
+    std::vector<std::string> gameGenieCodes;
+
+    /* rr::Game::console is "GB" -- the same string every dispatch in main.cpp
+     * compares against, so a spec that said "Game Boy" would silently never
+     * match. */
+    bool isGameBoy() const { return console == "GB"; }
 };
 
 inline const std::vector<InvincibilityGameSpec>& supportedInvincibilitySpecs() {
@@ -156,6 +174,53 @@ inline const std::vector<InvincibilityGameSpec>& supportedInvincibilitySpecs() {
             {{0xB034, 0x02}},
             "Genesis",
         },
+        /* ── Game Boy ──────────────────────────────────────────────────────
+         * Codes rather than addresses: see InvincibilityGameSpec above.
+         *
+         * Each set is "and" -- every code in a group must hold for the effect,
+         * because they patch different instructions of the same behaviour. They
+         * were supplied from gamehacking.org by terpsfan101, Mezmorize and
+         * others, and each line names its author where one is known. */
+        {
+            "Bubble Bobble Part 2",
+            false,
+            "Invincible after being hit (00B-4CE-19E)",
+            {},
+            "GB",
+            {"00B-4CE-19E"},
+        },
+        {
+            "Donkey Kong Land 2",
+            false,
+            "Invincibility (C31-17A-E61)",
+            {},
+            "GB",
+            {"C31-17A-E61"},
+        },
+        {
+            "Donkey Kong Land III",
+            false,
+            "Invulnerability (C31-8AA-E61)",
+            {},
+            "GB",
+            {"C31-8AA-E61"},
+        },
+        {
+            "Super Mario Land 2: 6 Golden Coins",
+            false,
+            "Complete invincibility (C9E-8ED-081, 49C-38E-B3E, 18C-4CE-6EA)",
+            {},
+            "GB",
+            {"C9E-8ED-081", "49C-38E-B3E", "18C-4CE-6EA"},
+        },
+        {
+            "Wario Land II",
+            false,
+            "Invincibility (00D-FDB-E69, C3E-09B-E61, C08-B48-C49)",
+            {},
+            "GB",
+            {"00D-FDB-E69", "C3E-09B-E61", "C08-B48-C49"},
+        },
     };
     return specs;
 }
@@ -165,6 +230,17 @@ inline const InvincibilityGameSpec* findInvincibilitySpec(std::string_view title
         if (spec.title == title) return &spec;
     }
     return nullptr;
+}
+
+/* The code list for one title, as the engine reads it: one code per line, with
+ * a comment naming the title so a support log says what was active. Empty when
+ * the title has no codes, which is every title that is not Game Boy. */
+inline std::string gameGenieCodeList(std::string_view title) {
+    const auto* spec = findInvincibilitySpec(title);
+    if (!spec || spec->gameGenieCodes.empty()) return {};
+    std::string text = "# " + spec->title + ": " + spec->summary + "\n";
+    for (const auto& code : spec->gameGenieCodes) text += code + "\n";
+    return text;
 }
 
 inline std::vector<std::string> defaultHardInvincibilityTitles() {

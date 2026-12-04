@@ -604,6 +604,124 @@ class BuildSpeedTest(unittest.TestCase):
                       "a tree another build is writing must be left alone")
 
 
+class AlwaysOnTopTest(unittest.TestCase):
+    """"Never keep any window above the game" must actually win.
+
+    A window that stays on top is only pleasant until the player wants to read
+    something behind it, so the option has to be a real override rather than a
+    second checkbox with equal standing.
+    """
+
+    def test_there_is_an_option(self):
+        self.assertIn("Never keep any window above the game", MAIN_CPP)
+        self.assertIn('"graphics/neverOnTop"', MAIN_CPP)
+
+    def test_it_overrides_the_panel_setting(self):
+        body = function_body(MAIN_CPP, "bool configuredAnyWindowOnTop(")
+        self.assertIn('settings.value("graphics/neverOnTop", false)', body)
+        # The override must be consulted first, or it does not override.
+        self.assertLess(body.index("neverOnTop"), body.index("runPanelOnTop"))
+        self.assertIn("return false;", body)
+
+    def test_nothing_else_asks_to_be_on_top(self):
+        """The only Qt top-level flag in the app must go through the predicate.
+
+        If a second call site appears, "never" stops being true and nobody would
+        notice until a window refused to go behind the game.
+        """
+        # Count calls, not prose: the comment above the call names it too.
+        calls = [line for line in MAIN_CPP.splitlines()
+                 if "setWindowFlags(" in line and not line.strip().startswith(("*", "/*", "//"))]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("setOnTop", MAIN_CPP)
+        self.assertIn("Qt::WindowStaysOnTopHint", function_body(MAIN_CPP, "void setOnTop("))
+
+    def test_a_change_applies_without_a_restart(self):
+        self.assertIn("activeRun_->setOnTop(configuredAnyWindowOnTop())", MAIN_CPP)
+
+    def test_the_panel_survives_the_flag_change(self):
+        """setWindowFlags() hides a window, so it must be shown again."""
+        body = function_body(MAIN_CPP, "void setOnTop(")
+        self.assertIn("wasVisible", body)
+        self.assertIn("if (wasVisible) show();", body)
+
+
+class VolumeAndInputTest(unittest.TestCase):
+    """Two reported defects: no global volume, and a controller that did nothing.
+
+    Both are one-line mistakes with a large effect, so both are read from the
+    source rather than trusted to review.
+    """
+
+    def test_the_master_slider_reaches_a_game_boy_game(self):
+        """The bug was writing the per-game boost *instead of* the master value.
+
+        With the boost at its default 100%, the product is the master value and
+        nothing else -- the old code wrote 100 every time, which is why moving
+        the global slider did nothing at all.
+        """
+        profile = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        self.assertIn("configuredCueVolumePercent()", profile,
+                      "the global slider must be one of the two factors")
+        self.assertIn("configuredGameVolumePercent(", profile,
+                      "and the per-game boost must still apply")
+        self.assertIn("perceptualLinearVolume(", profile,
+                      "the same curve as the other consoles, or 50% on GB is a "
+                      "different loudness from 50% on NES")
+        self.assertIn("configuredMasterMuted()", profile,
+                      "the mute switch must silence a Game Boy game too")
+        self.assertNotIn("std::clamp(configuredGameVolumePercent(qs(game.id)), 0, 100)",
+                         profile,
+                         "this is the old bug: the boost alone, clamped to 100")
+
+    def test_the_profile_asks_for_keyboard_and_pad(self):
+        profile = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        self.assertIn('QStringLiteral("source 3")', profile,
+                      "the engine defaults to keyboard-only, which is why a "
+                      "controller was ignored")
+        self.assertIn('setLine(QStringLiteral("source")', profile,
+                      "an existing profile must be corrected too, not only a "
+                      "fresh one -- the reported player has one")
+
+    def test_the_engine_reads_both_sources(self):
+        """source 3 only means something because the engine patch adds it."""
+        patched = (ROOT / "scripts" / "gb_engine_patch.py").read_text(encoding="utf-8")
+        self.assertIn("c.source==3", patched)
+        self.assertIn("reads_keys=c.source==1||c.source==3", patched)
+        self.assertIn("reads_pad=c.source>=2", patched)
+
+
+class GameboyCheatListTest(unittest.TestCase):
+    """The Game Boy invincibility path: codes, a file, and an expiry."""
+
+    def test_the_engine_is_started_with_a_code_list(self):
+        self.assertIn('QStringLiteral("--cheats")', MAIN_CPP)
+        self.assertIn("gameboyCheatListPath(game)", MAIN_CPP,
+                      "the engine re-reads this file while the game runs")
+
+    def test_an_empty_file_is_written_on_purpose(self):
+        """An absent file is a stale state; an empty one is "no cheats"."""
+        body = function_body(MAIN_CPP, "bool writeGameboyCheatList(")
+        self.assertIn("invincible ? rr::gameGenieCodeList(game.title) : std::string()",
+                      body)
+        self.assertIn("writeGameboyCheatList(game, false, profileError)", MAIN_CPP,
+                      "the launch path must write the empty list, so the engine "
+                      "never starts against a file that is not there")
+
+    def test_a_twitch_reward_can_grant_it(self):
+        body = function_body(MAIN_CPP, "bool grantInvincibilityFromTwitch(")
+        self.assertIn("isGameBoy()", body,
+                      "without this branch the reward is refused for every GB title")
+        self.assertIn("writeGameboyCheatList(game, true", body)
+
+    def test_and_something_takes_it_away_again(self):
+        """A grant with no expiry is a cheat the viewer paid for once, forever."""
+        self.assertIn("expireGameboyInvincibility()", MAIN_CPP)
+        body = function_body(MAIN_CPP, "void expireGameboyInvincibility(")
+        self.assertIn("writeGameboyCheatList(game, false", body)
+        self.assertIn("invincibilityUntil_", body)
+
+
 class WindowsCompatibilityTest(unittest.TestCase):
     """The helper also runs on Windows, and two things there are unforgiving.
 

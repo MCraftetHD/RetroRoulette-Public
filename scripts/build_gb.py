@@ -93,6 +93,8 @@ import subprocess
 import sys
 import time
 
+import gb_engine_patch
+
 # Bumping this retires every GB build, for an engine-wide change. It is folded
 # into the cache key beside the engine revision, exactly like the SNES and
 # Genesis patch revisions, so a change here makes the launcher offer BUILD
@@ -264,6 +266,7 @@ def cache_key(engine: pathlib.Path, title: str) -> str:
     digest = hashlib.sha256()
     digest.update(GBCLLR_REF.encode())
     digest.update(_GB_BUILD_REVISION.encode())
+    digest.update(gb_engine_patch.PATCH_REVISION.encode())
     digest.update(engine_revision(engine).encode())
     digest.update(title.encode())
     digest.update(GB_TITLES[title]["sha256"].encode())
@@ -345,6 +348,7 @@ def _tree_name(engine: pathlib.Path, prefix_path: list[pathlib.Path] | None) -> 
     digest.update(revision.encode())
     digest.update(str(engine.resolve()).encode())
     digest.update(_GB_BUILD_REVISION.encode())
+    digest.update(gb_engine_patch.PATCH_REVISION.encode())
     digest.update(("headless" if os.environ.get("RR_GB_HEADLESS") else "windowed").encode())
     digest.update(sys.platform.encode())
     for prefix in prefix_path or []:
@@ -707,6 +711,15 @@ def stage(support_root: pathlib.Path, projects_root: pathlib.Path, title: str,
     """
     engine = engine_root(support_root)
     ensure_submodules(engine)
+
+    # The engine the launcher needs carries two changes that are not upstream: a
+    # cheat register with a live code list, and a keyboard-and-pad input source.
+    # Applied before anything reads the checkout, because every identity below --
+    # the tree name and the launcher's engine reference -- is derived from it.
+    written = gb_engine_patch.apply(engine)
+    if written:
+        log("patched the engine: " + ", ".join(written))
+
     spec = GB_TITLES[title]
 
     if isolated:
