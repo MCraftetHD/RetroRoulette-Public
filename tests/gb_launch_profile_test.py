@@ -488,6 +488,305 @@ class HelperInvocationTest(unittest.TestCase):
         self.assertIn("explain_configure_failure(", BUILD_GB)
 
 
+class BuildSpeedTest(unittest.TestCase):
+    """A GB build must not pay for the engine's test suite or per-title engines.
+
+    A fresh engine tree took about three and a half minutes and a build of six
+    cartridges took that six times over. Two things caused it and both are cheap
+    to reintroduce, so both are read from the source here:
+
+    * the engine's own CTest executables -- about twenty of them, most of the
+      build steps, none of the game -- and
+    * one private engine tree per cartridge, when a tree's expensive part is the
+      engine and a cartridge is a few seconds on top of it.
+    """
+
+    def test_engine_tests_are_not_built_for_a_player(self):
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn("-DBUILD_TESTING=OFF", body,
+                      "the engine's test executables are most of the build and "
+                      "none of the game")
+
+    def test_arguments_are_a_list_not_a_shell_string(self):
+        """A Windows path with a space is not an escaping puzzle."""
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn('"-S", str(tree)', body)
+        self.assertIn('"-B", str(tree / "build")', body)
+        self.assertNotIn("shell=True", BUILD_GB)
+
+    def test_the_build_is_parallel_and_named_release(self):
+        body = python_function_body(BUILD_GB, "_build_command")
+        self.assertIn("os.cpu_count()", body,
+                      "an unqualified -j 1 build is several times slower")
+        self.assertIn('"--config", "Release"',
+                      body + BUILD_GB)
+
+    def test_the_result_names_the_tree_it_built(self):
+        """A caller that writes outside the tree must know which tree it wrote."""
+        body = python_function_body(BUILD_GB, "build_one")
+        self.assertIn('"build_tree"', body)
+        self.assertIn('"generated"', body)
+
+    def test_cartridges_are_planned_by_sha_not_by_name(self):
+        body = python_function_body(BUILD_GB, "plan_cartridges")
+        self.assertIn("_load_tree_state", body)
+        self.assertIn("_roms_by_sha256", body)
+        self.assertIn("GB_TITLES", body)
+        # The requested title is always present, and is the primary cartridge.
+        self.assertIn("cartridges[title] = rom", body)
+
+    def test_a_tree_is_keyed_to_the_engine_not_the_game(self):
+        body = python_function_body(BUILD_GB, "_tree_name")
+        self.assertIn("engine_revision(engine)", body)
+        self.assertIn("_GB_BUILD_REVISION", body)
+        self.assertIn("sys.platform", body,
+                      "two platforms must not share cached object files")
+
+    def test_a_slow_build_is_not_mistaken_for_a_dead_one(self):
+        """Rebuilding the first title of a cold tree takes real minutes.
+
+        The lock records its owner and, on POSIX, breaks a lock whose owner is
+        gone instead of waiting out a timeout -- so a killed build does not block
+        the next one, and a live one is never broken mid-write.
+        """
+        body = python_function_body(BUILD_GB, "_lock_owner_state")
+        self.assertIn("os.kill(pid, 0)", body)
+        self.assertIn("ProcessLookupError", body)
+        self.assertIn('os.name == "nt"', body,
+                      "os.kill(pid, 0) terminates on Windows; it must not run there")
+        # A live owner must never be broken because the build is slow: age
+        # decides only when the owner cannot be asked about.
+        self.assertIn('return "alive"', body)
+        self.assertIn('state == "unknown"', BUILD_GB)
+        # TreeLock is a class, so the indentation helper does not apply; the
+        # __init__ signature is the part that decides the timeout.
+        self.assertIn("def __init__(self, tree: pathlib.Path, stale: int = 3600)", BUILD_GB,
+                      "a lock timeout under a slow build's runtime is a bug")
+        enter_at = BUILD_GB.index("    def __enter__(self) -> \"TreeLock\":")
+        self.assertIn("_lock_owner_state", BUILD_GB[enter_at:enter_at + 3000])
+
+    def test_a_shared_tree_never_drops_a_cartridge_it_still_has(self):
+        """Sibling programs stay, so an older build keeps launching.
+
+        Withdrawing a cartridge would be a reconfigure of the tree, which also
+        moves play.json away from the title whose launcher script points at it.
+        A tree that only grows is both cheaper and safer; --isolated is how a
+        caller asks for a tree that holds one title.
+        """
+        body = python_function_body(BUILD_GB, "plan_cartridges")
+        self.assertNotIn("pop(", body,
+                         "a cartridge must not leave a shared tree implicitly")
+        self.assertIn("_load_tree_state", body)
+
+    def test_the_tree_is_locked_while_a_build_writes_it(self):
+        self.assertIn("with TreeLock(tree)", BUILD_GB)
+        body = python_function_body(BUILD_GB, "stage")
+        self.assertIn("plan_cartridges(", body)
+
+    def test_the_launcher_hands_the_helper_a_shared_root(self):
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn('"--shared-root", sharedRoot', body,
+                      "without it every title gets its own engine tree again")
+        self.assertIn('"/gb-engine-cache"', body)
+
+    def test_every_cartridge_is_compiled_into_the_shared_runner(self):
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn("GBCLLR_ADDITIONAL_ROMS", body)
+        self.assertIn("f\"-DGBCLLR_ROM={primary.resolve()}\"", body,
+                      "the requested title must stay the primary cartridge, "
+                      "which is the only one the engine applies a per-game "
+                      "profile to")
+
+    def test_a_superseded_engine_tree_is_removed(self):
+        body = python_function_body(BUILD_GB, "prune_superseded_trees")
+        self.assertIn("shutil.rmtree", body)
+        self.assertIn("_TREE_LOCK", body,
+                      "a tree another build is writing must be left alone")
+
+
+class AutoAdvanceTest(unittest.TestCase):
+    """A Game Boy stage must not start a detector that cannot work.
+
+    The scene detector asks the runner for a screenshot over a debug socket.
+    gbcllr is a recompiled console with no such socket, so the timer would poll
+    nothing and the panel would blame the runner. Saying "clear manually" up
+    front is the honest answer and is what the player sees.
+    """
+
+    def test_a_game_boy_stage_does_not_start_the_scene_detector(self):
+        start = MAIN_CPP.index('if (experimentalAutoAdvance_ && game.title != "Tetris") {')
+        chain = MAIN_CPP[start:start + 2600]
+        gb = chain.index('game.console == "GB"')
+        scene = chain.index("sceneAutoAdvanceTimer_.start();")
+        self.assertLess(gb, scene,
+                        "the Game Boy branch must be reached before the fallback")
+        branch = chain[gb:scene]
+        self.assertIn("clear manually", branch)
+        self.assertIn("no Game Boy completion signal", branch)
+
+    def test_the_text_does_not_blame_the_runner(self):
+        """The old wording was written for a runner whose screenshot failed."""
+        gb = MAIN_CPP.index("no Game Boy completion signal is verified")
+        self.assertIn("clear manually", MAIN_CPP[gb:gb + 80])
+        # The GB branch must not also have the *monitoring* claim appended.
+        self.assertNotIn("Experimental scene auto-advance monitoring",
+                         MAIN_CPP[gb:gb + 400])
+
+
+class AlwaysOnTopTest(unittest.TestCase):
+    """"Never keep any window above the game" must actually win.
+
+    A window that stays on top is only pleasant until the player wants to read
+    something behind it, so the option has to be a real override rather than a
+    second checkbox with equal standing.
+    """
+
+    def test_there_is_an_option(self):
+        self.assertIn("Never keep any window above the game", MAIN_CPP)
+        self.assertIn('"graphics/neverOnTop"', MAIN_CPP)
+
+    def test_it_overrides_the_panel_setting(self):
+        body = function_body(MAIN_CPP, "bool configuredAnyWindowOnTop(")
+        self.assertIn('settings.value("graphics/neverOnTop", false)', body)
+        # The override must be consulted first, or it does not override.
+        self.assertLess(body.index("neverOnTop"), body.index("runPanelOnTop"))
+        self.assertIn("return false;", body)
+
+    def test_nothing_else_asks_to_be_on_top(self):
+        """The only Qt top-level flag in the app must go through the predicate.
+
+        If a second call site appears, "never" stops being true and nobody would
+        notice until a window refused to go behind the game.
+        """
+        # Count calls, not prose: the comment above the call names it too.
+        calls = [line for line in MAIN_CPP.splitlines()
+                 if "setWindowFlags(" in line and not line.strip().startswith(("*", "/*", "//"))]
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn("setOnTop", MAIN_CPP)
+        self.assertIn("Qt::WindowStaysOnTopHint", function_body(MAIN_CPP, "void setOnTop("))
+
+    def test_a_change_applies_without_a_restart(self):
+        self.assertIn("activeRun_->setOnTop(configuredAnyWindowOnTop())", MAIN_CPP)
+
+    def test_the_panel_survives_the_flag_change(self):
+        """setWindowFlags() hides a window, so it must be shown again."""
+        body = function_body(MAIN_CPP, "void setOnTop(")
+        self.assertIn("wasVisible", body)
+        self.assertIn("if (wasVisible) show();", body)
+
+
+class VolumeAndInputTest(unittest.TestCase):
+    """Two reported defects: no global volume, and a controller that did nothing.
+
+    Both are one-line mistakes with a large effect, so both are read from the
+    source rather than trusted to review.
+    """
+
+    def test_the_master_slider_reaches_a_game_boy_game(self):
+        """The bug was writing the per-game boost *instead of* the master value.
+
+        With the boost at its default 100%, the product is the master value and
+        nothing else -- the old code wrote 100 every time, which is why moving
+        the global slider did nothing at all.
+        """
+        profile = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        self.assertIn("configuredCueVolumePercent()", profile,
+                      "the global slider must be one of the two factors")
+        self.assertIn("configuredGameVolumePercent(", profile,
+                      "and the per-game boost must still apply")
+        self.assertIn("perceptualLinearVolume(", profile,
+                      "the same curve as the other consoles, or 50% on GB is a "
+                      "different loudness from 50% on NES")
+        self.assertIn("configuredMasterMuted()", profile,
+                      "the mute switch must silence a Game Boy game too")
+        self.assertNotIn("std::clamp(configuredGameVolumePercent(qs(game.id)), 0, 100)",
+                         profile,
+                         "this is the old bug: the boost alone, clamped to 100")
+
+    def test_the_profile_asks_for_keyboard_and_pad(self):
+        profile = function_body(MAIN_CPP, "bool prepareGameboyProfile(")
+        self.assertIn('QStringLiteral("source 3")', profile,
+                      "the engine defaults to keyboard-only, which is why a "
+                      "controller was ignored")
+        self.assertIn('setLine(QStringLiteral("source")', profile,
+                      "an existing profile must be corrected too, not only a "
+                      "fresh one -- the reported player has one")
+
+    def test_the_engine_reads_both_sources(self):
+        """source 3 only means something because the engine patch adds it."""
+        patched = (ROOT / "scripts" / "gb_engine_patch.py").read_text(encoding="utf-8")
+        self.assertIn("c.source==3", patched)
+        self.assertIn("reads_keys=c.source==1||c.source==3", patched)
+        self.assertIn("reads_pad=c.source>=2", patched)
+
+
+class GameboyCheatListTest(unittest.TestCase):
+    """The Game Boy invincibility path: codes, a file, and an expiry."""
+
+    def test_the_engine_is_started_with_a_code_list(self):
+        self.assertIn('QStringLiteral("--cheats")', MAIN_CPP)
+        self.assertIn("gameboyCheatListPath(game)", MAIN_CPP,
+                      "the engine re-reads this file while the game runs")
+
+    def test_an_empty_file_is_written_on_purpose(self):
+        """An absent file is a stale state; an empty one is "no cheats"."""
+        body = function_body(MAIN_CPP, "bool writeGameboyCheatList(")
+        self.assertIn("invincible ? rr::gameGenieCodeList(game.title) : std::string()",
+                      body)
+        self.assertIn("writeGameboyCheatList(game, false, profileError)", MAIN_CPP,
+                      "the launch path must write the empty list, so the engine "
+                      "never starts against a file that is not there")
+
+    def test_a_twitch_reward_can_grant_it(self):
+        body = function_body(MAIN_CPP, "bool grantInvincibilityFromTwitch(")
+        self.assertIn("isGameBoy()", body,
+                      "without this branch the reward is refused for every GB title")
+        self.assertIn("writeGameboyCheatList(game, true", body)
+
+    def test_and_something_takes_it_away_again(self):
+        """A grant with no expiry is a cheat the viewer paid for once, forever."""
+        self.assertIn("expireGameboyInvincibility()", MAIN_CPP)
+        body = function_body(MAIN_CPP, "void expireGameboyInvincibility(")
+        self.assertIn("writeGameboyCheatList(game, false", body)
+        self.assertIn("invincibilityUntil_", body)
+
+
+class WindowsCompatibilityTest(unittest.TestCase):
+    """The helper also runs on Windows, and two things there are unforgiving.
+
+    A symlink needs a privilege, and Visual Studio is a multi-config generator.
+    Neither can be tested from here, so both are held by name in the source.
+    """
+
+    def test_a_symlink_failure_falls_back_to_a_cmake_path(self):
+        body = python_function_body(BUILD_GB, "_write_project")
+        # NotImplementedError is what a Windows without developer mode raises;
+        # catching only OSError would let it escape as a traceback.
+        self.assertIn("NotImplementedError", body)
+        arguments = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn('f"-DGBCLLR_ROOT={engine.resolve()}"', arguments,
+                      "the engine path must be passed, not only linked")
+
+    def test_the_runner_name_carries_exe_on_windows(self):
+        body = python_function_body(BUILD_GB, "_runner_name")
+        self.assertIn('"gbcllr-run.exe"', body)
+        self.assertIn('os.name == "nt"', body)
+
+    def test_the_build_asks_for_the_release_config(self):
+        self.assertIn('"--config", "Release"',
+                      python_function_body(BUILD_GB, "_build_command"))
+
+    def test_no_posix_only_module_is_imported(self):
+        for module in ("fcntl", "pwd", "grp", "termios", "signal", "resource"):
+            with self.subTest(module=module):
+                self.assertNotRegex(BUILD_GB, rf"(?m)^\s*(import|from)\s+{module}\b")
+
+    def test_the_tree_name_is_short_enough_for_windows_paths(self):
+        """The tree sits under app data and CMake appends its own depth."""
+        body = python_function_body(BUILD_GB, "_tree_name")
+        self.assertIn("[:12]", body)
+
+
 class SubmoduleTest(unittest.TestCase):
     """A fresh clone has to end up with an engine `gameboyRoot()` can find.
 

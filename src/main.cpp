@@ -2074,6 +2074,32 @@ void pruneStaleNativeBuilds(const QString& gameId, const QString& keepKey) {
             writeDiagnosticMessage(QString("Could not remove stale native build %1").arg(path), "native-build", true);
     }
 }
+/* One shared engine tree is a whole compiled engine -- tens of megabytes -- and
+ * a tree built for an engine revision this launcher no longer expects can never
+ * be launched again: the flavour check retires every build made from it. The
+ * helper removes those itself when it next builds; this reclaims them without
+ * waiting for that, and leaves a tree alone while a build holds its lock
+ * directory, because another GB build may be writing it right now.
+ * Only names the helper produces are considered, so nothing else here is at risk. */
+void pruneSupersededGameboyTrees() {
+    const QDir root(appDataRoot() + "/gb-engine-cache");
+    if (!root.exists()) return;
+    static const QRegularExpression treeName(QStringLiteral("^engine-[0-9a-f]{12}-[0-9a-f]{12}$"));
+    static const QRegularExpression pinnedRevision(QStringLiteral("^engine-") + gameboyEngineRef().left(12));
+    const auto entries = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const auto& entry : entries) {
+        const QString name = entry.fileName();
+        if (!treeName.match(name).hasMatch() || pinnedRevision.match(name).hasMatch()) continue;
+        const QString path = entry.absoluteFilePath();
+        if (QDir(path + QStringLiteral("/retro-roulette-build.lock")).exists()) continue;
+        if (QDir(path).removeRecursively())
+            writeDiagnosticMessage(QString("Removed superseded Game Boy engine tree %1")
+                                       .arg(QDir::toNativeSeparators(path)), "native-build");
+        else
+            writeDiagnosticMessage(QString("Could not remove superseded Game Boy engine tree %1")
+                                       .arg(QDir::toNativeSeparators(path)), "native-build", true);
+    }
+}
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
     QFile source(sourcePath);
@@ -3071,9 +3097,13 @@ QString invincibilityControlFilePath() {
 
 QString formatRuntimeInvincibilityHolds(const rr::Game& game, bool enabled, const QSet<QString>& titles) {
     if (!enabled) return {};
-    /* Game Boy RAM addresses are 16-bit and none of the catalogued GB titles has
-     * an invincibility spec; masking with the NES 17-bit form would silently
-     * rewrite an address if one ever did. Refuse instead of guessing. */
+    /* A Game Boy invincibility spec is Game Genie *codes*, not addresses: the
+     * codes carry a compare byte, and one of the five here ("invincible after
+     * being hit") is meaningless without it. They travel to the engine as text,
+     * through its own code list -- see writeGameboyCheatList. So this path, which
+     * formats "address:value" pairs for the NES and SNES runners, must not try to
+     * express them: doing so would send a masked address to a runner that is not
+     * listening. */
     if (game.console == "GB") return {};
     const QString title = qs(game.title);
     if (!titles.contains(title)) return {};
@@ -3362,8 +3392,55 @@ bool prepareRunnerConfig(const rr::Game& game, const QString& executableDirector
  *   * Its shortcuts are Escape (close), Backspace (hold to rewind), F5 (save
  *     state) and F8 (load state); `shortcuts 0` disables all four.
  */
+/* Whether *any* window this app owns may sit above the game.
+ *
+ * Two settings, because they answer different questions. "Keep the run panel
+ * above the game" says what the player wants for the panel; "never keep any
+ * window above the game" says they do not want the behaviour at all. The second
+ * wins, which is the point of asking: a player who turns it on should not have
+ * to also remember the first checkbox, and should not be surprised later by a
+ * window that stayed on top because it was on in another tab.
+ *
+ * The game windows themselves never ask to be on top -- they are plain SDL
+ * windows -- so this really is the whole of the app's always-on-top behaviour. */
+bool configuredAnyWindowOnTop() {
+    const QSettings settings;
+    if (settings.value("graphics/neverOnTop", false).toBool()) return false;
+    return settings.value("graphics/runPanelOnTop", true).toBool();
+}
+
 QString gameboyProfileDirectory(const rr::Game& game) {
     return appDataRoot() + "/gameboy/" + qs(game.id);
+}
+
+/* The cheat list the engine re-reads while the game runs.
+ *
+ * One file per cartridge, inside the profile, because the engine's live re-read
+ * is what makes a timed reward work at all: the file is rewritten when
+ * invincibility is granted and rewritten empty when it expires, and the engine
+ * notices on its next frame. Writing it at launch only would make every reward
+ * need a restart.
+ *
+ * Empty is a real state, not an absent one: the engine switches its cheat
+ * register off for an empty file, which is exactly "the reward has ended". */
+QString gameboyCheatListPath(const rr::Game& game) {
+    return gameboyProfileDirectory(game) + QStringLiteral("/codes.txt");
+}
+
+bool writeGameboyCheatList(const rr::Game& game, bool invincible, QString& error) {
+    const QString path = gameboyCheatListPath(game);
+    const std::string codes = invincible ? rr::gameGenieCodeList(game.title) : std::string();
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        error = "Could not open the Game Boy cheat list for writing.";
+        return false;
+    }
+    const QByteArray bytes = QByteArray::fromStdString(codes);
+    if (output.write(bytes) != bytes.size() || !output.commit()) {
+        error = "Could not save the Game Boy cheat list.";
+        return false;
+    }
+    return true;
 }
 
 bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, QString& error) {
@@ -3373,11 +3450,22 @@ bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, QString& er
         return false;
     }
     const QString path = profile + "/desktop.cfg";
-    /* The roulette allows a per-game volume up to 300% because the NES and
-     * SNES runners scale digitally; gbcllr's own profile is a SDL_mixer-style
-     * 0..100 and clamps anything above 100 anyway. Clamp here so the number
-     * this launcher writes is the number the engine will use. */
-    const int volume = std::clamp(configuredGameVolumePercent(qs(game.id)), 0, 100);
+    /* The number gbcllr plays at is the *master* slider, scaled by this game's
+     * boost -- the same two settings every other console honours. Writing the
+     * per-game boost alone was the bug: moving the master slider did nothing to
+     * a Game Boy game, because 100% of 100% is still 100%.
+     *
+     * Both ends matter. The roulette allows a per-game boost up to 300% because
+     * the NES and SNES runners scale digitally; gbcllr's profile is a
+     * SDL_mixer-style 0..100, so the product is clamped to 100 -- but the
+     * perceptual curve the other consoles use is applied first, so a Game Boy
+     * game at 50% is as quiet as an NES game at 50%, and the mute switch
+     * silences it. */
+    const int volume = std::clamp(
+        qRound(100.0 * perceptualLinearVolume(configuredCueVolumePercent(),
+                                              configuredMasterMuted()) *
+               (static_cast<double>(configuredGameVolumePercent(qs(game.id))) / 100.0)),
+        0, 100);
     const QString shortcuts = rewindEnabled ? QStringLiteral("1") : QStringLiteral("0");
     QStringList lines;
     if (QFileInfo::exists(path)) {
@@ -3397,6 +3485,12 @@ bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, QString& er
             QStringLiteral("linear 0"),
             QStringLiteral("shortcuts ") + shortcuts,
             QStringLiteral("skip_launcher 1"),
+            /* 3 is "keyboard and pad together" -- the engine patch. Writing it
+             * explicitly matters: the engine's own default is 1 (keyboard), so
+             * a controller would be ignored and the player would be told
+             * nothing. A profile that already exists keeps whatever it says,
+             * which is why the same line is set in the edit branch below. */
+            QStringLiteral("source 3"),
             /* The engine boots a DMG cartridge in monochrome unless it is asked
              * for colour, and gbcllr's own launcher is where a player would
              * normally tick that box; the roulette autostarts, so it is set
@@ -3429,6 +3523,12 @@ bool prepareGameboyProfile(const rr::Game& game, bool rewindEnabled, QString& er
         setLine(QStringLiteral("volume"), QString::number(volume));
         setLine(QStringLiteral("shortcuts"), shortcuts);
         setLine(QStringLiteral("skip_launcher"), QStringLiteral("1"));
+        /* Unconditionally, because the reason a controller did not work is a
+         * profile that says 1. A player who deliberately chose keyboard-only in
+         * the engine's own menu would be overruled -- which is the trade this
+         * fix makes, and the alternative is a controller that silently does
+         * nothing. */
+        setLine(QStringLiteral("source"), QStringLiteral("3"));
     }
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -3696,8 +3796,7 @@ public:
         stages_ = rr::makeRun(games_, allIndexes(), goal_, ss(seed_), runSettings, retryStages);
         setWindowTitle(practiceMode_ ? QStringLiteral("Retro Roulette · Solo practice")
                                      : QStringLiteral("Retro Roulette · Live run"));
-        if (QSettings().value("graphics/runPanelOnTop", true).toBool())
-            setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
+        setOnTop(configuredAnyWindowOnTop());
         QSettings soundSettings;
         levelClearedSoundPath_ = soundSettings.value("soundboard/level-cleared").toString();
         lifeLostSoundPath_ = soundSettings.value("soundboard/life-lost").toString();
@@ -4092,6 +4191,7 @@ public:
         runDisplayTimer_.setInterval(250);
         connect(&runDisplayTimer_, &QTimer::timeout, this, [this] {
             updateRunTimerDisplay();
+            expireGameboyInvincibility();
             if (mode_ != RunMode::SoftcoreMedals || softcoreRunFinished_) return;
             const int survivedSeconds = static_cast<int>(currentElapsedMs() / 1000);
             updateSoftcoreMedals(survivedSeconds);
@@ -4495,6 +4595,19 @@ public:
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
+                } else if (game.console == "GB") {
+                    /* gbcllr has no debug socket -- it is a recompiled console,
+                     * not a hosted runner -- so both detectors above are out of
+                     * reach. Starting the scene timer here would poll a socket
+                     * that is never connected and then claim the detector was
+                     * "unavailable", which is a worse answer than saying so now.
+                     *
+                     * This is the one Game Boy feature still missing. Detection
+                     * needs a signal the engine can produce: a read of a frame
+                     * counter or a level id, in the shape of the RAM code hooks
+                     * above, rather than a screenshot. */
+                    statusLabel_->setText(statusLabel_->text() +
+                        " · no Game Boy completion signal is verified; clear manually");
                 } else if (gameSpecificAutoAdvanceActive(stage, game)) {
                     statusLabel_->setText(statusLabel_->text() + " · Experimental game-specific RAM clear detection");
                 } else {
@@ -4857,6 +4970,18 @@ public:
          * an extra toStdString() here does not compile. */
         const auto* spec = rr::findInvincibilitySpec(game.title);
         if (!spec) return false;
+        if (spec->isGameBoy()) {
+            /* A Game Boy reward is a cheat list the engine re-reads, not a hold
+             * file. The engine cannot be told to stop either, so the deadline
+             * below is what expires it: invincibilityUntil_ fires a rewrite of
+             * the same file with no codes in it, and the engine switches its
+             * cheat register off on the next frame it polls. */
+            QString writeError;
+            if (!writeGameboyCheatList(game, true, writeError)) return false;
+            invincibilityUntil_ = QDateTime::currentDateTime().addSecs(std::max(1, seconds));
+            if (statusLabel_) statusLabel_->setText(QString("Twitch reward · invincible for %1s").arg(seconds));
+            return true;
+        }
         /* The console must match too: the same title can exist on two systems
          * with different addresses, and the hold file is address-based. */
         if (spec->console != game.console) return false;
@@ -4866,6 +4991,31 @@ public:
         invincibilityUntil_ = QDateTime::currentDateTime().addSecs(std::max(1, seconds));
         if (statusLabel_) statusLabel_->setText(QString("Twitch reward · invincible for %1s").arg(seconds));
         return true;
+    }
+    /* End a Game Boy invincibility reward.
+     *
+     * The other consoles are told to stop by the reward that started it -- a
+     * hold file with a deadline, or a TCP message. gbcllr has neither: it reads
+     * a code list and nothing else. So the expiry is here, on the run's own
+     * 250 ms timer: rewriting the list with no codes in it switches the engine's
+     * cheat register off on the next frame it polls for a change.
+     *
+     * Idempotent, and silent on failure: an unexpired reward is worse than a log
+     * line, and the next tick tries again. */
+    void expireGameboyInvincibility() {
+        if (!invincibilityUntil_.isValid() || QDateTime::currentDateTime() < invincibilityUntil_) return;
+        invincibilityUntil_ = QDateTime();
+        if (stage_ >= stages_.size()) return;
+        const auto& game = games_.at(stages_.at(stage_).gameIndex);
+        if (game.console != "GB") return;
+        QString error;
+        if (!writeGameboyCheatList(game, false, error))
+            writeDiagnosticMessage(QString("Game Boy invincibility expired but the code list "
+                                           "could not be cleared: %1").arg(error), "twitch", true);
+        else
+            writeDiagnosticMessage(QString("Game Boy invincibility expired for %1").arg(qs(game.title)),
+                                   "twitch");
+        if (statusLabel_) statusLabel_->setText("Twitch reward · invincibility ended");
     }
     bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
         if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
@@ -5066,6 +5216,25 @@ public:
     void refreshAudioPanelForCurrentStage() {
         syncAudioControllerFromSettings();
     }
+    /* Re-apply the always-on-top choice, including while the panel is showing.
+     *
+     * setWindowFlags() hides the window on every platform Qt supports, so it is
+     * shown again immediately; a settings change should not make the panel
+     * vanish. Re-showing also re-asserts the flag, which is what makes turning
+     * the option *off* take effect -- clearing a flag on a visible window is not
+     * acted on by some window managers until the window is recreated. */
+public:
+    void setOnTop(bool onTop) {
+        const bool wasVisible = isVisible();
+        const auto flags = windowFlags();
+        const auto wanted = onTop ? (flags | Qt::WindowStaysOnTopHint)
+                                  : (flags & ~Qt::WindowStaysOnTopHint);
+        if (wanted == flags) return;
+        setWindowFlags(wanted);
+        if (wasVisible) show();
+    }
+private:
+
     void syncAudioControllerFromSettings() {
         const int masterPct = configuredCueVolumePercent();
         const int gamePct = configuredGameVolumePercent(currentAudioGameId());
@@ -7062,8 +7231,18 @@ private:
                 refuseLaunch(profileError);
                 return;
             }
+            /* The code list is written even when it is empty. Two reasons: the
+             * engine was started with this path, so a file that disappeared
+             * would be a stale state rather than "no cheats", and an empty file
+             * is what switches its cheat register off. A reward rewrites it
+             * while the game runs; see gameboyCheatListPath. */
+            if (!writeGameboyCheatList(game, false, profileError)) {
+                refuseLaunch(profileError);
+                return;
+            }
             arguments = {QStringLiteral("--window"), QStringLiteral("--rom"), runtimeRom,
-                         QStringLiteral("--profile"), gameboyProfileDirectory(game)};
+                         QStringLiteral("--profile"), gameboyProfileDirectory(game),
+                         QStringLiteral("--cheats"), gameboyCheatListPath(game)};
         } else {
             prepareConsoleAudioAndRewindConfig(game, binary.absolutePath(), rewindEnabled, rewindSeconds);
             if (game.console == "Genesis") {
@@ -9252,9 +9431,20 @@ private:
         styleInput(windowPositionMemory);
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
+        auto* neverOnTop = new QCheckBox("Never keep any window above the game");
+        neverOnTop->setChecked(neverOnTop_);
+        neverOnTop->setToolTip("Overrides the setting above, and anything else on this tab that "
+                               "would raise a window over the game.");
+        /* The two are mutually exclusive in effect, so show that in the UI rather
+         * than letting one silently cancel the other. */
+        connect(neverOnTop, &QCheckBox::toggled, alwaysOnTop, [alwaysOnTop](bool on) {
+            alwaysOnTop->setEnabled(!on);
+        });
+        alwaysOnTop->setEnabled(!neverOnTop_);
         displayForm->addRow("Launcher window", windowSize);
         displayForm->addRow("Window positions", windowPositionMemory);
         displayForm->addRow(QString(), alwaysOnTop);
+        displayForm->addRow(QString(), neverOnTop);
         displayCard->addLayout(displayForm);
         displayCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and each console’s game window (including maximized state)."));
         avPage->addStretch();
@@ -9547,6 +9737,10 @@ private:
         const int newPosModeInt = windowPositionMemory->currentData().toInt();
         const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
         runPanelOnTop_ = alwaysOnTop->isChecked();
+        neverOnTop_ = neverOnTop->isChecked();
+        /* Immediately, so the answer to "is the panel on top?" is observable now
+         * rather than at the next launch. */
+        if (activeRun_) activeRun_->setOnTop(configuredAnyWindowOnTop());
         allowBackgroundControllerInput_ = allowBgInputCheck->isChecked();
         maxSimultaneousBuilds_ = std::clamp(maxBuildsSpin->value(), 1, kMaxSimultaneousBuilds);
         hideMissingGames_ = hideMissingCheck->isChecked();
@@ -9569,6 +9763,7 @@ private:
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("graphics/neverOnTop", neverOnTop_);
         settings.setValue("controller/allowBackgroundInput", allowBackgroundControllerInput_);
         settings.setValue("library/nativeBuildEnabled", true);
         settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
@@ -9612,6 +9807,7 @@ private:
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
+        neverOnTop_ = settings.value("graphics/neverOnTop", false).toBool();
         allowBackgroundControllerInput_ = settings.value("controller/allowBackgroundInput", true).toBool();
         if (settings.contains("library/maxSimultaneousBuilds")) {
             maxSimultaneousBuilds_ = std::clamp(settings.value("library/maxSimultaneousBuilds", 1).toInt(), 1, kMaxSimultaneousBuilds);
@@ -9693,6 +9889,7 @@ private:
         settings.setValue("audio/cueVolume", cueVolumePercent_);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
+        settings.setValue("graphics/neverOnTop", neverOnTop_);
         settings.setValue("controller/allowBackgroundInput", allowBackgroundControllerInput_);
         settings.setValue("library/nativeBuildEnabled", true); // Retain compatibility with older settings.
         settings.setValue("library/maxSimultaneousBuilds", maxSimultaneousBuilds_);
@@ -12224,6 +12421,19 @@ private:
             failBeforeStart("Could not prepare Game Boy build", "The private native-build directory could not be created.");
             return;
         }
+        /* One compiled engine serves every Game Boy cartridge of one engine
+         * revision: a fresh engine tree is about a minute and a half and each
+         * extra cartridge about ten seconds, so six private trees paid that
+         * minute and a half six times. The tree therefore lives beside the
+         * per-game build directories rather than inside one. The helper keys it
+         * by engine revision and configuration, so a title built later joins the
+         * tree instead of replacing it; this launcher's --rom argument is what
+         * picks the cartridge out of the shared runner.
+         *
+         * The per-game directory above is still the session boundary: its result
+         * file, and the profile in appDataRoot()/gameboy/<id>, are untouched. */
+        pruneSupersededGameboyTrees();
+        const QString sharedRoot = appDataRoot() + "/gb-engine-cache";
         const QString resultPath = buildDir + "/retro-roulette-build-result.json";
         QFile::remove(resultPath);
         QString envError;
@@ -12335,6 +12545,7 @@ private:
             "--rom", qs(game->romPath),
             "--title", gameTitle,
             "--projects-root", buildDir,
+            "--shared-root", sharedRoot,
             "--result", resultPath,
         };
         if (decompileOnly) arguments << "--generate-only";
@@ -14793,6 +15004,9 @@ private:
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
     bool runPanelOnTop_ = true;
+    /* "Never keep any window above the game". Read through
+     * configuredAnyWindowOnTop(), which makes it win over runPanelOnTop_. */
+    bool neverOnTop_ = false;
     bool allowBackgroundControllerInput_ = true;
     int maxSimultaneousBuilds_ = 1;
     bool hideMissingGames_ = false;
