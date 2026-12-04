@@ -253,6 +253,14 @@ if(BUILD_TESTING)
     # must land in the file the handler was given.
     add_test(NAME crash-report
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/crash_report_test.py)
+    # The install rules are the last step of the source-ZIP setup and run after
+    # ctest, so a broken one looks like a failed build. One did: the Genesis game
+    # trees were split out of a "name:path" string on ':', which cuts a Windows
+    # path at its drive letter and made `cmake --install` look for
+    # "E:/retro-roulette-main/E". This drives the real rules with paths of that
+    # shape, on any host, and skips itself when cmake is unavailable.
+    add_test(NAME install-rules
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_rules_test.py)
   endif()
 endif()
 
@@ -312,14 +320,23 @@ if(EXISTS "${GBCLLR_SOURCE_DIR}/cmake/GBCLLRGame.cmake")
     PATTERN "*.gbc" EXCLUDE
   )
 endif()
-foreach(_genesis_game_spec
-  "sonicthehedgehogrecomp:${SONIC1RECOMP_SOURCE_DIR}"
-  "sonicthehedgehog2recomp:${SONIC2RECOMP_SOURCE_DIR}"
-  "sonic3andknucklesrecomp:${SONIC3KRECOMP_SOURCE_DIR}")
-  string(REPLACE ":" ";" _genesis_pair "${_genesis_game_spec}")
-  list(GET _genesis_pair 0 _genesis_dir_name)
-  list(GET _genesis_pair 1 _genesis_src_dir)
-  install(DIRECTORY "${_genesis_src_dir}/" DESTINATION "share/retro-roulette/${_genesis_dir_name}" COMPONENT RuntimeSupport
+# The three Genesis game trees ship with the build so the launcher can stage
+# them at runtime.
+#
+# Do NOT pair the destination name and the source path in one string and split
+# on ':'. A Windows path begins with a drive letter, so
+#   "sonicthehedgehogrecomp:E:/retro-roulette-main/third_party/..."
+# splits into "E" and the rest of the path, and the install step then fails with
+#   file INSTALL cannot find "E:/retro-roulette-main/E"
+# A function takes the two values as separate arguments, so no path is ever
+# parsed, and it skips a title whose tree is absent instead of failing the
+# install of an otherwise complete build.
+function(rr_install_genesis_game_tree _dir_name _src_dir)
+  if(NOT IS_DIRECTORY "${_src_dir}")
+    message(STATUS "retro-roulette: not installing ${_dir_name}, no source tree at '${_src_dir}'")
+    return()
+  endif()
+  install(DIRECTORY "${_src_dir}/" DESTINATION "share/retro-roulette/${_dir_name}" COMPONENT RuntimeSupport
     PATTERN ".git" EXCLUDE
     PATTERN ".github" EXCLUDE
     PATTERN "tests" EXCLUDE
@@ -332,7 +349,11 @@ foreach(_genesis_game_spec
     PATTERN "*.gen" EXCLUDE
     PATTERN "*.smd" EXCLUDE
   )
-endforeach()
+endfunction()
+
+rr_install_genesis_game_tree(sonicthehedgehogrecomp "${SONIC1RECOMP_SOURCE_DIR}")
+rr_install_genesis_game_tree(sonicthehedgehog2recomp "${SONIC2RECOMP_SOURCE_DIR}")
+rr_install_genesis_game_tree(sonic3andknucklesrecomp "${SONIC3KRECOMP_SOURCE_DIR}")
 # runner_effects_console.c and gb_engine_patch.py are read at *runtime* by the
 # launcher, not only at build time: the first is embedded into every staged
 # console runner, the second is applied to the gbcllr checkout. A packaged
