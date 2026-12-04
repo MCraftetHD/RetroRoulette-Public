@@ -3454,6 +3454,17 @@ bool configuredAnyWindowOnTop() {
     return settings.value("graphics/runPanelOnTop", true).toBool();
 }
 
+/* Whether every game window carries one constant name for a capture tool.
+ *
+ * Read from settings rather than from the *Window's member for the same reason
+ * configuredRunPanelOnTop() is: the settings dialog lives on MainWindow, but the
+ * process that needs the answer is started by RunWindow's launch path. Keeping
+ * one authority (the settings file) is what stops the two from disagreeing after
+ * the app is restarted with a different preference. */
+bool configuredUnanimousGameWindowTitle() {
+    return QSettings().value("graphics/unanimousGameWindowTitle", false).toBool();
+}
+
 QString gameboyProfileDirectory(const rr::Game& game) {
     return appDataRoot() + "/gameboy/" + qs(game.id);
 }
@@ -7370,7 +7381,7 @@ private:
          * this makes every game window read "Retro Roulette · <title>": one
          * constant prefix to capture on, the title still there to tell two
          * parallel builds apart. */
-        if (unanimousGameWindowTitle_) {
+        if (configuredUnanimousGameWindowTitle()) {
             gameEnvironment.insert(QStringLiteral("RR_WINDOW_TITLE"),
                                    QStringLiteral("Retro Roulette"));
         }
