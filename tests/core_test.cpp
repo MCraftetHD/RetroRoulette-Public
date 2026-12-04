@@ -1434,8 +1434,44 @@ int main() {
         check(ngCheats[0].formatUnholdCommand() == "UNHOLD 0065");
 
         check(rr::invincibilityHoldCommandsForStage("Tetris").empty());
-        // SNES & Genesis invincibility specs.
-        check(rr::supportedInvincibilitySpecs().size() == 16);
+        // SNES & Genesis invincibility specs, and the Game Boy ones after them.
+        // Both halves are counted: a bare total only says the right number of
+        // entries exist, not that a Game Boy title did not replace an NES one.
+        // The address-based consoles keep their own count, which is what the
+        // launcher's HOLD path is written against.
+        {
+            int addressBased = 0;
+            int gameboy = 0;
+            for (const auto& spec : rr::supportedInvincibilitySpecs()) {
+                if (spec.isGameBoy()) ++gameboy;
+                else ++addressBased;
+            }
+            check(gameboy == 5);
+            check(addressBased == 16);
+            check(rr::supportedInvincibilitySpecs().size() == static_cast<std::size_t>(addressBased + gameboy));
+        }
+        // The codes travel to the engine as text, one per line, and the titles
+        // without codes must produce nothing at all.
+        {
+            const auto codes = rr::gameGenieCodeList("Wario Land II");
+            check(codes.find("00D-FDB-E69") != std::string::npos);
+            check(codes.find("C3E-09B-E61") != std::string::npos);
+            check(codes.find("C08-B48-C49") != std::string::npos);
+            check(rr::gameGenieCodeList("Super Mario Land 2: 6 Golden Coins").find("18C-4CE-6EA")
+                  != std::string::npos);
+            check(rr::gameGenieCodeList("Bubble Bobble Part 2").find("00B-4CE-19E")
+                  != std::string::npos);
+            // No code was supplied for the original Bubble Bobble, so it must
+            // stay out of the table rather than borrow Part 2's code.
+            check(rr::gameGenieCodeList("Bubble Bobble").empty());
+            check(rr::findInvincibilitySpec("Bubble Bobble") == nullptr);
+            // A Game Boy spec carries no address pairs: the launcher's NES/SNES
+            // hold path must not be asked to format one.
+            const auto* wl2 = rr::findInvincibilitySpec("Wario Land II");
+            check(wl2 != nullptr && wl2->gameGenieCodes.size() == 3);
+            check(wl2->cheats.empty());
+            check(rr::invincibilityHoldCommandsForStage("Wario Land II").empty());
+        }
         const auto* smwSpec = rr::findInvincibilitySpec("Super Mario World");
         check(smwSpec != nullptr && smwSpec->console == "SNES");
         check(rr::invincibilityHoldCommandsForStage("Super Mario World").size() == 1);
