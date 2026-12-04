@@ -1460,12 +1460,11 @@ def _zlib_prefix_usable(prefix: pathlib.Path) -> bool:
     library = prefix / "lib"
     if not library.is_dir():
         return False
-    # zlib's own install puts zlib.lib (import library) here on Windows and
-    # libz.so/libz.a elsewhere; accept either so a partial install is caught.
-    suffixes = ((".lib", ".a", ".so", ".dylib", ".dll") if os.name == "nt"
-                else (".a", ".so", ".dylib"))
-    return any(entry.name.startswith(("z.", "libz.", "zlib.")) and entry.name.endswith(suffixes)
-               for entry in library.iterdir())
+    # The prefix is pruned to a static library on purpose (see
+    # _prune_zlib_to_static), so a .so or an import .lib alone is not enough:
+    # FindZLIB must land on something the linker can embed.
+    static_names = ("zlibstatic.lib", "libz.a", "libzstatic.a", "zlibstatic.a")
+    return any((library / name).is_file() for name in static_names)
 
 
 def _build_zlib(prefix: pathlib.Path, work: pathlib.Path, cmake: str) -> None:
@@ -1519,26 +1518,46 @@ def _build_zlib(prefix: pathlib.Path, work: pathlib.Path, cmake: str) -> None:
          "-DSKIP_INSTALL_FILES=ON"], source)
     run([cmake, "--build", str(build), "--config", "Release"], source)
     run([cmake, "--install", str(build), "--config", "Release"], source)
+    _prune_zlib_to_static(prefix)
     if not _zlib_prefix_usable(prefix):
         raise RuntimeError(
             f"zlib was built but {prefix} does not look like a usable zlib prefix")
 
 
-def _copy_zlib_runtime(prefix: pathlib.Path, destination: pathlib.Path) -> None:
-    """Put the zlib DLL next to the game, if zlib built one.
+def _prune_zlib_to_static(prefix: pathlib.Path) -> None:
+    """Remove the shared zlib from the prefix, leaving only the static library.
 
-    zlib's CMake builds a shared library by default, so the executable links
-    against zlib1.dll rather than importing the static archive. The game is
-    launched from its own directory, and Windows only searches there and on
-    PATH, so the DLL has to travel with it. On POSIX the build either produced a
-    static archive or the loader finds libz.so through the normal mechanism.
+    zlib's CMake always builds both a shared and a static target, and FindZLIB
+    prefers the import library (ZLIB_NAMES lists zlib before zlibstatic on
+    Windows), so the default prefix produces executables that link the DLL.
+
+    That is a trap on Windows, where there is no RPATH and the loader looks only
+    next to the executable and on PATH. It showed up as the verification program
+    refusing to start:
+
+        Die Ausfuehrung des Codes kann nicht fortgesetzt werden, da zlib.dll
+        nicht gefunden wurde.
+
+    Keeping only the static library removes the question entirely: the linker
+    embeds zlib and there is no runtime dependency to place. It is also what the
+    games want -- a recompiled game shipped to a player should not need a loose
+    zlib DLL beside it.
+
+    Runs on every platform, not just Windows. The prefix is a self-contained
+    directory this module owns, so the same shape everywhere keeps it checkable
+    from any host, and a prefix copied between machines cannot reintroduce a
+    shared library.
     """
-    if os.name != "nt":
-        return
-    for candidate in list((prefix / "bin").glob("*.dll")) + list((prefix / "lib").glob("*.dll")):
-        destination.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(candidate, destination / candidate.name)
-        emit(f"+ Copied {candidate.name} next to the game")
+    library = prefix / "lib"
+    if library.is_dir():
+        for pattern in ("libz.so*", "libz.*dylib", "zlib1.dll", "zlib.dll", "zlib.lib"):
+            for entry in library.glob(pattern):
+                entry.unlink()
+    binaries = prefix / "bin"
+    if binaries.is_dir():
+        for pattern in ("*.dll", "*.so*", "*.dylib"):
+            for entry in binaries.glob(pattern):
+                entry.unlink()
 
 
 def ensure_zlib(projects_root: pathlib.Path, cmake: str) -> pathlib.Path | None:
@@ -1550,6 +1569,11 @@ def ensure_zlib(projects_root: pathlib.Path, cmake: str) -> pathlib.Path | None:
     prefix = projects_root / "deps" / "zlib"
     work = projects_root / "deps" / "zlib-build"
     if _zlib_prefix_usable(prefix):
+        # A prefix built before the static-only pruning is still "usable" by the
+        # library check, but it holds a shared zlib that FindZLIB prefers, and
+        # every game built against it needs the DLL beside it. Prune it in place
+        # rather than requiring the user to delete anything by hand.
+        _prune_zlib_to_static(prefix)
         return prefix
     if _system_zlib_available():
         return None
@@ -1733,8 +1757,6 @@ def main() -> int:
         executable = next((c for c in candidates if c.is_file()), None)
         if executable is None:
             raise RuntimeError(f"Build finished without producing {exe_name} under {build_root}")
-        if zlib_prefix is not None:
-            _copy_zlib_runtime(zlib_prefix, executable.parent)
         payload = {
             "project": str(staged_root),
             "generated": str(build_root),
