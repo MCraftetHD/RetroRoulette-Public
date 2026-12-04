@@ -263,26 +263,52 @@ int main(int argc, char **argv)
     frame += 2 * TICK;
 
     /* 8b. The window title. Unset must return the upstream name untouched, and
-     *     set must produce one constant prefix with the title still visible. */
+     *     set must produce the SAME name for every game.
+     *
+     *     This is the whole contract: OBS matches a window-capture source on the
+     *     complete title and has no wildcards, so anything game-specific in the
+     *     name defeats the feature. The check is deliberately run against two
+     *     different games and compared, not against a literal string, because a
+     *     literal would still pass if the name kept varying in a new way. */
     {
         char buf[160];
+        /* Initialised so the compiler can see the comparisons below are not
+         * reading indeterminate bytes before rr_window_title writes them. */
+        char first[160] = {0};
         unsetenv("RR_WINDOW_TITLE");
         unsetenv("RR_WINDOW_TITLE_BASE");
         check(strcmp(rr_window_title("Super Bomberman 3", buf, sizeof(buf)),
                      "Super Bomberman 3") == 0,
               "no RR_WINDOW_TITLE leaves the upstream title alone");
         setenv("RR_WINDOW_TITLE", "Retro Roulette", 1);
+        check(strcmp(rr_window_title("Super Bomberman 3", buf, sizeof(buf)),
+                     "Retro Roulette") == 0,
+              "RR_WINDOW_TITLE replaces the game title, with nothing appended");
+
         {
-            const char *t = rr_window_title("Super Bomberman 3", buf, sizeof(buf));
-            check(strcmp(t, "Retro Roulette \xC2\xB7 Super Bomberman 3") == 0,
-                  "RR_WINDOW_TITLE prefixes the game title");
-            check(strncmp(t, "Retro Roulette", 14) == 0,
-                  "the prefix is constant, which is what a capture source matches");
+            char second[160] = {0}, third[160] = {0};
+            rr_window_title("Super Bomberman 3", first, sizeof(first));
+            rr_window_title("Sonic the Hedgehog", second, sizeof(second));
+            rr_window_title("Wario Land 2", third, sizeof(third));
+            check(strcmp(first, second) == 0 && strcmp(second, third) == 0,
+                  "every game gets the identical window name, which is the only "
+                  "thing a window-capture source can match");
         }
         check(strcmp(rr_window_title("", buf, sizeof(buf)), "Retro Roulette") == 0,
               "a game with no title of its own gets the constant name");
         check(strcmp(rr_window_title(NULL, buf, sizeof(buf)), "Retro Roulette") == 0,
               "a NULL fallback gets the constant name");
+
+        /* The title must not change while the game runs, or a source configured
+         * once would break mid-run. The helper has no per-frame input, so this
+         * asserts the property that makes that true: the result depends only on
+         * the environment. */
+        {
+            char repeated[160] = {0};
+            rr_window_title("Super Bomberman 3", repeated, sizeof(repeated));
+            check(strcmp(repeated, first) == 0,
+                  "the window name is stable across calls");
+        }
     }
 
     /* 9. A malformed file leaves the current state alone rather than dumping

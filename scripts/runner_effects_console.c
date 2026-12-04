@@ -211,24 +211,30 @@ static void rr_fx_blend(uint32_t *dst, uint32_t colour, int alpha)
  * changes its title mid-run breaks the one it had.
  *
  * RR_WINDOW_TITLE fixes that: when the launcher sets it, every runner names its
- * window exactly that, in front of whichever default it would have used. Empty
- * or unset leaves the upstream behaviour untouched, so nothing about a normal
- * run changes.
+ * window exactly that, ignoring whatever default it would have used. Empty or
+ * unset leaves the upstream behaviour untouched, so nothing about a normal run
+ * changes.
  *
- * The prefix is kept rather than replaced so a capture source can be configured
- * on the constant part while a human can still tell the titles apart in a
- * window list: "Retro Roulette" on its own would be ambiguous with two games
- * running from two build jobs.
+ * The title is used verbatim, with no suffix. That is the whole point: OBS
+ * matches a window-capture source on the complete window name and has no
+ * wildcards, so "<base> · <game>" is no more matchable than the bare game name
+ * -- it still differs per title, which is exactly the problem this solves. An
+ * earlier version appended the game name for readability and left the feature
+ * broken for the only thing it exists to do.
+ *
+ * Two games running from two build jobs therefore share one name. That is the
+ * intended trade: the window is identified by the capture source, and the
+ * launcher's own run panel still says which title is running.
  */
 const char *rr_window_title(const char *fallback, char *buffer, size_t capacity)
 {
     const char *base = getenv("RR_WINDOW_TITLE");
     if (!base || !base[0]) base = getenv("RR_WINDOW_TITLE_BASE");
+    (void)fallback;
+    (void)buffer;
+    (void)capacity;
     if (!base || !base[0]) return fallback;
-    if (!fallback || !fallback[0]) return base;
-    if (!buffer || capacity == 0) return base;
-    snprintf(buffer, capacity, "%s \xC2\xB7 %s", base, fallback);
-    return buffer;
+    return base;
 }
 
 /* ── the pixel filters ─────────────────────────────────────────────────────

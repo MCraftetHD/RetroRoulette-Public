@@ -130,6 +130,20 @@ def main() -> int:
     for name, text in (("SNES", snes), ("Genesis", genesis), ("GB", gb)):
         check("rr_window_title(" in text, f"{name}: the window title goes through the shared helper")
 
+    # The value must be one name for every game. A per-game suffix defeats the
+    # only thing the option exists for: OBS matches a capture source on the whole
+    # window name and has no wildcards, so "<base> · <game>" still differs per
+    # title and the option silently does nothing. That is how it shipped once.
+    helper = runtime[runtime.index("const char *rr_window_title"):]
+    helper = helper[:helper.index("\n}\n") + 3]
+    check("snprintf" not in helper and "xC2" not in helper,
+          "rr_window_title appends something to the constant name, so the window "
+          "title still differs per game and OBS cannot match it")
+    check("return base;" in helper,
+          "rr_window_title does not return the configured name verbatim")
+    check("·" not in code[code.index("RR_WINDOW_TITLE"):code.index("RR_WINDOW_TITLE") + 1200],
+          "the launcher still describes the window title as per-game")
+
     # 7. Rewind reaches every console that has a channel, and the button and the
     #    Twitch reward go through the same one. A reward that refused every
     #    console but NES is precisely the reported bug.

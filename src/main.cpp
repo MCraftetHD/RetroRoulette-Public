@@ -7457,9 +7457,12 @@ private:
          * Game Boy host a per-cartridge string from its own table -- so an OBS
          * window-capture source had to be reconfigured per title, and a title
          * that renamed itself mid-run silently broke the one it had. Setting
-         * this makes every game window read "Retro Roulette · <title>": one
-         * constant prefix to capture on, the title still there to tell two
-         * parallel builds apart. */
+         * this makes every game window read exactly "Retro Roulette".
+         *
+         * Exact, with no per-game suffix: OBS matches a capture source on the
+         * whole window name and has no wildcards, so "<base> · <title>" is no
+         * easier to capture than the bare title was. The run panel identifies
+         * the title instead. */
         if (configuredUnanimousGameWindowTitle()) {
             gameEnvironment.insert(QStringLiteral("RR_WINDOW_TITLE"),
                                    QStringLiteral("Retro Roulette"));
@@ -9596,8 +9599,9 @@ private:
         auto* unanimousWindowTitle = new QCheckBox("Give every game window one name for OBS");
         unanimousWindowTitle->setChecked(unanimousGameWindowTitle_);
         unanimousWindowTitle->setToolTip(
-            "Every native game window is titled “Retro Roulette · <game>”. OBS then needs one "
-            "window-capture source instead of one per console. Applies to the next game launched.");
+            "Every native game window is titled exactly “Retro Roulette”, whatever game is "
+            "running. OBS then needs one window-capture source instead of one per console. "
+            "Applies to the next game launched.");
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
         auto* neverOnTop = new QCheckBox("Never keep any window above the game");
