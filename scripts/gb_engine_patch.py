@@ -63,7 +63,7 @@ import pathlib
 #: the engine tree's name by ``scripts/build_gb.py``, so a changed patch means a
 #: changed tree -- which matters because an appended cheat was measured against
 #: a binary in which cheats did not exist.
-PATCH_REVISION = "gb-engine-hooks-v2"
+PATCH_REVISION = "gb-engine-hooks-v3"
 
 #: In the engine source only after the patch has been applied.
 _MARKER = "Retro Roulette: gb engine hooks"
@@ -363,6 +363,25 @@ def _desktop_input(source: str) -> str:
     return source
 
 
+def _desktop_effects_title(source: str) -> str:
+    """One window name for OBS to capture, shared with the other two consoles.
+
+    ``title`` is the string the window is created with, so wrapping it at the
+    call site covers it. Unset leaves gbcllr's own per-cartridge name alone.
+    """
+    return _replace_once(
+        source,
+        "    auto window=std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)>(SDL_CreateWindow(title.c_str(),",
+        "    /* Retro Roulette: gb engine hooks. One window name for OBS to capture. */\n"
+        "    {\n"
+        "        char rr_title_buf[160];\n"
+        "        title=rr_window_title(title.c_str(),rr_title_buf,sizeof(rr_title_buf));\n"
+        "    }\n"
+        "    auto window=std::unique_ptr<SDL_Window,decltype(&SDL_DestroyWindow)>(SDL_CreateWindow(title.c_str(),",
+        "desktop.cpp: window title for capture",
+    )
+
+
 def _desktop_loop(source: str) -> str:
     """Poll the cheat list once per frame, before input is sampled.
 
@@ -478,6 +497,82 @@ def _machine_impl_members(source: str) -> str:
 
 
 #: Every edit, as (relative path, transform). Order is the order of the file.
+def _desktop_effects_include(source: str) -> str:
+    """Include the shared viewer-effects runtime, and the copy buffer it needs.
+
+    The runtime is scripts/runner_effects_console.c -- the same file the SNES and
+    Genesis helpers embed -- so one implementation serves all three consoles and
+    the launcher hashes it into each build. It is copied into src/ next to this
+    file and included textually, which keeps its state static and needs no CMake
+    change.
+
+    ``presented.pixels`` is a const span over the presentation transform's own
+    buffer, so the effect pass gets a copy to write into. It is kept between
+    frames and resized only when the window changes shape.
+    """
+    return _replace_once(
+        source,
+        '#include "recomp_runtime_ui.h"\n',
+        '#include "recomp_runtime_ui.h"\n'
+        '/* Retro Roulette: gb engine hooks. Viewer effects, shared with the SNES\n'
+        ' * and Genesis runners. */\n'
+        'static long rr_fx_frame_counter;\n'
+        '/* The runtime cannot pick its own clock -- it is included after this\n'
+        ' * file has taken <time.h> -- so the host supplies its own. */\n'
+        '#define RR_FX_NOW_MS() ((long long)SDL_GetTicks())\n'
+        '#include "rr_viewer_effects.c"\n'
+        'static std::vector<uint32_t> rr_fx_stage;\n',
+        "desktop.cpp: include the viewer effects runtime",
+    )
+
+
+def _desktop_effects_present(source: str) -> str:
+    """Run the pixel effects on the frame about to be uploaded.
+
+    Anchored on the first ``presented`` assignment, which feeds both upload
+    paths in this loop (the direct one and the native-LCD fallback), so one hook
+    covers the whole present. The transform's buffer is const, hence the copy.
+    """
+    return _replace_once(
+        source,
+        "        auto presented=presentation_transform.apply(view,settings,unsigned(dest.w),unsigned(dest.h));\n",
+        "        auto presented=presentation_transform.apply(view,settings,unsigned(dest.w),unsigned(dest.h));\n"
+        "        /* Retro Roulette: gb engine hooks. Presentation-only: the copy is what\n"
+        "         * is uploaded, so the machine's own frame and every hash stay intact. */\n"
+        "        if(!native_lcd && rr_fx_wanted(rr_fx_frame_counter)) {\n"
+        "            const size_t rr_fx_n=size_t(presented.width)*size_t(presented.height);\n"
+        "            if(rr_fx_stage.size()!=rr_fx_n)rr_fx_stage.resize(rr_fx_n);\n"
+        "            if(rr_fx_stage.data()!=presented.pixels.data()) {\n"
+        "                std::memcpy(rr_fx_stage.data(),presented.pixels.data(),rr_fx_n*sizeof(uint32_t));\n"
+        "                rr_fx_frame(rr_fx_stage.data(),presented.width,presented.width,presented.height,rr_fx_frame_counter);\n"
+        "                presented.pixels=std::span<const uint32_t>(rr_fx_stage.data(),rr_fx_n);\n"
+        "            }\n"
+        "        }\n"
+        "        ++rr_fx_frame_counter;\n",
+        "desktop.cpp: viewer effects on the presented frame",
+    )
+
+
+def _desktop_effects_input(source: str) -> str:
+    """Controller chaos on the GB pad word.
+
+    The word is ``buttons``, built just above from keyboard and pad together, so
+    transforming it there covers both sources. GB bit order, from the ``bits[]``
+    table in this loop: 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 Select,
+    7 Start. Swap exchanges A/B and Select/Start.
+    """
+    return _replace_once(
+        source,
+        "        local_buttons=paused?0:buttons;\n",
+        "        /* Retro Roulette: gb engine hooks. Controller chaos, on the word both\n"
+        "         * the keyboard and the gamepad contributed to. */\n"
+        "        if(!paused)buttons=uint8_t(rr_fx_shift(buttons,rr_fx_frame_counter,\n"
+        "            0x04u,0x08u,0x02u,0x01u,0x10u,0x20u,0x40u,0x80u));\n"
+        "        local_buttons=paused?0:buttons;\n",
+        "desktop.cpp: controller chaos",
+    )
+
+
 EDITS = (
     ("CMakeLists.txt", _cmake),
     ("third_party/sameboy/Core/cheats.h", _cheats_header),
@@ -490,6 +585,10 @@ EDITS = (
     ("src/desktop_ui.hpp", _desktop_config),
     ("src/desktop_ui.cpp", _desktop_config_load),
     ("src/desktop.cpp", _desktop_input),
+    ("src/desktop.cpp", _desktop_effects_include),
+    ("src/desktop.cpp", _desktop_effects_present),
+    ("src/desktop.cpp", _desktop_effects_input),
+    ("src/desktop.cpp", _desktop_effects_title),
     ("src/desktop.cpp", _desktop_loop),
     ("src/main.cpp", _main_option),
     ("src/main.cpp", _main_headless),
@@ -517,7 +616,21 @@ def apply(engine: pathlib.Path) -> list[str]:
 
     for path, text in pending.items():
         path.write_text(text, encoding="utf-8")
-    return [str(p.relative_to(engine)) for p in pending]
+    written = [str(p.relative_to(engine)) for p in pending]
+
+    # The editor process and this patch read std::vector/uint32_t in the
+    # injected runtime; both are already in desktop.cpp's includes. The runtime
+    # itself is generated from the repo copy so there is one implementation.
+    runtime = pathlib.Path(__file__).resolve().parent / "runner_effects_console.c"
+    destination = engine / "src" / "rr_viewer_effects.c"
+    destination.write_text(
+        "/* Generated from scripts/runner_effects_console.c by "
+        "scripts/gb_engine_patch.py. Edit the repo copy, not this. */\n"
+        + runtime.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    written.append(str(destination.relative_to(engine)))
+    return written
 
 
 def is_applied(engine: pathlib.Path) -> bool:

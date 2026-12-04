@@ -28,6 +28,34 @@ rewards are created and updated under the new name.
 Every effect has its own **name, on/off switch, price, currency and duration** in
 *Settings → Twitch*.
 
+### Where each effect runs
+
+The launcher never sees a game frame, so every effect is applied **inside the
+game's own window, by that game's native build** — not by an overlay drawn over
+it. What that means per reward:
+
+| Effect | How it reaches the picture |
+| --- | --- |
+| `ink`, `pixelate`, `zoom`, `chaos`, `slowmo`, `invincible` | The runner rewrites the frame on its way to the screen, and (for `chaos`) the pad word on its way to the machine |
+| `rewind` | The game's **own** rewind: NES over its debug socket; SNES and Genesis open their in-game rewind overlay; Game Boy is refused and refunded, because gbcllr exposes no way to ask it for one |
+
+Both channels work on **NES, SNES, Genesis and Game Boy**. An effect never
+touches a save state, a screenshot or a hash: it is applied after the game has
+composed the frame and before the texture upload, so it cannot change what the
+machine actually ran.
+
+If a reward's card appears but nothing happens in the game, the runner was built
+before the effect runtime existed — the library will offer **UPDATE** on that
+title. Rebuild it and the effect lands.
+
+### One window name for a capture tool
+
+*Settings → Window & overlay → “Give every game window one name for OBS”*.
+Every native game window is then titled `Retro Roulette · <game>`, so OBS needs
+one **Window Capture** source instead of one per console. The game's own title is
+still there, which keeps two builds launched in parallel distinguishable. Off by
+default; it applies to the next game launched.
+
 **Durations belong to the streamer.** A viewer cannot choose how long an effect
 lasts or how far to rewind — every viewer gets the amount you configured, and no
 reward prompts for a number. A changed duration applies to the next
@@ -113,10 +141,11 @@ The rule is uniform and visible on stream:
 
 ## Known limitations
 
-- **Visual effects do not apply when an HD texture pack is active.** The filters
-  work on the CPU picture on its way to the screen; the GPU HD-pack path bypasses
-  that buffer. Slow motion and controller chaos still work in that case, because
-  they do not touch pixels.
+- **NES: visual effects do not apply when an HD texture pack is active.** The
+  filters work on the CPU picture on its way to the screen; the GPU HD-pack path
+  bypasses that buffer. Slow motion and controller chaos still work in that case,
+  because they do not touch pixels. SNES, Genesis and Game Boy have no such path,
+  so their filters always apply.
 - **Visual effects, slow motion and controller chaos act on the *picture and
   input*, never on the emulated machine.** Screenshots and `--hash-out`
   comparisons still see the unmodified game. That is deliberate: a filter must
@@ -124,8 +153,13 @@ The rule is uniform and visible on stream:
 - **`skip` costs a heart**, exactly like losing the level. It reuses the normal
   life-loss path, so the split is recorded and the seed advances; it is not a free
   stage.
-- Effects apply to the NES runner. SNES and Genesis titles do not run through the
-  patched host.
+- **Game Boy rewind is refused, not faked.** gbcllr rewinds only while its own
+  key is held, from a fixed five-second ring, and exposes no channel for the
+  launcher to ask for one. A `rewind` redemption on a GB stage is refunded rather
+  than pretending.
+- **An effect needs a rebuilt title.** Each console build embeds the effect
+  runtime at build time, so a title built before it existed shows the overlay card
+  and nothing else. The library marks those titles for UPDATE.
 
 ## If an effect does not fire
 
@@ -134,5 +168,7 @@ The rule is uniform and visible on stream:
    bar says which of those failed.
 3. Check the game window is focused and running; most effects refuse with a
    refund when no game is active.
-4. If visual filters do nothing but slow motion works, an HD texture pack is
-   probably active.
+4. If *nothing* happens for any effect, the title was built before the effect
+   runtime shipped: rebuild it (the library offers UPDATE).
+5. On NES only, if visual filters do nothing but slow motion works, an HD texture
+   pack is probably active.

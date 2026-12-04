@@ -1068,9 +1068,18 @@ class InstallTest(unittest.TestCase):
 
     def test_helper_is_installed(self):
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
-        line = next(line for line in cmake.splitlines()
-                    if line.startswith("install(FILES scripts/build_snes.py"))
-        self.assertIn("scripts/build_gb.py", line)
+        # The list is multi-line now, so parse the statement rather than
+        # assume it fits on one line.
+        start = cmake.index("install(FILES\n  scripts/build_snes.py")
+        end = cmake.index(")", start)
+        statement = cmake[start:end]
+        self.assertIn("scripts/build_snes.py", statement)
+        self.assertIn("scripts/build_gb.py", statement)
+        # The engine patch is applied at runtime from this file, so an install
+        # that omits it builds cartridges with no cheat support at all.
+        self.assertIn("scripts/gb_engine_patch.py", statement)
+        # And the viewer-effects runtime every console runner embeds.
+        self.assertIn("scripts/runner_effects_console.c", statement)
 
     def test_engine_is_installed(self):
         cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")

@@ -323,6 +323,7 @@ _PATCH_LABELS = {
     "patch_framework_dkc_host": "DKC host module",
     "patch_framework_smw_host": "SMW host module",
     "patch_framework_new_snes_host": "hosted arcade titles",
+    "patch_framework_viewer_effects": "viewer effects runtime",
 }
 
 
@@ -8092,6 +8093,7 @@ def writable_framework(source: pathlib.Path, cache: pathlib.Path, revision: str)
         patch_framework_invincibility(temporary)
         patch_framework_super_bomberman_host(temporary)
         patch_framework_new_snes_host(temporary)
+        patch_framework_viewer_effects(temporary)
         (temporary / ".retro-roulette-framework-ref").write_text(
             effective_revision + "\n", encoding="ascii")
         temporary.rename(cache)
@@ -9779,8 +9781,24 @@ static int rr_sb3_world_end(int stg) {
   return 0x46;
 }
 
+/* The stage cell ($7E:0361) carries a world number, not a stage number, and the
+ * same byte is written from several places: the attract demo advancing, the
+ * player leaving a level, the boot code setting up. Rewriting the *first* 0x0B
+ * after the title screen therefore did not reliably arrive at "start of world 1"
+ * -- it arrived at whatever the program was doing at that instant. When it
+ * landed between two writes of the same transition the game resumed with a
+ * half-set-up world, which presents exactly as the reported corruption: parts of
+ * the map drawn from the wrong tile bank, black where a plane was never rebuilt.
+ *
+ * The filter now also requires the title to have been left (so the write is a
+ * real transition out of the menu), the warp to still be pending, and the
+ * incoming value to be the one the progression actually writes. Nothing else in
+ * the machine's memory is touched. */
+#define RR_SB3_WORLD1_ENTRY 0x0Bu
+
 static uint8 rr_sb3_store_filter(int off, uint8 value) {
-  if (!s_rr_sb3.warped && s_rr_sb3.saw_title && off == 0x0361 && value == 0x0Bu) {
+  if (!s_rr_sb3.warped && s_rr_sb3.saw_title && off == 0x0361 &&
+      value == RR_SB3_WORLD1_ENTRY) {
     s_rr_sb3.warped = true;
     s_rr_sb3.stage_entered = true;
     fprintf(stderr, "[rr_sb3] warped to 0x%02X at field=%llu\n",
@@ -9814,10 +9832,33 @@ static void rr_sb3_load(void) {
   fflush(stderr);
 }
 
+/* How long the intro may be pressed before the module gives up and lets the
+ * game sit on its title screen.
+ *
+ * The other Bomberman titles stop at 2400 fields because that is longer than
+ * their intros take. Super Bomberman 3 never reached it: its title screen does
+ * not always accept Start, and the module pressed blindly on -- up to forty
+ * seconds of synthetic Start, including any pause screen that came later. A
+ * press that lands on the in-game pause menu opens the player's inventory,
+ * which keeps its own cursor and its own copy of the world; resuming from there
+ * with the stage cell having been rewritten is how a level comes back with
+ * black regions and sprite blocks in the wrong place. "Sometimes" is this: the
+ * corruption appears when the intro dragged past field 120 and Start found a
+ * menu instead of the logo. */
+#define RR_SB3_PRESS_LAST_FIELD 600ull
+
 uint32 rr_sb3_boot_press(void) {
   rr_sb3_load();
   if (!s_rr_sb3.enabled || s_rr_sb3.warped || s_rr_sb3.stage_entered) return 0u;
-  if (s_rr_sb3.field < 120ull || s_rr_sb3.field >= 2400ull) return 0u;
+  if (s_rr_sb3.field < 120ull || s_rr_sb3.field >= RR_SB3_PRESS_LAST_FIELD) return 0u;
+  /* A stage is actually running: whoever is being waited for has arrived, and
+   * another synthetic press would land in gameplay. $035F is the level the
+   * machine is playing; outside a level it is not yet the target. */
+  if (g_snes && g_snes->ram && s_rr_sb3.target >= 0 &&
+      g_snes->ram[0x035F] == (uint8)s_rr_sb3.target) {
+    s_rr_sb3.stage_entered = true;
+    return 0u;
+  }
   return ((s_rr_sb3.field - 120ull) % 45ull < 6ull) ? RR_SB_PAD_START : 0u;
 }
 
@@ -10103,6 +10144,143 @@ uint32 rr_boot_press(void) {
   const uint32 sb5 = rr_sb5_boot_press();
   if (sb5) return sb5;""",
     )
+
+
+def _console_effects_source() -> str:
+    """The portable effect runtime every C console runner embeds.
+
+    It lives in the repo rather than in this file so the launcher can hash it
+    into the build flavour and so the Genesis helper can embed the very same
+    text. One runtime, two consoles, one thing to keep correct.
+    """
+    return (pathlib.Path(__file__).resolve().parent / "runner_effects_console.c").read_text(
+        encoding="utf-8")
+
+
+def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
+    """Drive viewer effects inside the SNES runner: pixels, pace and the pad.
+
+    The launcher could already write the effect it wanted (effects-live.cfg); no
+    runner was ever told where that file was, and the SNES runner had no code to
+    read it. Three hooks, each an exact single-occurrence anchor so a moved
+    pinned upstream fails closed instead of patching the wrong loop:
+
+      rr_fx_pass_here()  in DrawPpuFrameWithPerf, on the buffer about to be
+                         uploaded -- zoom, shake, pixelate and ink
+      WaitUntil          the presenter's own deadline wait -- slow motion
+      rr_fx_shift()      on the pad word the guest is about to receive
+
+    Pixels are transformed in the presenter's staging buffer, never in the PPU's
+    renderBuffer and never in the guest's state, so a screenshot, a hash
+    comparison and the framework's frame-blend reference all still see the
+    machine's real picture.
+    """
+    effects_c = framework / "runner/src/desktop/rr_viewer_effects.c"
+    effects_c.parent.mkdir(parents=True, exist_ok=True)
+    header = ("/* Generated from scripts/runner_effects_console.c by "
+              "scripts/build_snes.py. Edit the repo copy, not this. */\n")
+    effects_c.write_text(header + _console_effects_source(), encoding="utf-8")
+
+    path = framework / "runner/src/desktop/host_main.c"
+    text = path.read_text(encoding="utf-8")
+
+    def replace_once(old: str, new: str) -> None:
+        nonlocal text
+        count = text.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_FRAMEWORK_PATCH_REVISION}: expected one patch site "
+                f"in {path}, found {count}")
+        text = text.replace(old, new, 1)
+
+    replace_once(
+        '#include "snes_runahead.h"',
+        '#include "snes_runahead.h"\n'
+        '\n'
+        '/* Retro Roulette viewer effects. Textually included so the runtime keeps\n'
+        ' * its own state and scratch buffers static, and needs no build-system\n'
+        ' * change: the framework CMake lists this host, not a new translation unit. */\n'
+        'static long rr_fx_frame_counter;\n'
+        '/* The runtime cannot pick its own clock: it is included after <time.h>\n'
+        ' * has been, so a POSIX feature request inside it is too late. This host\n'
+        ' * already has a monotonic clock, and it is the one the presenter paces\n'
+        ' * on, so an effect deadline and a frame deadline share an epoch. */\n'
+        '#define RR_FX_NOW_MS() ((long long)(MonotonicSeconds() * 1000.0))\n'
+        '#include "rr_viewer_effects.c"\n',
+    )
+
+    replace_once(
+        "  ProfileEnd(kProfileCompose, profile_start);\n"
+        "  profile_start = ProfileStart();\n"
+        "  g_renderer_funcs.EndDraw();",
+        "  /* Retro Roulette viewer effects. Presentation-only, and deliberately\n"
+        "   * NOT immediately after the draw: this tree optionally blends the\n"
+        "   * frame (recomp_frame_blend_apply), keeps a frozen copy for overlays,\n"
+        "   * composites its OSD and writes a frame dump, and the blend and the\n"
+        "   * frozen copy both read pixel_buffer. Filtering before them would feed\n"
+        "   * a pixelated frame into the blend reference and into the backdrop an\n"
+        "   * overlay shows, so a filter could outlive its own deadline. Here is\n"
+        "   * after all of that and immediately before the texture upload. */\n"
+        "  rr_fx_frame((uint32 *)pixel_buffer, (size_t)(pitch / 4),\n"
+        "              g_snes_width * render_scale, g_snes_height * render_scale,\n"
+        "              rr_fx_frame_counter++);\n"
+        "  ProfileEnd(kProfileCompose, profile_start);\n"
+        "  profile_start = ProfileStart();\n"
+        "  g_renderer_funcs.EndDraw();",
+    )
+
+    replace_once(
+        "static void WaitUntil(double deadline) {\n"
+        "  double profile_start = ProfileStart();",
+        "static void WaitUntil(double deadline) {\n"
+        "  double profile_start = ProfileStart();\n"
+        "  /* Retro Roulette slow motion: stretch the wait, not the machine. The\n"
+        "   * factor is applied to the interval actually being waited out, so a\n"
+        "   * decoupled presentation clock is slowed by the same percentage. */\n"
+        "  {\n"
+        "    const double rr_fx_now = MonotonicSeconds();\n"
+        "    const double rr_fx_factor = rr_fx_pace_factor(rr_fx_frame_counter);\n"
+        "    if (rr_fx_factor > 1.0 && deadline > rr_fx_now)\n"
+        "      deadline = rr_fx_now + (deadline - rr_fx_now) * rr_fx_factor;\n"
+        "  }",
+    )
+
+    # The window title. OBS matches a capture source by title, and each runner
+    # names its window differently; RR_WINDOW_TITLE gives every console one
+    # constant prefix to capture on. Applied here because this is the statement
+    # that sets the title from the game's own header, and the branch below it is
+    # the "(Recompiled)" fallback.
+    replace_once(
+        """  if (game->window_title && game->window_title[0])
+    snprintf(g_window_title, sizeof(g_window_title), \"%s\", game->window_title);
+  else
+    snprintf(g_window_title, sizeof(g_window_title), \"%s (Recompiled)\", game->display_name);""",
+        """  if (game->window_title && game->window_title[0])
+    snprintf(g_window_title, sizeof(g_window_title), \"%s\", game->window_title);
+  else
+    snprintf(g_window_title, sizeof(g_window_title), \"%s (Recompiled)\", game->display_name);
+  /* Retro Roulette: one window name for OBS to capture. Set only when the
+   * launcher asks for it; unset leaves the upstream titles untouched. */
+  {
+    char rr_title_buf[160];
+    const char *rr_title = rr_window_title(g_window_title, rr_title_buf,
+                                           sizeof(rr_title_buf));
+    if (rr_title != g_window_title)
+      snprintf(g_window_title, sizeof(g_window_title), \"%s\", rr_title);
+  }""",
+    )
+
+    replace_once(
+        "    inputs |= debug_server_get_controller_inputs();",
+        "    inputs |= debug_server_get_controller_inputs();\n"
+        "    /* Retro Roulette controller chaos. Masks are the SNES pad word:\n"
+        "     * B Y Select Start Up Down Left Right A X L R (bits 0..11). */\n"
+        "    inputs = rr_fx_shift(inputs, rr_fx_frame_counter,\n"
+        "                         SNES_PAD_UP, SNES_PAD_DOWN, SNES_PAD_LEFT, SNES_PAD_RIGHT,\n"
+        "                         SNES_PAD_B, SNES_PAD_Y, SNES_PAD_SELECT, SNES_PAD_START);",
+    )
+
+    path.write_text(text, encoding="utf-8")
 
 
 def patch_framework_new_snes_host(framework: pathlib.Path) -> None:

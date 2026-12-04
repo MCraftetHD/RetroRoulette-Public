@@ -221,6 +221,32 @@ if(BUILD_TESTING)
     # shipped together once and neither is visible from a successful build.
     add_test(NAME gb-launch-profile
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gb_launch_profile_test.py)
+    # The Game Boy engine patch: a pinned gbcllr that moved must fail the patch
+    # loudly here rather than at a player's first build.
+    add_test(NAME gb-engine-patch
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gb_engine_patch_test.py)
+    # The console effects runtime, compiled and driven. The NES runtime has its
+    # own test above; this one covers the C file SNES, Genesis and GB embed.
+    add_test(NAME console-effects-runtime
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/runner_effects_console_test.py)
+    # The patch anchors. The console trees are submodules this repo does not
+    # vendor, so "the anchor stopped matching" is a build break nobody sees
+    # until a player buys an effect: assert the placements here instead.
+    add_test(NAME snes-viewer-effects-patch
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/snes_viewer_effects_patch_test.py)
+    add_test(NAME genesis-viewer-effects-patch
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/genesis_viewer_effects_patch_test.py)
+    # The whole delivery chain: an effect reaches the picture only when the
+    # launcher writes the file, names it to the game, the runner reads it, and
+    # the build is retired when the runtime changes. An overlay card proves none
+    # of that, which is exactly how "Ink Splat did nothing" shipped.
+    add_test(NAME effects-delivery
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_delivery_test.py)
+    # The hosted Super Bomberman 3 module: the intro press must stop on a bound
+    # and on arrival, and the stage cell must be rewritten once and only after
+    # the title screen. The module is C in the patch script, so it is compiled.
+    add_test(NAME sb3-host-module
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/sb3_host_module_test.py)
   endif()
 endif()
 
@@ -301,4 +327,17 @@ foreach(_genesis_game_spec
     PATTERN "*.smd" EXCLUDE
   )
 endforeach()
-install(FILES scripts/build_snes.py scripts/build_genesis.py scripts/build_gb.py scripts/patch_scope.py scripts/windows-build-native.ps1 DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)
+# runner_effects_console.c and gb_engine_patch.py are read at *runtime* by the
+# launcher, not only at build time: the first is embedded into every staged
+# console runner, the second is applied to the gbcllr checkout. A packaged
+# install that omits either one builds games with no viewer effects at all, so
+# they ship with the helpers that use them.
+install(FILES
+  scripts/build_snes.py
+  scripts/build_genesis.py
+  scripts/build_gb.py
+  scripts/gb_engine_patch.py
+  scripts/patch_scope.py
+  scripts/runner_effects_console.c
+  scripts/windows-build-native.ps1
+  DESTINATION share/retro-roulette/scripts COMPONENT RuntimeSupport)

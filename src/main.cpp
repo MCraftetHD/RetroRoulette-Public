@@ -1817,6 +1817,17 @@ QString nativeBuildStampFor(const rr::Game& game) {
         if (patchScript.open(QIODevice::ReadOnly)) digest.addData(patchScript.readAll());
         else digest.addData("<no engine patch script>");
     }
+    /* SNES, Genesis and Game Boy all embed scripts/runner_effects_console.c. It
+     * is *not* part of any build script -- each one copies it into the staged
+     * engine -- so without it here a change to the effect runtime would leave
+     * every console build looking current and the library would offer no UPDATE.
+     * That is the same trap the GB engine patch set, and it is worth paying the
+     * extra read to close it for all three consoles at once. */
+    if (game.console == "SNES" || game.console == "Genesis" || game.console == "GB") {
+        QFile effects(supportRoot() + "/scripts/runner_effects_console.c");
+        if (effects.open(QIODevice::ReadOnly)) digest.addData(effects.readAll());
+        else digest.addData("<no console effects runtime>");
+    }
     digest.addData(buildFlavorFor(game).toUtf8());
     return QString::fromLatin1(digest.result().toHex().left(16));
 }
@@ -5051,22 +5062,106 @@ public:
                                    "twitch");
         if (statusLabel_) statusLabel_->setText("Twitch reward · invincibility ended");
     }
-    bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
-        if (seconds < 1 || seconds > 60 || stage_ >= stages_.size() ||
-            games_.at(stages_.at(stage_).gameIndex).console != "NES" ||
-            !rewindUnlocked_ || !runnerConnected_ ||
-            startupSocket_.state() != QAbstractSocket::ConnectedState || process_.state() != QProcess::Running ||
-            rewindRequestId_ > 0) return false;
-        rewindCompletion_ = std::move(completion);
-        rewindRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "rewind"}, {"seconds", seconds}});
-        const int requestId = rewindRequestId_;
-        QTimer::singleShot(5000, this, [this, requestId] {
-            if (rewindRequestId_ != requestId) return;
-            rewindRequestId_ = 0;
-            statusLabel_->setText("Twitch rewind timed out · the reward action was not applied");
-            if (rewindCompletion_) { auto done = std::move(rewindCompletion_); done(false); }
+    void syncRewindControlFile(bool trigger, int triggerSeconds) {
+        const int rewindSeconds = configuredRewindSeconds();
+        const int depth = rr::rewindDepthForSeconds(rewindSeconds);
+        const int interval = rr::kRewindCaptureIntervalFrames;
+        if (trigger) ++rewindTriggerSeq_;
+        writeLiveRewindControlFile(rewindUnlocked_, depth, interval, rewindTriggerSeq_,
+                                   trigger ? triggerSeconds : 0);
+    }
+    void triggerCheatRewindSeconds(int seconds, std::function<void(bool, const QString&)> callback) {
+        const int clamped = rr::clampRewindSeconds(seconds);
+        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
+            if (callback) callback(false, QStringLiteral("No active game is running."));
+            return;
+        }
+        if (!rewindUnlocked_) {
+            if (callback) callback(false, QStringLiteral("Rewind is disabled (enable in 1337 menu)."));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("SNES")) {
+            syncRewindControlFile(true, clamped);
+            if (statusLabel_) statusLabel_->setText(QString("Rewind · jumped back up to %1s").arg(clamped));
+            if (callback) callback(true, QString("Requested SNES rewind by up to %1s.").arg(clamped));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("Genesis")) {
+            syncRewindControlFile(true, 0);
+            if (statusLabel_) statusLabel_->setText(QStringLiteral("Opened Genesis rewind overlay."));
+            if (callback) callback(true, QStringLiteral("Opened Genesis rewind overlay."));
+            return;
+        }
+        if (activeConsoleName() == QStringLiteral("GB")) {
+            /* gbcllr rewinds in place while Backspace (or its pad shortcut) is
+             * held, from a fixed 300-frame ring -- five seconds at 60 Hz. There
+             * is no depth to pass and no overlay to open, and claiming either
+             * would be a promise the engine does not keep.
+             *
+             * No lock check here: `rewindUnlocked_` is already tested at the top
+             * of this function, before any console is dispatched on. */
+            if (statusLabel_) statusLabel_->setText(QStringLiteral("Rewind · hold Backspace in the game window (5s)"));
+            if (callback) callback(true, QStringLiteral("Game Boy rewind is in the game window: hold Backspace for up to five seconds."));
+            return;
+        }
+        if (!isNesRunnerConnected()) {
+            syncRewindControlFile(true, clamped);
+            if (statusLabel_) statusLabel_->setText(QString("Rewind · jumped back up to %1s").arg(clamped));
+            if (callback) callback(true, QString("Requested NES rewind by up to %1s.").arg(clamped));
+            return;
+        }
+        if (paused_) {
+            paused_ = false;
+            pendingPauseDesired_ = false;
+            pauseButton_->setText("Ⅱ  PAUSE");
+            pauseButton_->setEnabled(true);
+            setRunClockActive(true);
+            sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", false}});
+        }
+        const int id = sendDebugRequest(QJsonObject{{"cmd", "rewind"}, {"seconds", clamped}});
+        cheatRequestCallbacks_.insert(id, [this, clamped, callback](const QJsonObject& response) {
+            const bool ok = response.value("ok").toBool();
+            const QString msg = ok
+                ? QString("Rewound up to %1s cleanly.").arg(clamped)
+                : QString("Rewind failed: %1").arg(response.value("err").toString("unavailable"));
+            if (ok && statusLabel_) statusLabel_->setText(QString("Cheat menu · rewound up to %1s").arg(clamped));
+            if (callback) callback(ok, msg);
         });
-        statusLabel_->setText(QString("Twitch reward · rewinding up to %1 seconds…").arg(seconds));
+        QTimer::singleShot(4000, this, [this, id, callback] {
+            if (!cheatRequestCallbacks_.contains(id)) return;
+            cheatRequestCallbacks_.remove(id);
+            if (callback) callback(false, QStringLiteral("Rewind request timed out."));
+        });
+    }
+    bool rewindCurrentGameFromTwitch(int seconds, std::function<void(bool)> completion) {
+        /* One dispatcher for the button and the reward.
+         *
+         * Reaching the runner depends on the console, and the three answers
+         * already existed in triggerCheatRewindSeconds: NES over its debug
+         * socket, SNES and Genesis through the `trigger=` counter in
+         * RR_REWIND_CONTROL_FILE that they poll once a frame, GB only from a key
+         * held in the game window. A Twitch reward could reach exactly one of
+         * them, because this function refused every console except NES -- so a
+         * viewer on a SNES stage was refunded while the panel's own REWIND
+         * button worked fine. Going through the one dispatcher means a reward
+         * and the button can never disagree again.
+         *
+         * `completion` is called exactly once either way. */
+        if (seconds < 1 || seconds > 60 || stage_ >= stages_.size()) return false;
+        if (!rewindUnlocked_ || process_.state() != QProcess::Running) return false;
+        const QString console = qs(games_.at(stages_.at(stage_).gameIndex).console);
+        /* GB: gbcllr owns its rewind ring inside its process and exposes no
+         * channel to ask it for one, so there is nothing honest to grant. Refuse
+         * before touching the callback, so the reward is refunded. */
+        if (console == "GB") return false;
+        /* NES with no connected runner cannot be reached from here at all:
+         * the socket is the only channel, and triggerCheatRewindSeconds falls
+         * back to the rewind control file only for SNES and Genesis. Refusing
+         * is the honest answer, and it refunds the viewer. */
+        if (console == "NES" && !isNesRunnerConnected()) return false;
+        triggerCheatRewindSeconds(seconds, [completion](bool ok, const QString&) {
+            if (completion) completion(ok);
+        });
         return true;
     }
     void syncRunThemeAndRewindUi() {
@@ -5090,14 +5185,6 @@ public:
                     : QStringLiteral("Your selected level starts automatically when supported. Game controls are yours once play begins. Hold Tab or R2 to fast-forward. Shortcuts (when panel focused): Ctrl+Enter Clear · Ctrl+Backspace Lose Life · F9 Pause · F10 Mute Cues · F11 Compact · Alt+A Audio."));
             }
         }
-    }
-    void syncRewindControlFile(bool trigger, int triggerSeconds) {
-        const int rewindSeconds = configuredRewindSeconds();
-        const int depth = rr::rewindDepthForSeconds(rewindSeconds);
-        const int interval = rr::kRewindCaptureIntervalFrames;
-        if (trigger) ++rewindTriggerSeq_;
-        writeLiveRewindControlFile(rewindUnlocked_, depth, interval, rewindTriggerSeq_,
-                                   trigger ? triggerSeconds : 0);
     }
     void requestRewindFromUi() {
         if (!rewindUnlocked_ || stage_ >= stages_.size() || process_.state() != QProcess::Running) {
@@ -5352,69 +5439,6 @@ public:
     QString activeGameTitle() const {
         if (stage_ >= stages_.size()) return {};
         return qs(games_.at(stages_.at(stage_).gameIndex).title);
-    }
-    void triggerCheatRewindSeconds(int seconds, std::function<void(bool, const QString&)> callback) {
-        const int clamped = rr::clampRewindSeconds(seconds);
-        if (stage_ >= stages_.size() || process_.state() != QProcess::Running) {
-            if (callback) callback(false, QStringLiteral("No active game is running."));
-            return;
-        }
-        if (!rewindUnlocked_) {
-            if (callback) callback(false, QStringLiteral("Rewind is disabled (enable in 1337 menu)."));
-            return;
-        }
-        if (activeConsoleName() == QStringLiteral("SNES")) {
-            syncRewindControlFile(true, clamped);
-            if (statusLabel_) statusLabel_->setText(QString("Rewind · jumped back up to %1s").arg(clamped));
-            if (callback) callback(true, QString("Requested SNES rewind by up to %1s.").arg(clamped));
-            return;
-        }
-        if (activeConsoleName() == QStringLiteral("Genesis")) {
-            syncRewindControlFile(true, 0);
-            if (statusLabel_) statusLabel_->setText(QStringLiteral("Opened Genesis rewind overlay."));
-            if (callback) callback(true, QStringLiteral("Opened Genesis rewind overlay."));
-            return;
-        }
-        if (activeConsoleName() == QStringLiteral("GB")) {
-            /* gbcllr rewinds in place while Backspace (or its pad shortcut) is
-             * held, from a fixed 300-frame ring -- five seconds at 60 Hz. There
-             * is no depth to pass and no overlay to open, and claiming either
-             * would be a promise the engine does not keep.
-             *
-             * No lock check here: `rewindUnlocked_` is already tested at the top
-             * of this function, before any console is dispatched on. */
-            if (statusLabel_) statusLabel_->setText(QStringLiteral("Rewind · hold Backspace in the game window (5s)"));
-            if (callback) callback(true, QStringLiteral("Game Boy rewind is in the game window: hold Backspace for up to five seconds."));
-            return;
-        }
-        if (!isNesRunnerConnected()) {
-            syncRewindControlFile(true, clamped);
-            if (statusLabel_) statusLabel_->setText(QString("Rewind · jumped back up to %1s").arg(clamped));
-            if (callback) callback(true, QString("Requested NES rewind by up to %1s.").arg(clamped));
-            return;
-        }
-        if (paused_) {
-            paused_ = false;
-            pendingPauseDesired_ = false;
-            pauseButton_->setText("Ⅱ  PAUSE");
-            pauseButton_->setEnabled(true);
-            setRunClockActive(true);
-            sendDebugRequest(QJsonObject{{"cmd", "full_pause"}, {"paused", false}});
-        }
-        const int id = sendDebugRequest(QJsonObject{{"cmd", "rewind"}, {"seconds", clamped}});
-        cheatRequestCallbacks_.insert(id, [this, clamped, callback](const QJsonObject& response) {
-            const bool ok = response.value("ok").toBool();
-            const QString msg = ok
-                ? QString("Rewound up to %1s cleanly.").arg(clamped)
-                : QString("Rewind failed: %1").arg(response.value("err").toString("unavailable"));
-            if (ok && statusLabel_) statusLabel_->setText(QString("Cheat menu · rewound up to %1s").arg(clamped));
-            if (callback) callback(ok, msg);
-        });
-        QTimer::singleShot(4000, this, [this, id, callback] {
-            if (!cheatRequestCallbacks_.contains(id)) return;
-            cheatRequestCallbacks_.remove(id);
-            if (callback) callback(false, QStringLiteral("Rewind request timed out."));
-        });
     }
     void triggerCheatRawCommand(const QString& cheatText, std::function<void(bool, const QString&)> callback) {
         if (!isNesRunnerConnected()) {
@@ -6088,16 +6112,6 @@ private:
                     sceneAutoAdvanceTimer_.stop();
                     statusLabel_->setText("Experimental scene detector unavailable in this runner · clear manually");
                 }
-                continue;
-            }
-            if (responseId == rewindRequestId_ && rewindRequestId_ > 0) {
-                rewindRequestId_ = 0;
-                const bool applied = response.value("ok").toBool();
-                if (applied)
-                    statusLabel_->setText("Twitch rewind applied · game resumed from the selected history point");
-                else
-                    statusLabel_->setText("Twitch rewind unavailable · " + response.value("err").toString());
-                if (rewindCompletion_) { auto done = std::move(rewindCompletion_); done(applied); }
                 continue;
             }
             if (tetrisReadPending_ && responseId == tetrisReadRequestId_) {
@@ -7333,6 +7347,33 @@ private:
                                    rr::kRewindCaptureIntervalFrames,
                                    0, 0);
         gameEnvironment.insert(QStringLiteral("RR_REWIND_CONTROL_FILE"), rewindControlFilePath());
+        /* The viewer effects channel, told to every runner.
+         *
+         * It was never exported before, which is why Ink Splat and the rest did
+         * nothing anywhere except the NES runner -- and that one only because its
+         * effect runtime is compiled into the binary with a global fallback. The
+         * file is written by the launcher whenever a viewer buys an effect; this
+         * is the other half of that contract.
+         *
+         * Write an empty state first, exactly as the rewind file is reset on
+         * launch: a leftover ttl from the previous game would otherwise greet the
+         * next one with somebody else's ink on the screen. */
+        writeLiveEffectsControlFile(LiveEffect{}, 0);
+        gameEnvironment.insert(QStringLiteral("RR_EFFECTS_CONTROL_FILE"), effectsControlFilePath());
+        /* One window name for a capture tool to lock onto.
+         *
+         * Every runner names its own window differently -- the SNES host takes
+         * the cartridge header, the Genesis host the spec's display name, the
+         * Game Boy host a per-cartridge string from its own table -- so an OBS
+         * window-capture source had to be reconfigured per title, and a title
+         * that renamed itself mid-run silently broke the one it had. Setting
+         * this makes every game window read "Retro Roulette · <title>": one
+         * constant prefix to capture on, the title still there to tell two
+         * parallel builds apart. */
+        if (unanimousGameWindowTitle_) {
+            gameEnvironment.insert(QStringLiteral("RR_WINDOW_TITLE"),
+                                   QStringLiteral("Retro Roulette"));
+        }
         {
             const int audioMasterPct = configuredCueVolumePercent();
             const int audioGamePct = configuredGameVolumePercent(qs(game.id));
@@ -8029,7 +8070,6 @@ private:
     int pendingPauseRequestId_ = 0;
     int resumeLoadRequestId_ = 0;
     int saveCheckpointRequestId_ = 0;
-    int rewindRequestId_ = 0;
     /* When temporary invincibility lapses. Written by grantInvincibilityFromTwitch
      * and checked by the queue drain, so a queued grant cannot live forever. */
     QDateTime invincibilityUntil_;
@@ -8041,7 +8081,6 @@ private:
     bool tetrisGameOverPending_ = false;
     bool tetrisGoalReached_ = false;
     bool tetrisReadPending_ = false;
-    std::function<void(bool)> rewindCompletion_;
     int startupPort_ = 0;
     int startupConnectAttempts_ = 0;
     int nextDebugRequestId_ = 1;
@@ -9464,6 +9503,11 @@ private:
         windowPositionMemory->setCurrentIndex(std::max(0, windowPositionMemory->findData(
             static_cast<int>(configuredWindowPositionMemory()))));
         styleInput(windowPositionMemory);
+        auto* unanimousWindowTitle = new QCheckBox("Give every game window one name for OBS");
+        unanimousWindowTitle->setChecked(unanimousGameWindowTitle_);
+        unanimousWindowTitle->setToolTip(
+            "Every native game window is titled “Retro Roulette · <game>”. OBS then needs one "
+            "window-capture source instead of one per console. Applies to the next game launched.");
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
         auto* neverOnTop = new QCheckBox("Never keep any window above the game");
@@ -9478,6 +9522,7 @@ private:
         alwaysOnTop->setEnabled(!neverOnTop_);
         displayForm->addRow("Launcher window", windowSize);
         displayForm->addRow("Window positions", windowPositionMemory);
+        displayForm->addRow(QString(), unanimousWindowTitle);
         displayForm->addRow(QString(), alwaysOnTop);
         displayForm->addRow(QString(), neverOnTop);
         displayCard->addLayout(displayForm);
@@ -9771,6 +9816,7 @@ private:
         const auto previousPosMode = configuredWindowPositionMemory();
         const int newPosModeInt = windowPositionMemory->currentData().toInt();
         const auto newPosMode = static_cast<WindowPositionMemory>(std::clamp(newPosModeInt, 0, 2));
+        unanimousGameWindowTitle_ = unanimousWindowTitle->isChecked();
         runPanelOnTop_ = alwaysOnTop->isChecked();
         neverOnTop_ = neverOnTop->isChecked();
         /* Immediately, so the answer to "is the panel on top?" is observable now
@@ -9797,6 +9843,7 @@ private:
         if (activeRun_) activeRun_->syncAudioControllerFromSettings();
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
+        settings.setValue("graphics/unanimousGameWindowTitle", unanimousGameWindowTitle_);
         settings.setValue("graphics/runPanelOnTop", runPanelOnTop_);
         settings.setValue("graphics/neverOnTop", neverOnTop_);
         settings.setValue("controller/allowBackgroundInput", allowBackgroundControllerInput_);
@@ -9841,6 +9888,7 @@ private:
         survivalMinutes_ = std::clamp(settings.value("survivalMinutes", 5).toInt(), 1, 180);
         cueVolumePercent_ = configuredCueVolumePercent();
         windowSizePreset_ = std::clamp(settings.value("graphics/windowSize", 0).toInt(), 0, 2);
+        unanimousGameWindowTitle_ = settings.value("graphics/unanimousGameWindowTitle", false).toBool();
         runPanelOnTop_ = settings.value("graphics/runPanelOnTop", true).toBool();
         neverOnTop_ = settings.value("graphics/neverOnTop", false).toBool();
         allowBackgroundControllerInput_ = settings.value("controller/allowBackgroundInput", true).toBool();
@@ -15038,6 +15086,10 @@ private:
     int cueVolumePercent_ = 70;
     int windowSizePreset_ = 0;
     bool softcoreEnabled_ = false;
+    /* Whether every game window carries one constant name for a capture tool.
+     * Off by default: it changes what the window is called, and a player who
+     * has never opened OBS should not have that changed underneath them. */
+    bool unanimousGameWindowTitle_ = false;
     bool runPanelOnTop_ = true;
     /* "Never keep any window above the game". Read through
      * configuredAnyWindowOnTop(), which makes it win over runPanelOnTop_. */
