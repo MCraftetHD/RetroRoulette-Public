@@ -58,8 +58,8 @@ def load_build_module():
 
 def test_pin_is_present() -> None:
     module = load_build_module()
-    for name in ("_ZLIB_VERSION", "_ZLIB_URL", "_ZLIB_SHA256", "_ZLIB_SOURCES",
-                 "ensure_zlib", "_zlib_prefix_usable"):
+    for name in ("_ZLIB_VERSION", "_ZLIB_URL", "_ZLIB_SHA256",
+                 "ensure_zlib", "_zlib_prefix_usable", "_copy_zlib_runtime"):
         check(hasattr(module, name), f"scripts/build_genesis.py has no {name}")
 
     check(len(getattr(module, "_ZLIB_SHA256", "")) == 64,
@@ -69,86 +69,68 @@ def test_pin_is_present() -> None:
           "the wrong archive")
 
 
-def test_source_list_is_complete() -> None:
-    """Every .c the library ships must be compiled or deliberately excluded."""
-    module = load_build_module()
-    check(len(module._ZLIB_SOURCES) >= 14,
-          f"only {len(module._ZLIB_SOURCES)} zlib sources are compiled; a short "
-          f"list produces undefined symbols at link time")
+def test_does_not_drive_the_compiler_directly() -> None:
+    """The first version did, and it broke on Windows.
 
-    for required in ("adler32.c", "crc32.c", "deflate.c", "inflate.c", "zutil.c"):
-        check(required in module._ZLIB_SOURCES,
-              f"{required} is missing from _ZLIB_SOURCES, so the archive would "
-              f"not provide it")
-
-    # The archive's own tools must stay out: they add a main() that would
-    # collide with anything linking the archive.
-    for excluded in ("example.c", "minigzip.c"):
-        check(excluded not in module._ZLIB_SOURCES,
-              f"{excluded} must not be compiled into the library archive")
-
-
-def test_unistd_is_defined_on_posix() -> None:
-    """Checked by intercepting the compiler command, not by grepping the source.
-
-    A string check passed even when the flag was removed from the command line,
-    because the variable name still contained it. What matters is the argv the
-    compiler actually receives.
+    It passed `-o` to MSVC, which only understands `/Fo`, so no object files
+    were produced and `cl /LD` failed with LNK1181 on the first missing .o.
+    zlib ships its own CMake project; using it removes the flag differences
+    between compilers entirely.
     """
     module = load_build_module()
-    if sys.platform == "win32":
-        print("SKIP the POSIX define only applies off Windows")
-        return
+    source = (ROOT / "scripts" / "build_genesis.py").read_text(encoding="utf-8")
+    body = source[source.index("def _build_zlib"):source.index("def _copy_zlib_runtime")]
 
-    with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp)
-        commands: list[list[str]] = []
+    # Match the flags as quoted arguments, so the message below cannot match
+    # itself (it names both flags).
+    check('"-o"' not in body,
+          "the zlib build passes a GCC-style object flag to a compiler; MSVC "
+          "needs its own spelling, so this produces no objects on Windows")
+    check('"/Fo' not in body,
+          "the zlib build passes an MSVC-style object flag to a compiler, "
+          "which GCC rejects")
+    check('"-S"' in body and '"--install"' in body,
+          "the zlib build does not run zlib's own CMake project, so compiler "
+          "flags are guessed again instead of taken from zlib's build system")
+    check("haved_roll" not in body and "_ZLIB_SOURCES" not in body,
+          "the retired hand-rolled source list is still referenced")
 
-        original_run = module.run
-        original_compiler = module._find_c_compiler
-        module._find_c_compiler = lambda: "cc"
+    # The prefix must be configured, not passed to --install: zlib hardcodes the
+    # configured prefix into its rules, so --prefix is ignored and the files
+    # land in the default location (verified by installing into /usr/local).
+    check("CMAKE_INSTALL_PREFIX" in body,
+          "the zlib build does not set CMAKE_INSTALL_PREFIX at configure time, "
+          "so its install ignores the intended prefix")
+    check(module is not None, "")
 
-        def recording_run(command, cwd, env=None):
-            commands.append(list(command))
-            # Only compile steps interest us; let the rest be no-ops.
-            if command[1:2] == ["-O2"]:
-                pathlib.Path(command[command.index("-o") + 1]).write_bytes(b"")
-            elif command[0].endswith("ar") or command[0] == "ar":
-                pathlib.Path(command[2]).write_bytes(b"")
 
-        module.run = recording_run
-        try:
-            try:
-                module._build_zlib(root / "prefix", root / "work")
-            except Exception:  # noqa: BLE001 - only the argv is under test
-                pass
-        finally:
-            module.run = original_run
-            module._find_c_compiler = original_compiler
-
-        compiles = [c for c in commands if c[1:2] == ["-O2"]]
-        check(bool(compiles), "the zlib build compiled nothing")
-        for command in compiles:
-            check("-DHAVE_UNISTD_H" in command,
-                  "a zlib compile step omits -DHAVE_UNISTD_H, so the gz* sources "
-                  "take the wrong branch and call read/write/lseek undeclared: "
-                  + " ".join(command))
+def test_windows_runtime_is_shipped() -> None:
+    source = (ROOT / "scripts" / "build_genesis.py").read_text(encoding="utf-8")
+    # The definition alone proves nothing: the call has to exist too, and the
+    # first version of this check matched the def and passed while the call was
+    # deleted.
+    check("_copy_zlib_runtime(zlib_prefix, executable.parent)" in source,
+          "nothing copies the zlib DLL next to the game; zlib builds a shared "
+          "library by default and Windows only searches there and on PATH")
+    body = source[source.index("def _copy_zlib_runtime"):]
+    body = body[:body.index("\ndef ", 10)]
+    check("*.dll" in body,
+          "the runtime copy does not look for the zlib DLL")
 
 
 def test_prefix_layout_matches_findzlib() -> None:
     """Build zlib for real and confirm CMake's FindZLIB accepts the layout."""
     module = load_build_module()
     cmake = shutil.which("cmake")
-    compiler = module._find_c_compiler()
-    if cmake is None or compiler is None:
-        print("SKIP no cmake or C compiler, so the zlib prefix could not be built")
+    if cmake is None:
+        print("SKIP no cmake, so the zlib prefix could not be built")
         return
 
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         prefix = root / "deps" / "zlib"
         try:
-            module._build_zlib(prefix, root / "deps" / "zlib-build")
+            module._build_zlib(prefix, root / "deps" / "zlib-build", cmake)
         except Exception as error:  # noqa: BLE001 - reported, not raised
             check(False, f"building the pinned zlib failed: {error}")
             return
@@ -220,8 +202,8 @@ def test_prefix_path_is_handed_to_cmake() -> None:
 
 def main() -> int:
     test_pin_is_present()
-    test_source_list_is_complete()
-    test_unistd_is_defined_on_posix()
+    test_does_not_drive_the_compiler_directly()
+    test_windows_runtime_is_shipped()
     test_prefix_layout_matches_findzlib()
     test_prefix_path_is_handed_to_cmake()
 
