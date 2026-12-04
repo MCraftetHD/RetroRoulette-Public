@@ -4595,6 +4595,19 @@ public:
                     statusLabel_->setText(statusLabel_->text() +
                         (hosted ? " · Experimental RAM level-clear detection"
                                 : " · no SNES completion signal is verified; clear manually"));
+                } else if (game.console == "GB") {
+                    /* gbcllr has no debug socket -- it is a recompiled console,
+                     * not a hosted runner -- so both detectors above are out of
+                     * reach. Starting the scene timer here would poll a socket
+                     * that is never connected and then claim the detector was
+                     * "unavailable", which is a worse answer than saying so now.
+                     *
+                     * This is the one Game Boy feature still missing. Detection
+                     * needs a signal the engine can produce: a read of a frame
+                     * counter or a level id, in the shape of the RAM code hooks
+                     * above, rather than a screenshot. */
+                    statusLabel_->setText(statusLabel_->text() +
+                        " · no Game Boy completion signal is verified; clear manually");
                 } else if (gameSpecificAutoAdvanceActive(stage, game)) {
                     statusLabel_->setText(statusLabel_->text() + " · Experimental game-specific RAM clear detection");
                 } else {

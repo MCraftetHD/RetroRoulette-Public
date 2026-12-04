@@ -604,6 +604,35 @@ class BuildSpeedTest(unittest.TestCase):
                       "a tree another build is writing must be left alone")
 
 
+class AutoAdvanceTest(unittest.TestCase):
+    """A Game Boy stage must not start a detector that cannot work.
+
+    The scene detector asks the runner for a screenshot over a debug socket.
+    gbcllr is a recompiled console with no such socket, so the timer would poll
+    nothing and the panel would blame the runner. Saying "clear manually" up
+    front is the honest answer and is what the player sees.
+    """
+
+    def test_a_game_boy_stage_does_not_start_the_scene_detector(self):
+        start = MAIN_CPP.index('if (experimentalAutoAdvance_ && game.title != "Tetris") {')
+        chain = MAIN_CPP[start:start + 2600]
+        gb = chain.index('game.console == "GB"')
+        scene = chain.index("sceneAutoAdvanceTimer_.start();")
+        self.assertLess(gb, scene,
+                        "the Game Boy branch must be reached before the fallback")
+        branch = chain[gb:scene]
+        self.assertIn("clear manually", branch)
+        self.assertIn("no Game Boy completion signal", branch)
+
+    def test_the_text_does_not_blame_the_runner(self):
+        """The old wording was written for a runner whose screenshot failed."""
+        gb = MAIN_CPP.index("no Game Boy completion signal is verified")
+        self.assertIn("clear manually", MAIN_CPP[gb:gb + 80])
+        # The GB branch must not also have the *monitoring* claim appended.
+        self.assertNotIn("Experimental scene auto-advance monitoring",
+                         MAIN_CPP[gb:gb + 400])
+
+
 class AlwaysOnTopTest(unittest.TestCase):
     """"Never keep any window above the game" must actually win.
 
