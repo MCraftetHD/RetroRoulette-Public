@@ -59,7 +59,7 @@ def load_build_module():
 def test_pin_is_present() -> None:
     module = load_build_module()
     for name in ("_ZLIB_VERSION", "_ZLIB_URL", "_ZLIB_SHA256",
-                 "ensure_zlib", "_zlib_prefix_usable", "_copy_zlib_runtime"):
+                 "ensure_zlib", "_zlib_prefix_usable", "_prune_zlib_to_static"):
         check(hasattr(module, name), f"scripts/build_genesis.py has no {name}")
 
     check(len(getattr(module, "_ZLIB_SHA256", "")) == 64,
@@ -79,7 +79,7 @@ def test_does_not_drive_the_compiler_directly() -> None:
     """
     module = load_build_module()
     source = (ROOT / "scripts" / "build_genesis.py").read_text(encoding="utf-8")
-    body = source[source.index("def _build_zlib"):source.index("def _copy_zlib_runtime")]
+    body = source[source.index("def _build_zlib"):source.index("def ensure_zlib")]
 
     # Match the flags as quoted arguments, so the message below cannot match
     # itself (it names both flags).
@@ -104,18 +104,41 @@ def test_does_not_drive_the_compiler_directly() -> None:
     check(module is not None, "")
 
 
-def test_windows_runtime_is_shipped() -> None:
+def test_existing_prefix_is_pruned() -> None:
+    """A prefix built before the static-only change must be repaired, not reused.
+
+    Anyone who ran an earlier build already has deps/zlib containing a shared
+    zlib. That prefix passes the "is it a usable zlib" check, so ensure_zlib
+    would return it unchanged and every game would link the DLL again.
+    """
+    module = load_build_module()
     source = (ROOT / "scripts" / "build_genesis.py").read_text(encoding="utf-8")
-    # The definition alone proves nothing: the call has to exist too, and the
-    # first version of this check matched the def and passed while the call was
-    # deleted.
-    check("_copy_zlib_runtime(zlib_prefix, executable.parent)" in source,
-          "nothing copies the zlib DLL next to the game; zlib builds a shared "
-          "library by default and Windows only searches there and on PATH")
-    body = source[source.index("def _copy_zlib_runtime"):]
-    body = body[:body.index("\ndef ", 10)]
-    check("*.dll" in body,
-          "the runtime copy does not look for the zlib DLL")
+    body = source[source.index("def ensure_zlib"):]
+    body = body[:body.index("def _system_zlib_available")]
+
+    usable_branch = body[body.index("if _zlib_prefix_usable(prefix):"):]
+    usable_branch = usable_branch[:usable_branch.index("return prefix")]
+    check("_prune_zlib_to_static(prefix)" in usable_branch,
+          "ensure_zlib returns an existing prefix without pruning it, so a "
+          "prefix built before the static-only change keeps a shared zlib and "
+          "games link the DLL again")
+
+    # And pruning must be idempotent: it runs on every build now.
+    with tempfile.TemporaryDirectory() as tmp:
+        prefix = pathlib.Path(tmp) / "prefix"
+        (prefix / "lib").mkdir(parents=True)
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "lib" / "libz.a").write_bytes(b"static")
+        (prefix / "lib" / "libz.so.1").write_bytes(b"shared")
+        (prefix / "bin" / "zlib.dll").write_bytes(b"dll")
+        for _ in range(2):
+            module._prune_zlib_to_static(prefix)
+        check((prefix / "lib" / "libz.a").is_file(),
+              "pruning removed the static library it is meant to leave behind")
+        check(not (prefix / "lib" / "libz.so.1").exists(),
+              "pruning did not remove the shared library")
+        check(not (prefix / "bin" / "zlib.dll").exists(),
+              "pruning did not remove the DLL")
 
 
 def find_built_program(build_dir: pathlib.Path, name: str) -> pathlib.Path | None:
@@ -158,6 +181,24 @@ def test_prefix_layout_matches_findzlib() -> None:
         check(module._zlib_prefix_usable(prefix),
               "_zlib_prefix_usable rejects the prefix this module just built")
 
+        # A shared zlib must not be left in the prefix. If one were, FindZLIB
+        # would prefer it and every game would need the DLL beside it -- which
+        # on Windows means a "zlib.dll nicht gefunden" dialog at launch.
+        shared = []
+        for directory, patterns in ((prefix / "lib", ("*.so*", "*.dylib", "*.dll")),
+                                    (prefix / "bin", ("*.dll",))):
+            if not directory.is_dir():
+                continue
+            for pattern in patterns:
+                shared += [entry.name for entry in directory.glob(pattern)]
+        # zlib.lib is the import library for the DLL; zlibstatic.lib is not one.
+        import_library = prefix / "lib" / "zlib.lib"
+        if import_library.is_file():
+            shared.append(import_library.name)
+        check(not shared,
+              f"the zlib prefix still contains a shared library {sorted(set(shared))}, "
+              f"so executables will link the DLL and fail to start without it")
+
         project = root / "probe"
         project.mkdir()
         (project / "main.cpp").write_text(
@@ -199,8 +240,8 @@ def test_prefix_layout_matches_findzlib() -> None:
 
         # Build a known configuration and pin the output location. A single-config
         # generator (Ninja, Makefiles) writes b/t; Visual Studio is multi-config
-        # and writes b/Release/t.exe, which is exactly where the first version
-        # of this test looked for a file that was never there.
+        # and writes b/Release/t.exe, which is where an earlier version of this
+        # test looked for a file that was never there.
         build = subprocess.run(
             [cmake, "--build", str(project / "b"), "--config", "Release"],
             capture_output=True, text=True,
@@ -219,7 +260,10 @@ def test_prefix_layout_matches_findzlib() -> None:
 
         run = subprocess.run([str(executable)], capture_output=True, text=True)
         check(run.returncode == 0 and run.stdout.startswith("0 "),
-              f"the built zlib does not compress correctly: {run.stdout.strip()!r}")
+              f"the built zlib does not compress correctly: exit={run.returncode} "
+              f"stdout={run.stdout.strip()!r} stderr={run.stderr.strip()[:300]!r}"
+              + ("  (exit -1073741515 is Windows' DLL-not-found code)"
+                 if run.returncode in (-1073741515, 3221225781) else ""))
 
 
 def test_prefix_path_is_handed_to_cmake() -> None:
@@ -234,7 +278,7 @@ def test_prefix_path_is_handed_to_cmake() -> None:
 def main() -> int:
     test_pin_is_present()
     test_does_not_drive_the_compiler_directly()
-    test_windows_runtime_is_shipped()
+    test_existing_prefix_is_pruned()
     test_prefix_layout_matches_findzlib()
     test_prefix_path_is_handed_to_cmake()
 
