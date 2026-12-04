@@ -80,6 +80,80 @@ def primed_copy() -> pathlib.Path:
     return engine
 
 
+class CheatDecoderTest(unittest.TestCase):
+    """The decoder rules that were measured against the engine, not guessed.
+
+    Each of these cost a build to learn, and each has a silent failure mode: the
+    codes simply do nothing, with no error anywhere.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not engine_available():
+            raise unittest.SkipTest("the gbcllr submodule is not checked out")
+        cls.engine = primed_copy()
+        PATCH.apply(cls.engine)
+        cls.cheats = (cls.engine / "third_party" / "sameboy" / "Core" / "cheats.c").read_text(
+            encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.engine.parent, ignore_errors=True)
+
+    def machine_unit(self) -> str:
+        """Only the body of host_cheat_file, so a match means what it says."""
+        machine = (self.engine / "src" / "machine.cpp").read_text(encoding="utf-8")
+        start = machine.index("void Machine::host_cheat_file")
+        end = machine.index("void Machine::register_runtime_hook", start)
+        return machine[start:end]
+
+    def test_no_address_is_rejected_for_being_ram(self):
+        """SameBoy shipped this for cartridges; a Game Boy code list is RAM-based."""
+        self.assertNotIn("address > 0x7FFF", self.cheats,
+                         "a RAM-address code is the normal case, not an error")
+
+    def test_a_six_character_code_does_not_compare_a_byte(self):
+        """It has no old value, and the buffer pads one with a zero.
+
+        Registering it as comparing compares against that zero, which matches
+        only a byte that really is zero -- so almost every six-character code was
+        inert while looking accepted.
+        """
+        six = self.cheats.index('sscanf(stripped_cheat, "%02hhx%04hx%c"')
+        body = self.cheats[six:six + 900]
+        assert "GB_add_cheat" in body
+        self.assertIn("GB_CHEAT_ANY_BANK, value, 0, false, enabled)", body,
+                      "six-character codes must register without a compare byte")
+        self.assertNotIn("value, false, true, enabled)", body,
+                         "use_old_value=true is the bug: it compares a padded zero")
+
+    def test_the_nine_character_form_still_compares(self):
+        """Its compare byte is the point: it is what scopes an edit."""
+        nine = self.cheats.index("old_value = (uint8_t)(old_value >> 2)")
+        body = self.cheats[nine:nine + 600]
+        self.assertIn("use_old_value", body.replace("true, enabled", "use_old_value, enabled"))
+
+    def test_the_host_entry_point_skips_comments(self):
+        """The launcher writes a naming comment above the codes."""
+        start = self.cheats.index("int GB_set_host_cheats")
+        body = self.cheats[start:start + 2000]
+        self.assertIn("*code == '#'", body)
+        self.assertIn("GB_import_cheat(gb, code, code, true)", body)
+
+    def test_the_list_is_reread_when_the_file_changes(self):
+        """Size *and* time, because a grant and an expiry can be the same size."""
+        body = self.machine_unit()
+        # Both must be in the *same* comparison. Size alone was the first attempt
+        # and it misses a rewrite that keeps the length -- which is exactly the
+        # grant-then-expire cycle, since a code list and an empty one can agree.
+        self.assertRegex(body, r"cheat_file_seen_\s*&&\s*impl_->cheat_file_stamp_\s*==\s*stamp"
+                               r"\s*&&\s*impl_->cheat_file_size_\s*==\s*size",
+                         "an unchanged file must be skipped on both time and size")
+        # An empty file is "no cheats", not "leave the last set running".
+        self.assertIn('GB_set_host_cheats(&impl_->gb,"",false)', body)
+        self.assertIn("!text.empty()", body)
+
+
 class RevisionTest(unittest.TestCase):
     def test_the_revision_is_part_of_the_build_identity(self):
         """A changed patch must not reuse a tree built under the old one.

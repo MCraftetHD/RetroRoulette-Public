@@ -23,12 +23,27 @@ pad would take their keyboard away; leaving the default ``1`` makes a controller
 do nothing at all, which is the bug this fixes. A fourth value, ``source 3``,
 means both.
 
-The recompiled path needs no extra work, which is worth stating because it is the
-first thing that looks like a problem: ``tools/recompile.py`` emits
+ROM codes work through the recompiled path too, which is worth stating because it
+is the first thing that looks like a problem. ``tools/recompile.py`` emits
 ``static void llr_op_XX(GB_gameboy_t *gb) { op_XX(gb, 0xXX); }`` -- it calls
 SameBoy's own opcode handlers, which read through ``GB_read_memory``, which calls
-``GB_apply_cheat``. Cheats apply to recompiled code exactly as they do to the
-interpreter, with no regeneration and no per-title entries.
+``GB_apply_cheat``. The generated *bodies* bypass it, but the opcode fetch does
+not, and a fetch is all a code that rewrites an instruction needs.
+
+That was measured rather than assumed, and the measurement is why this file has
+two fixes in ``cheats.c`` and not one. ``GB_apply_cheat`` returns early while
+``!boot_rom_finished``, so an address is only ever patched once the boot logo has
+been dismissed; a code at an address the boot ROM itself executes never fires.
+And a six-character code has no old value, so registering it with
+``use_old_value=true`` compared a byte that was really the end of a zeroed
+buffer: retargeting the boot jump with a six-character code left the run's digest
+identical, and the same edit as a nine-character code changed it.
+
+One limit remains, and it is SameBoy's rather than this patch's: a six-character
+code can only target a byte whose value the code's author knew to be zero, since
+the absent old value decodes as zero. A six-character code against a non-zero
+byte is inert on hardware too, so nothing is lost -- the nine-character form is
+what carries a compare byte, and that is the form Game Boy code lists use.
 
 Shape
 -----
