@@ -269,6 +269,13 @@ if(BUILD_TESTING)
     # normalizes the trees a source ZIP checked out without it.
     add_test(NAME patch-line-endings
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/patch_line_endings_test.py)
+    # recomp-persistence-core hard-requires a system zlib >= 1.2.9 and Windows
+    # ships none, so the first Genesis game build died at configure with
+    # "Could NOT find ZLIB". This checks the zlib the Genesis build provisions:
+    # the pin, the source list, and that FindZLIB actually accepts the prefix it
+    # builds (by configuring and linking against one for real).
+    add_test(NAME genesis-zlib
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/genesis_zlib_test.py)
   endif()
 endif()
 

@@ -1426,6 +1426,164 @@ def patch_engine_cmd_server_c(cmd_c_path: pathlib.Path) -> None:
     cmd_c_path.write_text(patched, encoding="utf-8")
 
 
+# The pinned segagenesisrecomp links recomp-persistence-core, whose pinned
+# revision does a hard `find_package(ZLIB 1.2.9 REQUIRED)`. Windows ships no
+# zlib headers or import library, so the very first Genesis game build dies at
+# configure with:
+#
+#   Could NOT find ZLIB (missing: ZLIB_LIBRARY ZLIB_INCLUDE_DIR)
+#   (Required is at least version "1.2.9")
+#   .../external/shared-cores/recomp-persistence-core/CMakeLists.txt:5
+#
+# Newer upstream revisions of that core bundle a static zlib and fall back to it
+# automatically, but moving the pin would drag in the whole engine, and both the
+# engine pin and the Sonic games' own engine pin still name the revision that
+# hard-requires a system copy. So supply one instead.
+#
+# The archive is the official zlib release, pinned by SHA-256. It is built once
+# into <projects root>/deps/zlib and the resulting prefix is handed to CMake via
+# CMAKE_PREFIX_PATH, which is exactly how FindZLIB discovers a private install.
+_ZLIB_VERSION = "1.3.1"
+_ZLIB_URL = f"https://github.com/madler/zlib/archive/refs/tags/v{_ZLIB_VERSION}.tar.gz"
+_ZLIB_SHA256 = "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c"
+_ZLIB_MIN_VERSION = (1, 2, 9)
+# Every translation unit that makes up the library; the archive's own examples
+# and gzip tool are deliberately left out.
+_ZLIB_SOURCES = (
+    "adler32.c", "compress.c", "crc32.c", "deflate.c", "gzclose.c", "gzlib.c",
+    "gzread.c", "gzwrite.c", "infback.c", "inffast.c", "inflate.c",
+    "inftrees.c", "trees.c", "uncompr.c", "zutil.c",
+)
+
+
+def _zlib_prefix_usable(prefix: pathlib.Path) -> bool:
+    header = prefix / "include" / "zlib.h"
+    if not header.is_file():
+        return False
+    match = re.search(r'#define\s+ZLIB_VERSION\s+"(\d+)\.(\d+)\.(\d+)"',
+                      header.read_text(encoding="utf-8", errors="replace"))
+    if not match:
+        return False
+    if tuple(int(part) for part in match.groups()) < _ZLIB_MIN_VERSION:
+        return False
+    library = prefix / "lib"
+    if not library.is_dir():
+        return False
+    suffixes = (".lib", ".a", ".so", ".dylib") if os.name == "nt" else (".a", ".so", ".dylib")
+    return any(entry.name.startswith(("z.", "libz.", "zlib.")) and entry.name.endswith(suffixes)
+               for entry in library.iterdir())
+
+
+def _build_zlib(prefix: pathlib.Path, work: pathlib.Path) -> None:
+    """Fetch and build a pinned static zlib into `prefix`."""
+    import hashlib
+    import tarfile
+    import urllib.request
+
+    work.mkdir(parents=True, exist_ok=True)
+    archive = work / f"zlib-{_ZLIB_VERSION}.tar.gz"
+    if not archive.is_file():
+        emit(f"+ zlib {_ZLIB_VERSION} is missing from this machine; downloading it")
+        with urllib.request.urlopen(_ZLIB_URL, timeout=120) as response:
+            archive.write_bytes(response.read())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != _ZLIB_SHA256:
+        archive.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"zlib archive failed its pinned SHA-256 check (got {digest}). "
+            "The download was corrupted or the pin moved; delete it and retry.")
+
+    source = work / f"zlib-{_ZLIB_VERSION}"
+    if source.exists():
+        rmtree_safe(source)
+    with tarfile.open(archive) as tar:
+        tar.extractall(work)
+    if not source.is_dir():
+        raise RuntimeError(f"zlib archive did not unpack to {source}")
+
+    compiler = _find_c_compiler()
+    if compiler is None:
+        raise RuntimeError(
+            "A C compiler is required to build zlib for the Genesis build, but "
+            "none was found on PATH. Install a C toolchain and retry.")
+    objects = []
+    obj_dir = work / "obj"
+    obj_dir.mkdir(exist_ok=True)
+    # HAVE_UNISTD_H matters: zconf.h cannot detect it without a configure run,
+    # and without it the gz* sources take the wrong branch and call read/write/
+    # lseek undeclared. The archive is static, so the symbols still resolve on
+    # any POSIX host and nothing fails loudly -- it would only show up later as
+    # a snapshot that will not reopen.
+    posix_defines = ["-DHAVE_UNISTD_H"] if os.name != "nt" else []
+    for name in _ZLIB_SOURCES:
+        obj = obj_dir / f"{name}.o"
+        run([compiler, "-O2", *posix_defines, "-c", "-I", str(source),
+             str(source / name), "-o", str(obj)], source)
+        objects.append(str(obj))
+
+    library = prefix / "lib"
+    header_dir = prefix / "include"
+    library.mkdir(parents=True, exist_ok=True)
+    header_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("zlib.h", "zconf.h"):
+        shutil.copy2(source / name, header_dir / name)
+    if os.name == "nt":
+        # cl.exe only links an import library for a DLL, so build a DLL plus the
+        # .lib that goes with it; that is what ZLIB_LIBRARY is expected to be.
+        dll = library / f"zlib{_ZLIB_VERSION.replace('.', '')}.dll"
+        run([compiler, "/nologo", "/LD", *[str(obj) for obj in objects],
+             f"/Fe:{dll}", "/link", f"/IMPLIB:{library / 'zlib.lib'}"], source)
+    else:
+        shared = library / "libz.a"
+        archive_tool = shutil.which("ar")
+        if archive_tool is None:
+            raise RuntimeError("A C toolchain is required to archive zlib, but 'ar' was not found.")
+        run([archive_tool, "rcs", str(shared), *objects], source)
+    if not _zlib_prefix_usable(prefix):
+        raise RuntimeError(f"zlib was built but {prefix} does not look like a usable zlib prefix")
+
+
+def _find_c_compiler() -> str | None:
+    for name in (("cl", "clang-cl") if os.name == "nt" else ("cc", "gcc", "clang")):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def ensure_zlib(projects_root: pathlib.Path) -> pathlib.Path | None:
+    """Return a zlib prefix to hand to CMake, building one if needed.
+
+    Returns None when the machine already has a zlib CMake can find on its own,
+    so a POSIX box with zlib1g-dev keeps using the distro copy and pays nothing.
+    """
+    prefix = projects_root / "deps" / "zlib"
+    work = projects_root / "deps" / "zlib-build"
+    if _zlib_prefix_usable(prefix):
+        return prefix
+    if _system_zlib_available():
+        return None
+    emit("+ No system zlib found; building the pinned zlib the Genesis games need")
+    _build_zlib(prefix, work)
+    return prefix
+
+
+def _system_zlib_available() -> bool:
+    """True when FindZLIB would succeed without help."""
+    try:
+        import zlib  # noqa: F401  (the extension module links the system copy)
+    except ImportError:
+        pass
+    for candidate in (
+        pathlib.Path("/usr/include/zlib.h"),
+        pathlib.Path("/usr/local/include/zlib.h"),
+        pathlib.Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "zlib" / "include" / "zlib.h",
+    ):
+        if candidate.is_file():
+            return True
+    return False
+
+
 def stage_engine_source(
     engine_root: pathlib.Path,
     staged_engine_root: pathlib.Path,
@@ -1553,6 +1711,12 @@ def main() -> int:
         f"-DGENESIS_RECOMP_ROOT={tool_path(staged_engine_root)}",
         *config["cmake_args"],
     ]
+    # recomp-persistence-core requires a system zlib. On Windows there is none,
+    # so point CMake at the pinned copy this helper provisions.
+    zlib_prefix = ensure_zlib(projects_root)
+    if zlib_prefix is not None:
+        emit(f"+ Using zlib at {tool_path(zlib_prefix)}")
+        cmake_cmd.append(f"-DCMAKE_PREFIX_PATH={tool_path(zlib_prefix)}")
     if config["pass_rom_path"]:
         cmake_cmd.append(f"-DSONIC_ROM_PATH={tool_path(staged_root / config['rom_rel'])}")
 
