@@ -13,6 +13,12 @@
 #include "twitch_integration.hpp"
 #include "viewer_effects.hpp"
 
+#include <csignal>
+#ifdef __unix__
+#include <execinfo.h>
+#include <unistd.h>
+#endif
+
 #include <QApplication>
 #include <QAudioOutput>
 #include <QCheckBox>
@@ -137,6 +143,9 @@
 namespace {
 QMutex diagnosticLogMutex;
 QFile diagnosticLogFile;
+/* The descriptor the session log is open on, mirrored for the crash handler:
+ * that path may not touch Qt, so it cannot ask the QFile. */
+int diagnosticLogFd = -1;
 bool diagnosticFileLogging = false;
 bool verboseLogging = false;
 
@@ -287,6 +296,55 @@ void pruneDiagnosticLogs(const QString& directory, int keep) {
     while (sessions.size() > keep) QFile::remove(directory + "/" + sessions.takeFirst());
 }
 
+/* A crash has to leave evidence. The launcher is started from a terminal as
+ * often as from a desktop icon, and a segfault that ends the session prints one
+ * line from the shell and nothing into the log -- which is exactly how much
+ * there was to go on the first time this happened. This handler writes the
+ * signal and a backtrace into the session log (and stderr) before restoring the
+ * default action, so the next run says where it died.
+ *
+ * Deliberately async-signal-safe: write(2) and backtrace_symbols_fd(3) only,
+ * no Qt, no allocation, no locking. The log file is opened append-only per
+ * session, so appending to its descriptor from a handler is safe enough to be
+ * worth the evidence.
+ */
+void reproduceSignal(int signum) {
+    const char* name = "unknown";
+    switch (signum) {
+    case SIGSEGV: name = "SIGSEGV (segmentation fault)"; break;
+    case SIGABRT: name = "SIGABRT (abort)"; break;
+    case SIGBUS:  name = "SIGBUS"; break;
+    case SIGILL:  name = "SIGILL"; break;
+    case SIGFPE:  name = "SIGFPE"; break;
+    default: break;
+    }
+    char line[256];
+    const int length = std::snprintf(line, sizeof(line),
+        "\n[crash] launcher terminated by %s; backtrace follows\n", name);
+    if (length > 0) {
+        const std::size_t count = static_cast<std::size_t>(std::min<int>(length, sizeof(line) - 1));
+        std::fwrite(line, 1, count, stderr);
+        std::fflush(stderr);
+        if (diagnosticLogFd >= 0) (void)!::write(diagnosticLogFd, line, count);
+    }
+#ifdef __unix__
+    void* frames[64];
+    const int captured = ::backtrace(frames, 64);
+    ::backtrace_symbols_fd(frames, captured, STDERR_FILENO);
+    if (diagnosticLogFd >= 0) ::backtrace_symbols_fd(frames, captured, diagnosticLogFd);
+#endif
+    std::signal(signum, SIG_DFL);
+    std::raise(signum);
+}
+
+void installCrashHandler() {
+    std::signal(SIGSEGV, reproduceSignal);
+    std::signal(SIGABRT, reproduceSignal);
+    std::signal(SIGBUS, reproduceSignal);
+    std::signal(SIGILL, reproduceSignal);
+    std::signal(SIGFPE, reproduceSignal);
+}
+
 int diagnosticLogRetention() {
     /* RR_LOG_KEEP overrides how many sessions are kept; a value that is not a
      * number keeps the default rather than deleting more than asked. */
@@ -311,7 +369,9 @@ void initializeDiagnosticLogging(bool enabled, bool mirrorToConsole) {
     pruneDiagnosticLogs(logDirectory, std::max(1, keep - 1));
     const QString path = sessionLogPath(logDirectory, started);
     diagnosticLogFile.setFileName(path);
-    if (!diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+    if (diagnosticLogFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        diagnosticLogFd = diagnosticLogFile.handle();
+    } else {
         std::fprintf(stderr, "[Retro Roulette] Could not open log file %s: %s\n",
                      path.toLocal8Bit().constData(), diagnosticLogFile.errorString().toLocal8Bit().constData());
         std::fflush(stderr);
@@ -15141,6 +15201,7 @@ int main(int argc, char* argv[]) {
     const bool mirrorLogsToConsole = commandLine.isSet(verboseOption) ||
         qEnvironmentVariable("RR_VERBOSE") != QLatin1String("0");
     initializeDiagnosticLogging(true, mirrorLogsToConsole);
+    installCrashHandler();
     QApplication::setStyle("Fusion");
     const bool nativeBuildWorker = commandLine.isSet(nativeBuildWorkerOption);
     if (nativeBuildWorker) QApplication::setQuitOnLastWindowClosed(false);
