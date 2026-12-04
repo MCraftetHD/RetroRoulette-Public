@@ -10202,10 +10202,17 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
         ' * change: the framework CMake lists this host, not a new translation unit. */\n'
         'static long rr_fx_frame_counter;\n'
         '/* The runtime cannot pick its own clock: it is included after <time.h>\n'
-        ' * has been, so a POSIX feature request inside it is too late. This host\n'
-        ' * already has a monotonic clock, and it is the one the presenter paces\n'
-        ' * on, so an effect deadline and a frame deadline share an epoch. */\n'
-        '#define RR_FX_NOW_MS() ((long long)(MonotonicSeconds() * 1000.0))\n'
+        ' * has been, so a POSIX feature request inside it is too late. SDL_GetTicks()\n'
+        ' * is a plain millisecond count from library init, which is what an effect\n'
+        ' * deadline needs; it is also already used throughout this host.\n'
+        ' *\n'
+        ' * MonotonicSeconds() is deliberately NOT used here. It is a static function\n'
+        ' * defined much further down (line ~288), so a macro that calls it from this\n'
+        ' * include point expands where the declaration does not yet exist: the call\n'
+        ' * is then implicitly `int()` and collides with the real `double(void)`. That\n'
+        ' * is a hard error under GCC 14+ and C23, and it broke every SNES build whose\n'
+        ' * framework cache was rebuilt. */\n'
+        '#define RR_FX_NOW_MS() ((long long)SDL_GetTicks())\n'
         '#include "rr_viewer_effects.c"\n',
     )
 

@@ -25,6 +25,8 @@ from __future__ import annotations
 import importlib.util
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -53,12 +55,34 @@ def synthetic_host_main() -> str:
 
     Deliberately real text, copied from the pinned tree: if the patch function's
     requirement changes, this file has to change with it, which is the point.
+
+    Two properties are load-bearing and are the reason this grew past a toy:
+
+      * the ORDER of the real file. The viewer-effects block is injected at the
+        runahead include near the top, while MonotonicSeconds is a static
+        function defined ~200 lines later, so a clock macro there cannot call
+        it. Declaring MonotonicSeconds above the include point hid exactly that
+        defect, which broke every SNES build.
+      * it is a whole translation unit, so the patched result can be compiled
+        rather than only read.
     """
     return """#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+
+/* SDL is not on hand either. SDL_GetTicks is the clock the patch wires in, so
+ * its declaration must come from a header BEFORE the include point -- exactly
+ * as <SDL.h> does in the real host. A clock that names a symbol declared later
+ * is the same class of defect as the stale MonotonicSeconds macro. */
+unsigned int SDL_GetTicks(void);
+
+/* The framework headers are not vendored here; the stub files the test writes
+ * beside this one are empty. */
 #include "host_main.h"
 #include "snes/ppu.h"
 #include "snes/snes.h"
@@ -68,6 +92,7 @@ def synthetic_host_main() -> str:
 #include "snes_osd.h"
 #include "snes_runahead.h"
 
+/* What the real snes_overlay_draw.h provides, verbatim in meaning. */
 #define SNES_PAD_B      (1u << 0)
 #define SNES_PAD_Y      (1u << 1)
 #define SNES_PAD_SELECT (1u << 2)
@@ -89,16 +114,45 @@ static void SetTitles(const struct GameSpec *game) {
 }
 static uint32 g_ppu_render_flags;
 
-static double MonotonicSeconds(void) { return 0; }
+enum { kProfileCompose = 0, kProfilePresent = 1, kProfileWait = 2 };
+struct RendererFuncs {
+  void (*BeginDraw)(int, int, uint8 **, int *);
+  void (*EndDraw)(void);
+};
+static struct RendererFuncs g_renderer_funcs;
+static int blending;
+static void *g_blend;
+
 static double ProfileStart(void) { return 0; }
 static void ProfileEnd(int slot, double start) { (void)slot; (void)start; }
+
+/* Defined here, i.e. AFTER the include point above: the ordering of the real
+ * file, and the whole point of this fixture. Declaring it earlier would let a
+ * clock macro that calls it look correct. */
+static double MonotonicSeconds(void) { return 0; }
+
+static void PreparePpuFrame(void) {}
+static void RtlDrawPpuFrame(uint8 *dst, int pitch, uint32 flags) {
+  (void)dst; (void)pitch; (void)flags;
+}
+static void recomp_frame_blend_apply(void *blend, uint8 *dst, int w, int h, size_t pitch) {
+  (void)blend; (void)dst; (void)w; (void)h; (void)pitch;
+}
+static void ComposeOsd(uint8 *dst, int pitch, int w, int h, int scale) {
+  (void)dst; (void)pitch; (void)w; (void)h; (void)scale;
+}
+static void FrameDump_Present(int slot, uint8 *dst, int pitch) {
+  (void)slot; (void)dst; (void)pitch;
+}
+static uint32 debug_server_get_controller_inputs(void) { return 0; }
+static void RtlRunFrame(uint32 inputs) { (void)inputs; }
 
 static void WaitUntil(double deadline) {
   double profile_start = ProfileStart();
   while (MonotonicSeconds() < deadline) {
     /* waiting */
   }
-  ProfileEnd(0, profile_start);
+  ProfileEnd(kProfileWait, profile_start);
 }
 
 static void DrawPpuFrameWithPerf(void) {
@@ -121,6 +175,7 @@ static void DrawPpuFrameWithPerf(void) {
   ProfileEnd(kProfileCompose, profile_start);
   profile_start = ProfileStart();
   g_renderer_funcs.EndDraw();
+  ProfileEnd(kProfilePresent, profile_start);
 }
 
 static void Frame(void) {
@@ -130,11 +185,13 @@ static void Frame(void) {
     RtlRunFrame(inputs);
 }
 
-int main(void) {
+/* Never called: this fixture is only ever compiled, never linked or run. It
+ * exists so the file is a complete translation unit and so the hooks above are
+ * genuinely reachable code rather than dead declarations. */
+void rr_test_host_main_reference(void) {
   Frame();
   DrawPpuFrameWithPerf();
   WaitUntil(1.0);
-  return 0;
 }
 """
 
@@ -192,6 +249,33 @@ def main() -> int:
         check("rr_fx_frame(" not in body("WaitUntil"),
               "the pixel pass was not placed in the wrong function")
 
+        # The patched file must COMPILE. Asserting on the patch's text is what
+        # let a broken clock macro ship: a macro that names a function defined
+        # further down reads fine as text and fails as C. Compile the patched
+        # fixture with the declaration-not-yet-visible ordering it really has.
+        compiler = shutil.which("cc") or shutil.which("gcc")
+        if compiler:
+            # The fixture's upstream headers are not vendored, so give the
+            # compiler empty stand-ins for them: what is under test is the
+            # injected text, not the framework's own declarations.
+            for header in ("host_main.h", "snes/ppu.h", "snes/snes.h",
+                           "snes_savestate_menu.h", "snes_rewind.h",
+                           "snes_overlay_draw.h", "snes_osd.h", "snes_runahead.h"):
+                stub = host / header
+                stub.parent.mkdir(parents=True, exist_ok=True)
+                stub.write_text("", encoding="utf-8")
+            build = subprocess.run(
+                [compiler, "-fsyntax-only", "-std=gnu11",
+                 "-Werror=implicit-function-declaration",
+                 "-I", str(host), str(host / "host_main.c")],
+                capture_output=True, text=True)
+            check(build.returncode == 0,
+                  "the patched host compiles with no implicit declarations")
+            if build.returncode != 0:
+                print(build.stderr[:2000])
+        else:
+            print("skip (no C compiler: patched host not compiled)")
+
         # Anchors survive patching: a second run must be able to fail closed
         # rather than double-apply.
         for anchor in ('#include "snes_runahead.h"',
@@ -213,6 +297,43 @@ def main() -> int:
             check("Cannot apply" in str(error), "a missing anchor raises instead of skipping")
         else:
             check(False, "a missing anchor raises instead of skipping")
+
+    # Compile the REAL pinned host when it is checked out. The synthetic fixture
+    # proves the patch's own shape; only the real file proves the patch against
+    # the framework's actual decl order, which is what broke the build.
+    real_dir = ROOT / "third_party" / "snesrecomp"
+    real_host = real_dir / "runner" / "src" / "desktop" / "host_main.c"
+    if real_host.is_file():
+        compiler = shutil.which("cc") or shutil.which("gcc")
+        sdl_include = os.environ.get("SDL2_INCLUDE_DIR")
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = pathlib.Path(tmp) / "snesrecomp"
+            shutil.copytree(real_dir, copy)
+            try:
+                build_snes.patch_framework_viewer_effects(copy)
+            except RuntimeError as error:
+                check(False, f"the patch applies to the pinned host: {error}")
+            else:
+                check(True, "the patch applies to the pinned host")
+                if compiler and sdl_include:
+                    patched_real = copy / "runner" / "src" / "desktop" / "host_main.c"
+                    build = subprocess.run(
+                        [compiler, "-fsyntax-only", "-std=gnu11",
+                         "-DSNESRECOMP_SDL3=0", f"-I{sdl_include}",
+                         f"-I{copy / 'runner' / 'src'}",
+                         f"-I{copy / 'runner' / 'src' / 'desktop'}",
+                         "-Werror=implicit-function-declaration",
+                         str(patched_real)],
+                        capture_output=True, text=True)
+                    check(build.returncode == 0,
+                          "the patched pinned host compiles (needs SDL2 headers)")
+                    if build.returncode != 0:
+                        print(build.stderr[:2000])
+                else:
+                    print("skip (set SDL2_INCLUDE_DIR to a SDL2 include dir to "
+                          "compile the pinned host)")
+    else:
+        print("skip (third_party/snesrecomp is not checked out)")
 
     real = os.environ.get("SNESRECOMP_HOST_MAIN")
     if real and pathlib.Path(real).is_file():
