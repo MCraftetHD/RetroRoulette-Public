@@ -2074,6 +2074,32 @@ void pruneStaleNativeBuilds(const QString& gameId, const QString& keepKey) {
             writeDiagnosticMessage(QString("Could not remove stale native build %1").arg(path), "native-build", true);
     }
 }
+/* One shared engine tree is a whole compiled engine -- tens of megabytes -- and
+ * a tree built for an engine revision this launcher no longer expects can never
+ * be launched again: the flavour check retires every build made from it. The
+ * helper removes those itself when it next builds; this reclaims them without
+ * waiting for that, and leaves a tree alone while a build holds its lock
+ * directory, because another GB build may be writing it right now.
+ * Only names the helper produces are considered, so nothing else here is at risk. */
+void pruneSupersededGameboyTrees() {
+    const QDir root(appDataRoot() + "/gb-engine-cache");
+    if (!root.exists()) return;
+    static const QRegularExpression treeName(QStringLiteral("^engine-[0-9a-f]{12}-[0-9a-f]{12}$"));
+    static const QRegularExpression pinnedRevision(QStringLiteral("^engine-") + gameboyEngineRef().left(12));
+    const auto entries = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const auto& entry : entries) {
+        const QString name = entry.fileName();
+        if (!treeName.match(name).hasMatch() || pinnedRevision.match(name).hasMatch()) continue;
+        const QString path = entry.absoluteFilePath();
+        if (QDir(path + QStringLiteral("/retro-roulette-build.lock")).exists()) continue;
+        if (QDir(path).removeRecursively())
+            writeDiagnosticMessage(QString("Removed superseded Game Boy engine tree %1")
+                                       .arg(QDir::toNativeSeparators(path)), "native-build");
+        else
+            writeDiagnosticMessage(QString("Could not remove superseded Game Boy engine tree %1")
+                                       .arg(QDir::toNativeSeparators(path)), "native-build", true);
+    }
+}
 bool prepareRuntimeRom(const rr::Game& game, QString& runtimePath, QString& error) {
     const QString sourcePath = qs(game.romPath);
     QFile source(sourcePath);
@@ -12224,6 +12250,19 @@ private:
             failBeforeStart("Could not prepare Game Boy build", "The private native-build directory could not be created.");
             return;
         }
+        /* One compiled engine serves every Game Boy cartridge of one engine
+         * revision: a fresh engine tree is about a minute and a half and each
+         * extra cartridge about ten seconds, so six private trees paid that
+         * minute and a half six times. The tree therefore lives beside the
+         * per-game build directories rather than inside one. The helper keys it
+         * by engine revision and configuration, so a title built later joins the
+         * tree instead of replacing it; this launcher's --rom argument is what
+         * picks the cartridge out of the shared runner.
+         *
+         * The per-game directory above is still the session boundary: its result
+         * file, and the profile in appDataRoot()/gameboy/<id>, are untouched. */
+        pruneSupersededGameboyTrees();
+        const QString sharedRoot = appDataRoot() + "/gb-engine-cache";
         const QString resultPath = buildDir + "/retro-roulette-build-result.json";
         QFile::remove(resultPath);
         QString envError;
@@ -12335,6 +12374,7 @@ private:
             "--rom", qs(game->romPath),
             "--title", gameTitle,
             "--projects-root", buildDir,
+            "--shared-root", sharedRoot,
             "--result", resultPath,
         };
         if (decompileOnly) arguments << "--generate-only";

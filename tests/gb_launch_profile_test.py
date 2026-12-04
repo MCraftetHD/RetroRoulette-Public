@@ -488,6 +488,158 @@ class HelperInvocationTest(unittest.TestCase):
         self.assertIn("explain_configure_failure(", BUILD_GB)
 
 
+class BuildSpeedTest(unittest.TestCase):
+    """A GB build must not pay for the engine's test suite or per-title engines.
+
+    A fresh engine tree took about three and a half minutes and a build of six
+    cartridges took that six times over. Two things caused it and both are cheap
+    to reintroduce, so both are read from the source here:
+
+    * the engine's own CTest executables -- about twenty of them, most of the
+      build steps, none of the game -- and
+    * one private engine tree per cartridge, when a tree's expensive part is the
+      engine and a cartridge is a few seconds on top of it.
+    """
+
+    def test_engine_tests_are_not_built_for_a_player(self):
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn("-DBUILD_TESTING=OFF", body,
+                      "the engine's test executables are most of the build and "
+                      "none of the game")
+
+    def test_arguments_are_a_list_not_a_shell_string(self):
+        """A Windows path with a space is not an escaping puzzle."""
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn('"-S", str(tree)', body)
+        self.assertIn('"-B", str(tree / "build")', body)
+        self.assertNotIn("shell=True", BUILD_GB)
+
+    def test_the_build_is_parallel_and_named_release(self):
+        body = python_function_body(BUILD_GB, "_build_command")
+        self.assertIn("os.cpu_count()", body,
+                      "an unqualified -j 1 build is several times slower")
+        self.assertIn('"--config", "Release"',
+                      body + BUILD_GB)
+
+    def test_the_result_names_the_tree_it_built(self):
+        """A caller that writes outside the tree must know which tree it wrote."""
+        body = python_function_body(BUILD_GB, "build_one")
+        self.assertIn('"build_tree"', body)
+        self.assertIn('"generated"', body)
+
+    def test_cartridges_are_planned_by_sha_not_by_name(self):
+        body = python_function_body(BUILD_GB, "plan_cartridges")
+        self.assertIn("_load_tree_state", body)
+        self.assertIn("_roms_by_sha256", body)
+        self.assertIn("GB_TITLES", body)
+        # The requested title is always present, and is the primary cartridge.
+        self.assertIn("cartridges[title] = rom", body)
+
+    def test_a_tree_is_keyed_to_the_engine_not_the_game(self):
+        body = python_function_body(BUILD_GB, "_tree_name")
+        self.assertIn("engine_revision(engine)", body)
+        self.assertIn("_GB_BUILD_REVISION", body)
+        self.assertIn("sys.platform", body,
+                      "two platforms must not share cached object files")
+
+    def test_a_slow_build_is_not_mistaken_for_a_dead_one(self):
+        """Rebuilding the first title of a cold tree takes real minutes.
+
+        The lock records its owner and, on POSIX, breaks a lock whose owner is
+        gone instead of waiting out a timeout -- so a killed build does not block
+        the next one, and a live one is never broken mid-write.
+        """
+        body = python_function_body(BUILD_GB, "_lock_owner_state")
+        self.assertIn("os.kill(pid, 0)", body)
+        self.assertIn("ProcessLookupError", body)
+        self.assertIn('os.name == "nt"', body,
+                      "os.kill(pid, 0) terminates on Windows; it must not run there")
+        # A live owner must never be broken because the build is slow: age
+        # decides only when the owner cannot be asked about.
+        self.assertIn('return "alive"', body)
+        self.assertIn('state == "unknown"', BUILD_GB)
+        # TreeLock is a class, so the indentation helper does not apply; the
+        # __init__ signature is the part that decides the timeout.
+        self.assertIn("def __init__(self, tree: pathlib.Path, stale: int = 3600)", BUILD_GB,
+                      "a lock timeout under a slow build's runtime is a bug")
+        enter_at = BUILD_GB.index("    def __enter__(self) -> \"TreeLock\":")
+        self.assertIn("_lock_owner_state", BUILD_GB[enter_at:enter_at + 3000])
+
+    def test_a_shared_tree_never_drops_a_cartridge_it_still_has(self):
+        """Sibling programs stay, so an older build keeps launching.
+
+        Withdrawing a cartridge would be a reconfigure of the tree, which also
+        moves play.json away from the title whose launcher script points at it.
+        A tree that only grows is both cheaper and safer; --isolated is how a
+        caller asks for a tree that holds one title.
+        """
+        body = python_function_body(BUILD_GB, "plan_cartridges")
+        self.assertNotIn("pop(", body,
+                         "a cartridge must not leave a shared tree implicitly")
+        self.assertIn("_load_tree_state", body)
+
+    def test_the_tree_is_locked_while_a_build_writes_it(self):
+        self.assertIn("with TreeLock(tree)", BUILD_GB)
+        body = python_function_body(BUILD_GB, "stage")
+        self.assertIn("plan_cartridges(", body)
+
+    def test_the_launcher_hands_the_helper_a_shared_root(self):
+        body = function_body(MAIN_CPP, "void buildNativeGameBoy(")
+        self.assertIn('"--shared-root", sharedRoot', body,
+                      "without it every title gets its own engine tree again")
+        self.assertIn('"/gb-engine-cache"', body)
+
+    def test_every_cartridge_is_compiled_into_the_shared_runner(self):
+        body = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn("GBCLLR_ADDITIONAL_ROMS", body)
+        self.assertIn("f\"-DGBCLLR_ROM={primary.resolve()}\"", body,
+                      "the requested title must stay the primary cartridge, "
+                      "which is the only one the engine applies a per-game "
+                      "profile to")
+
+    def test_a_superseded_engine_tree_is_removed(self):
+        body = python_function_body(BUILD_GB, "prune_superseded_trees")
+        self.assertIn("shutil.rmtree", body)
+        self.assertIn("_TREE_LOCK", body,
+                      "a tree another build is writing must be left alone")
+
+
+class WindowsCompatibilityTest(unittest.TestCase):
+    """The helper also runs on Windows, and two things there are unforgiving.
+
+    A symlink needs a privilege, and Visual Studio is a multi-config generator.
+    Neither can be tested from here, so both are held by name in the source.
+    """
+
+    def test_a_symlink_failure_falls_back_to_a_cmake_path(self):
+        body = python_function_body(BUILD_GB, "_write_project")
+        # NotImplementedError is what a Windows without developer mode raises;
+        # catching only OSError would let it escape as a traceback.
+        self.assertIn("NotImplementedError", body)
+        arguments = python_function_body(BUILD_GB, "_configure_arguments")
+        self.assertIn('f"-DGBCLLR_ROOT={engine.resolve()}"', arguments,
+                      "the engine path must be passed, not only linked")
+
+    def test_the_runner_name_carries_exe_on_windows(self):
+        body = python_function_body(BUILD_GB, "_runner_name")
+        self.assertIn('"gbcllr-run.exe"', body)
+        self.assertIn('os.name == "nt"', body)
+
+    def test_the_build_asks_for_the_release_config(self):
+        self.assertIn('"--config", "Release"',
+                      python_function_body(BUILD_GB, "_build_command"))
+
+    def test_no_posix_only_module_is_imported(self):
+        for module in ("fcntl", "pwd", "grp", "termios", "signal", "resource"):
+            with self.subTest(module=module):
+                self.assertNotRegex(BUILD_GB, rf"(?m)^\s*(import|from)\s+{module}\b")
+
+    def test_the_tree_name_is_short_enough_for_windows_paths(self):
+        """The tree sits under app data and CMake appends its own depth."""
+        body = python_function_body(BUILD_GB, "_tree_name")
+        self.assertIn("[:12]", body)
+
+
 class SubmoduleTest(unittest.TestCase):
     """A fresh clone has to end up with an engine `gameboyRoot()` can find.
 
