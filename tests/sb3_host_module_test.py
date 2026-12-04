@@ -53,6 +53,18 @@ HARNESS = r"""
 #include <stdbool.h>
 #include <stdint.h>
 
+/* The harness is compiled as strict C11, where the POSIX setenv() is not
+ * declared by <stdlib.h>. Declaring it here keeps the fixture independent of
+ * the compiler's default dialect: without this, an implicit declaration is an
+ * error on newer GCC (so an unrelated toolchain change breaks a passing test),
+ * and a warning-ignored one would start the scenario with the wrong settings. */
+#if defined(_WIN32)
+#define rr_test_setenv(name, value) _putenv_s((name), (value))
+#else
+int setenv(const char *name, const char *value, int overwrite);
+#define rr_test_setenv(name, value) setenv((name), (value), 1)
+#endif
+
 typedef uint8_t uint8;
 typedef uint32_t uint32;
 
@@ -93,8 +105,8 @@ static void boot(void) {
     s_rr_sb3.loaded = 0;
     s_rr_sb3.target = -1;
     s_rr_sb3.goal_stage = -1;
-    setenv("RR_SB3_TARGET_STAGE", "0B", 1);
-    setenv("RR_SB3_AUTO_ADVANCE", "0", 1);
+    rr_test_setenv("RR_SB3_TARGET_STAGE", "0B");
+    rr_test_setenv("RR_SB3_AUTO_ADVANCE", "0");
     rr_sb3_load();
 }
 
@@ -164,7 +176,14 @@ int main(void) {
 }
 """, encoding="utf-8")
         binary = tmpdir / "t"
-        build = subprocess.run([compiler, "-std=c11", "-O1", "-w",
+        # No -w here, deliberately. Warnings do not affect the exit status, and
+        # stderr is only printed when the build fails, so the stub's noise costs
+        # nothing. Keeping the diagnostics alive is what lets a missing
+        # declaration be an error: -w would suppress it before -Werror could
+        # promote it, and the build would succeed while the scenario ran with
+        # the wrong settings.
+        build = subprocess.run([compiler, "-std=c11", "-O1",
+                                "-Werror=implicit-function-declaration",
                                 "-o", str(binary), str(source)],
                                capture_output=True, text=True)
         if build.returncode != 0:
