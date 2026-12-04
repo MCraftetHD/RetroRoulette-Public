@@ -35,6 +35,29 @@ MAIN_CPP = (ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
 BUILD_GB = (ROOT / "scripts" / "build_gb.py").read_text(encoding="utf-8")
 
 
+def python_function_body(source: str, name: str) -> str:
+    """The text of one Python function, by indentation (dedented top-level).
+
+    `function_body` above is written for C++ and counts braces; an f-string in
+    Python contains `{...}` and makes it return a fragment. Python's own
+    structure is indentation, so use that instead of inventing a parser.
+    """
+    lines = source.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if re.match(rf"^def {re.escape(name)}\b", line):
+            start = index
+            break
+    if start is None:
+        raise ValueError(f"no top-level def {name} in the source")
+    body = [lines[start]]
+    for line in lines[start + 1:]:
+        if line.strip() and not line.startswith((" ", "\t")):
+            break
+        body.append(line)
+    return "\n".join(body)
+
+
 def code_only(source: str) -> str:
     """Drop comments and string/char literals, keeping line structure.
 
@@ -414,6 +437,55 @@ class ScopeTest(unittest.TestCase):
                 self.assertLess(defined, class_at,
                                 f"{function} is called from RunWindow but "
                                 f"defined after the class")
+
+
+class HelperInvocationTest(unittest.TestCase):
+    """The helper must drive programs, not the caller's python environment.
+
+    `scripts/build_gb.py` used `sys.executable -m cmake`, which works only when
+    the `cmake` *pip package* happens to be installed in the interpreter running
+    the helper. The launcher runs it with the system python, where it is not:
+
+        /usr/bin/python3: No module named cmake.__main__
+
+    Every GB build failed on a normal machine while every build succeeded in the
+    sandbox that had the module. These tests read the helper for that pattern,
+    so it cannot come back.
+    """
+
+    def test_helper_does_not_run_cmake_as_a_python_module(self):
+        self.assertNotIn('"-m", "cmake"', BUILD_GB,
+                         "cmake is a program on PATH, not a module of the "
+                         "interpreter the launcher happens to start")
+        self.assertNotIn("-m", "cmake", BUILD_GB)
+
+    def test_helper_resolves_cmake_from_path(self):
+        body = python_function_body(BUILD_GB, "cmake_executable")
+        self.assertIn("shutil.which(\"cmake\")", body)
+
+    def test_helper_names_the_version_the_engine_needs(self):
+        """gbcllr's CMakeLists requires 3.24; say so instead of failing inside."""
+        body = python_function_body(BUILD_GB, "cmake_executable")
+        self.assertIn("(3, 24)", body)
+        self.assertIn("3.24", body)
+
+    def test_missing_cmake_is_a_build_error_not_a_traceback(self):
+        body = python_function_body(BUILD_GB, "cmake_executable")
+        self.assertIn("raise BuildError(", body)
+
+    def test_build_helper_uses_the_resolved_cmake_everywhere(self):
+        """Configure and build must not disagree about which cmake they are."""
+        self.assertEqual(BUILD_GB.count("cmake_executable(),"), 2,
+                         "both the configure and the --build invocation must "
+                         "call cmake_executable()")
+
+    def test_helper_explains_a_missing_development_package(self):
+        body = python_function_body(BUILD_GB, "explain_configure_failure")
+        for package in ("SDL2", "ZLIB", "OpenGL"):
+            with self.subTest(package=package):
+                self.assertIn(package, body)
+        # And it must reach the error the player actually sees.
+        self.assertIn("explain_configure_failure(", BUILD_GB)
 
 
 class SubmoduleTest(unittest.TestCase):

@@ -56,6 +56,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -148,6 +149,41 @@ def sha256_file(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def cmake_executable() -> str:
+    """The cmake this build will use, or a clear error.
+
+    Deliberately `shutil.which`, like scripts/build_genesis.py: the launcher
+    runs this helper with the system python, and the system python does not
+    necessarily have a `cmake` *module*. Using `sys.executable -m cmake` --
+    which worked only because a development sandbox had the pip package
+    installed -- fails on a normal machine with
+
+        /usr/bin/python3: No module named cmake.__main__
+
+    and that is exactly what happened to the user. `cmake` is a program here,
+    not a library.
+    """
+    cmake = shutil.which("cmake")
+    if not cmake:
+        raise BuildError(
+            "CMake was not found on PATH. gbcllr needs CMake 3.24 or newer; "
+            "install it with your package manager or from cmake.org, then retry."
+        )
+    version = subprocess.run([cmake, "--version"], capture_output=True, text=True)
+    text = (version.stdout or "").splitlines()
+    if version.returncode == 0 and text:
+        match = re.search(r"(\d+)\.(\d+)\.(\d+)", text[0])
+        if match:
+            major, minor = int(match.group(1)), int(match.group(2))
+            if (major, minor) < (3, 24):
+                raise BuildError(
+                    f"CMake {major}.{minor} is too old; gbcllr requires 3.24 or "
+                    f"newer ({cmake}). Install a newer CMake, or put one first "
+                    f"on PATH, then retry."
+                )
+    return cmake
+
+
 def engine_root(support_root: pathlib.Path) -> pathlib.Path:
     """The pinned engine checkout, or a clear error naming what to run."""
     candidates = [
@@ -216,6 +252,41 @@ def write_boxart(path: pathlib.Path) -> None:
     path.write_bytes(header + bytes([0, 0, 255]))
 
 
+def explain_configure_failure(output: str) -> str:
+    """Add the fix to CMake's message when the failure has one.
+
+    The engine needs SDL2, OpenGL and ZLIB, and CMake says only "Could not find a
+    package configuration file provided by SDL2". A player reading that in the
+    launcher's build tab has no way to know whether to install a package, pass a
+    prefix, or give up -- and the launcher cannot pass a prefix for a library it
+    cannot find either. So name the package and, on a Debian-family system, the
+    package to install.
+    """
+    missing = re.findall(r"Could not find a package configuration file provided by \"([^\"]+)\"", output)
+    missing += re.findall(r"Could NOT find (ZLIB|OpenGL|SDL2|SDL2_image|SDL2_mixer|Threads)", output)
+    if not missing:
+        return output
+    # Keep order, drop duplicates.
+    packages = list(dict.fromkeys(missing))
+    hints = {
+        "SDL2": "libsdl2-dev (Debian/Ubuntu), sdl2 (Arch), SDL2-devel (Fedora)",
+        "SDL2main": "libsdl2-dev (Debian/Ubuntu), sdl2 (Arch), SDL2-devel (Fedora)",
+        "ZLIB": "zlib1g-dev (Debian/Ubuntu), zlib (Arch), zlib-devel (Fedora)",
+        "OpenGL": "libgl1-mesa-dev (Debian/Ubuntu), mesa (Arch), mesa-libGL-devel (Fedora)",
+        "Threads": "part of the C library; nothing to install",
+    }
+    lines = ["", "gbcllr needs these development packages that CMake could not find:"]
+    for package in packages:
+        lines.append(f"  * {package}: {hints.get(package, 'install its development package')}")
+    lines.append("")
+    lines.append(
+        "Install them with your package manager, or -- if they are installed in a "
+        "non-standard prefix -- pass --prefix-path for each one. On Debian/Ubuntu:"
+    )
+    lines.append("  sudo apt install libsdl2-dev libgl1-mesa-dev zlib1g-dev")
+    return "\n".join(lines) + "\n\n" + output
+
+
 def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
           rom: pathlib.Path, prefix_path: list[pathlib.Path] | None = None,
           generate_only: bool = False) -> pathlib.Path | None:
@@ -275,7 +346,7 @@ def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
     )
 
     configure = [
-        sys.executable, "-m", "cmake",
+        cmake_executable(),
         "-S", str(project),
         "-B", str(project / "build"),
         "-G", "Ninja",
@@ -315,7 +386,8 @@ def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
     log(f"configuring {title}")
     result = subprocess.run(configure, capture_output=True, text=True)
     if result.returncode != 0:
-        raise BuildError("gbcllr configure failed:\n" + (result.stderr or result.stdout))
+        raise BuildError("gbcllr configure failed:\n" + explain_configure_failure(
+            (result.stderr or "") + (result.stdout or "")))
 
     if generate_only:
         # Configure is enough to prove the engine accepted the cartridge and to
@@ -326,7 +398,7 @@ def stage(support_root: pathlib.Path, build_dir: pathlib.Path, title: str,
 
     log(f"compiling {title} (this is the slow part)")
     result = subprocess.run(
-        [sys.executable, "-m", "cmake", "--build", str(project / "build"), "-j",
+        [cmake_executable(), "--build", str(project / "build"), "-j",
          str(max(1, (os.cpu_count() or 2)))],
         capture_output=True,
         text=True,
