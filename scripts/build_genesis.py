@@ -1447,15 +1447,6 @@ _ZLIB_VERSION = "1.3.1"
 _ZLIB_URL = f"https://github.com/madler/zlib/archive/refs/tags/v{_ZLIB_VERSION}.tar.gz"
 _ZLIB_SHA256 = "17e88863f3600672ab49182f217281b6fc4d3c762bde361935e436a95214d05c"
 _ZLIB_MIN_VERSION = (1, 2, 9)
-# Every translation unit that makes up the library; the archive's own examples
-# and gzip tool are deliberately left out.
-_ZLIB_SOURCES = (
-    "adler32.c", "compress.c", "crc32.c", "deflate.c", "gzclose.c", "gzlib.c",
-    "gzread.c", "gzwrite.c", "infback.c", "inffast.c", "inflate.c",
-    "inftrees.c", "trees.c", "uncompr.c", "zutil.c",
-)
-
-
 def _zlib_prefix_usable(prefix: pathlib.Path) -> bool:
     header = prefix / "include" / "zlib.h"
     if not header.is_file():
@@ -1469,13 +1460,24 @@ def _zlib_prefix_usable(prefix: pathlib.Path) -> bool:
     library = prefix / "lib"
     if not library.is_dir():
         return False
-    suffixes = (".lib", ".a", ".so", ".dylib") if os.name == "nt" else (".a", ".so", ".dylib")
+    # zlib's own install puts zlib.lib (import library) here on Windows and
+    # libz.so/libz.a elsewhere; accept either so a partial install is caught.
+    suffixes = ((".lib", ".a", ".so", ".dylib", ".dll") if os.name == "nt"
+                else (".a", ".so", ".dylib"))
     return any(entry.name.startswith(("z.", "libz.", "zlib.")) and entry.name.endswith(suffixes)
                for entry in library.iterdir())
 
 
-def _build_zlib(prefix: pathlib.Path, work: pathlib.Path) -> None:
-    """Fetch and build a pinned static zlib into `prefix`."""
+def _build_zlib(prefix: pathlib.Path, work: pathlib.Path, cmake: str) -> None:
+    """Fetch and build a pinned zlib into `prefix`.
+
+    zlib ships its own CMake project, and it is used rather than driving the
+    compiler directly. Driving `cl`/`cc` by hand was how this first went wrong:
+    the object-file flag differs (`-o` for GCC, `/Fo` for MSVC), so a `-o` build
+    silently produced no objects on Windows and `cl /LD` then failed with
+    LNK1181 on the first missing .o. Letting zlib's own build system pick the
+    flags removes that whole class of mistake.
+    """
     import hashlib
     import tarfile
     import urllib.request
@@ -1484,7 +1486,7 @@ def _build_zlib(prefix: pathlib.Path, work: pathlib.Path) -> None:
     archive = work / f"zlib-{_ZLIB_VERSION}.tar.gz"
     if not archive.is_file():
         emit(f"+ zlib {_ZLIB_VERSION} is missing from this machine; downloading it")
-        with urllib.request.urlopen(_ZLIB_URL, timeout=120) as response:
+        with urllib.request.urlopen(_ZLIB_URL, timeout=180) as response:
             archive.write_bytes(response.read())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     if digest != _ZLIB_SHA256:
@@ -1498,60 +1500,48 @@ def _build_zlib(prefix: pathlib.Path, work: pathlib.Path) -> None:
         rmtree_safe(source)
     with tarfile.open(archive) as tar:
         tar.extractall(work)
-    if not source.is_dir():
+    if not (source / "CMakeLists.txt").is_file():
         raise RuntimeError(f"zlib archive did not unpack to {source}")
 
-    compiler = _find_c_compiler()
-    if compiler is None:
-        raise RuntimeError(
-            "A C compiler is required to build zlib for the Genesis build, but "
-            "none was found on PATH. Install a C toolchain and retry.")
-    objects = []
-    obj_dir = work / "obj"
-    obj_dir.mkdir(exist_ok=True)
-    # HAVE_UNISTD_H matters: zconf.h cannot detect it without a configure run,
-    # and without it the gz* sources take the wrong branch and call read/write/
-    # lseek undeclared. The archive is static, so the symbols still resolve on
-    # any POSIX host and nothing fails loudly -- it would only show up later as
-    # a snapshot that will not reopen.
-    posix_defines = ["-DHAVE_UNISTD_H"] if os.name != "nt" else []
-    for name in _ZLIB_SOURCES:
-        obj = obj_dir / f"{name}.o"
-        run([compiler, "-O2", *posix_defines, "-c", "-I", str(source),
-             str(source / name), "-o", str(obj)], source)
-        objects.append(str(obj))
-
-    library = prefix / "lib"
-    header_dir = prefix / "include"
-    library.mkdir(parents=True, exist_ok=True)
-    header_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("zlib.h", "zconf.h"):
-        shutil.copy2(source / name, header_dir / name)
-    if os.name == "nt":
-        # cl.exe only links an import library for a DLL, so build a DLL plus the
-        # .lib that goes with it; that is what ZLIB_LIBRARY is expected to be.
-        dll = library / f"zlib{_ZLIB_VERSION.replace('.', '')}.dll"
-        run([compiler, "/nologo", "/LD", *[str(obj) for obj in objects],
-             f"/Fe:{dll}", "/link", f"/IMPLIB:{library / 'zlib.lib'}"], source)
-    else:
-        shared = library / "libz.a"
-        archive_tool = shutil.which("ar")
-        if archive_tool is None:
-            raise RuntimeError("A C toolchain is required to archive zlib, but 'ar' was not found.")
-        run([archive_tool, "rcs", str(shared), *objects], source)
+    build = work / "cmake-build"
+    if build.exists():
+        rmtree_safe(build)
+    # CMAKE_INSTALL_PREFIX must be set here, not passed to `cmake --install`:
+    # zlib hardcodes the configured prefix into its install rules, so
+    # `--install --prefix` is ignored and the files land in the default
+    # location. Verified the hard way, by installing into /usr/local.
+    run([cmake, "-S", str(source), "-B", str(build),
+         "-DCMAKE_BUILD_TYPE=Release",
+         f"-DCMAKE_INSTALL_PREFIX={prefix}",
+         "-DZLIB_BUILD_EXAMPLES=OFF",
+         # The man page and the .pc file are not needed and SKIP_INSTALL_FILES
+         # keeps them out of the prefix.
+         "-DSKIP_INSTALL_FILES=ON"], source)
+    run([cmake, "--build", str(build), "--config", "Release"], source)
+    run([cmake, "--install", str(build), "--config", "Release"], source)
     if not _zlib_prefix_usable(prefix):
-        raise RuntimeError(f"zlib was built but {prefix} does not look like a usable zlib prefix")
+        raise RuntimeError(
+            f"zlib was built but {prefix} does not look like a usable zlib prefix")
 
 
-def _find_c_compiler() -> str | None:
-    for name in (("cl", "clang-cl") if os.name == "nt" else ("cc", "gcc", "clang")):
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
+def _copy_zlib_runtime(prefix: pathlib.Path, destination: pathlib.Path) -> None:
+    """Put the zlib DLL next to the game, if zlib built one.
+
+    zlib's CMake builds a shared library by default, so the executable links
+    against zlib1.dll rather than importing the static archive. The game is
+    launched from its own directory, and Windows only searches there and on
+    PATH, so the DLL has to travel with it. On POSIX the build either produced a
+    static archive or the loader finds libz.so through the normal mechanism.
+    """
+    if os.name != "nt":
+        return
+    for candidate in list((prefix / "bin").glob("*.dll")) + list((prefix / "lib").glob("*.dll")):
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(candidate, destination / candidate.name)
+        emit(f"+ Copied {candidate.name} next to the game")
 
 
-def ensure_zlib(projects_root: pathlib.Path) -> pathlib.Path | None:
+def ensure_zlib(projects_root: pathlib.Path, cmake: str) -> pathlib.Path | None:
     """Return a zlib prefix to hand to CMake, building one if needed.
 
     Returns None when the machine already has a zlib CMake can find on its own,
@@ -1564,7 +1554,7 @@ def ensure_zlib(projects_root: pathlib.Path) -> pathlib.Path | None:
     if _system_zlib_available():
         return None
     emit("+ No system zlib found; building the pinned zlib the Genesis games need")
-    _build_zlib(prefix, work)
+    _build_zlib(prefix, work, cmake)
     return prefix
 
 
@@ -1713,7 +1703,7 @@ def main() -> int:
     ]
     # recomp-persistence-core requires a system zlib. On Windows there is none,
     # so point CMake at the pinned copy this helper provisions.
-    zlib_prefix = ensure_zlib(projects_root)
+    zlib_prefix = ensure_zlib(projects_root, cmake)
     if zlib_prefix is not None:
         emit(f"+ Using zlib at {tool_path(zlib_prefix)}")
         cmake_cmd.append(f"-DCMAKE_PREFIX_PATH={tool_path(zlib_prefix)}")
@@ -1743,6 +1733,8 @@ def main() -> int:
         executable = next((c for c in candidates if c.is_file()), None)
         if executable is None:
             raise RuntimeError(f"Build finished without producing {exe_name} under {build_root}")
+        if zlib_prefix is not None:
+            _copy_zlib_runtime(zlib_prefix, executable.parent)
         payload = {
             "project": str(staged_root),
             "generated": str(build_root),
