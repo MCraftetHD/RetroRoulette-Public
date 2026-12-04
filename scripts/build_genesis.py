@@ -62,6 +62,7 @@ _PATCH_SCOPES = {
     "patch_spec_file": patch_scope.CORE,
     "patch_kis2_resources": ["Knuckles in Sonic 2"],
     "patch_cmake_file": patch_scope.CORE,
+    "patch_engine_viewer_effects": patch_scope.CORE,
 }
 
 _PATCH_LABELS = {
@@ -72,6 +73,7 @@ _PATCH_LABELS = {
     "patch_spec_file": "game spec patches",
     "patch_kis2_resources": "Knuckles in Sonic 2 resources",
     "patch_cmake_file": "engine CMake wiring",
+    "patch_engine_viewer_effects": "viewer effects runtime",
 }
 
 
@@ -93,7 +95,8 @@ def _genesis_registry(ref: str = "",
         registry.set_title_refs(per_title_refs)
     for name in ("stage_game_source", "patch_engine_main_c", "patch_engine_audio_c",
                  "patch_engine_cmd_server_c", "patch_spec_file",
-                 "patch_kis2_resources", "patch_cmake_file"):
+                 "patch_kis2_resources", "patch_cmake_file",
+                 "patch_engine_viewer_effects"):
         function = globals()[name]
         registry.add(name, _PATCH_SCOPES.get(name, patch_scope.CORE),
                      _GENESIS_PATCH_REVISION, function,
@@ -1072,6 +1075,139 @@ def patch_engine_main_c(main_c_path: pathlib.Path) -> None:
     main_c_path.write_text(patched, encoding="utf-8")
 
 
+def patch_engine_viewer_effects(engine_root: pathlib.Path) -> None:
+    """Drive viewer effects inside the Genesis runner: pixels, pace and the pad.
+
+    The runtime is the same file the SNES helper embeds
+    (scripts/runner_effects_console.c), so one implementation serves both
+    consoles and the launcher hashes it into each title's build flavour.
+
+    The three hooks are anchored on text this helper already patches, which
+    keeps them honest: if the pinned engine moves, staging fails loudly rather
+    than shipping a build where a purchased effect silently does nothing.
+    """
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import build_snes  # noqa: E402  (same directory; one copy of the runtime)
+
+    runtime = build_snes._console_effects_source()
+    dest = engine_root / "runner" / "rr_viewer_effects.c"
+    dest.write_text(
+        "/* Generated from scripts/runner_effects_console.c by "
+        "scripts/build_genesis.py. Edit the repo copy, not this. */\n" + runtime,
+        encoding="utf-8",
+    )
+
+    main_c = engine_root / "runner" / "main.c"
+    text = main_c.read_text(encoding="utf-8")
+
+    def replace_once(old: str, new: str) -> None:
+        nonlocal text
+        count = text.count(old)
+        if count != 1:
+            raise RuntimeError(
+                f"Cannot apply {_GENESIS_PATCH_REVISION}: expected one patch site "
+                f"in {main_c}, found {count}")
+        text = text.replace(old, new, 1)
+
+    # 1. Include the runtime and hold the frame counter it needs.
+    replace_once(
+        "#include <SDL2/SDL.h>",
+        """#include <SDL2/SDL.h>
+
+/* Retro Roulette viewer effects. Textually included so the runtime keeps its
+ * state and scratch buffers static and needs no CMake change. */
+static long rr_fx_frame_counter;
+/* The runtime cannot pick its own clock (it is included after this file's
+ * headers), so the host supplies the one it already paces with. */
+#define RR_FX_NOW_MS() ((long long)SDL_GetTicks64())
+#include "rr_viewer_effects.c"
+""",
+    )
+
+    # 2. The pixel pass.
+    #
+    #    Placement is the whole correctness argument here, and the obvious spot
+    #    is wrong: `present_src` is `s_framebuf` unless the colour model ran,
+    #    and s_framebuf is the *verified* raw VDP output -- [FBHASH], the PNG
+    #    dump and every comparison read it, and the engine says so in as many
+    #    words. Filtering it in place would corrupt the hash a build is
+    #    validated by.
+    #
+    #    `s_present_buf` is the engine's own "this copy is only for the screen"
+    #    buffer. So: when the colour model already built the presented frame
+    #    there, filter it where it lies; otherwise copy the frame into
+    #    s_present_buf and present that instead. Either way s_framebuf is never
+    #    written. Skipped while the runtime UI is open, where s_present_buf
+    #    carries composed host text at a different width.
+    replace_once(
+        """        int ui_open = 0;
+#if RECOMP_LAUNCHER
+        ui_open = recomp_runtime_ui_is_open(s_runtime_ui.ui);
+#endif""",
+        """        int ui_open = 0;
+#if RECOMP_LAUNCHER
+        ui_open = recomp_runtime_ui_is_open(s_runtime_ui.ui);
+#endif
+        /* Retro Roulette viewer effects decide, once per frame, whether the
+         * presented copy has to be built even with no colour model. */
+        const int rr_fx_active_now = !ui_open && rr_fx_wanted(rr_fx_frame_counter);""",
+    )
+
+    replace_once(
+        """            if (ui_open && present_src != s_present_buf) {
+                memcpy(s_present_buf, present_src,
+                    (size_t)s_frame_stride * MAX_SCREEN_HEIGHT * sizeof(uint32_t));
+                present_src = s_present_buf;
+            }
+        }""",
+        """            if ((ui_open || rr_fx_active_now) && present_src != s_present_buf) {
+                memcpy(s_present_buf, present_src,
+                    (size_t)s_frame_stride * MAX_SCREEN_HEIGHT * sizeof(uint32_t));
+                present_src = s_present_buf;
+            }
+        }
+        /* Retro Roulette viewer effects. Presentation-only: s_present_buf is
+         * the screen copy, never s_framebuf, so [FBHASH] and the raw dump still
+         * see the machine's own picture. */
+        if (rr_fx_active_now && present_src != s_framebuf) {
+            rr_fx_frame((uint32_t *)present_src, MAX_SCREEN_WIDTH,
+                        s_screen_width, s_screen_height, rr_fx_frame_counter++);
+        }""",
+    )
+
+    # 3. The window title, so one OBS capture source covers every Genesis title.
+    replace_once(
+        """    const char *window_title = g_game_spec.display_name && *g_game_spec.display_name
+                                   ? g_game_spec.display_name : \"Sega Genesis\";""",
+        """    const char *window_title = g_game_spec.display_name && *g_game_spec.display_name
+                                   ? g_game_spec.display_name : \"Sega Genesis\";
+    /* Retro Roulette: one window name for OBS to capture. Set only when the
+     * launcher asks for it; unset leaves the upstream titles untouched. */
+    {
+        char rr_title_buf[160];
+        window_title = rr_window_title(window_title, rr_title_buf, sizeof(rr_title_buf));
+    }""",
+    )
+
+    # 4. The pad transform. collect_pad_mask is the single place a player's
+    #    buttons become a GPAD_* word, so it is the one hook that covers both
+    #    the realtime and the scripted input paths.
+    replace_once(
+        "    if (g_input_map.p[player].pad_type == PAD_6BUTTON)\n"
+        "        mask |= input_current_mask(player) & (GPAD_X | GPAD_Y | GPAD_Z | GPAD_MODE);",
+        "    if (g_input_map.p[player].pad_type == PAD_6BUTTON)\n"
+        "        mask |= input_current_mask(player) & (GPAD_X | GPAD_Y | GPAD_Z | GPAD_MODE);\n"
+        "    /* Retro Roulette controller chaos. Invert flips the d-pad and swap\n"
+        "     * exchanges A/B and C/Start, which is the readable pair on a pad\n"
+        "     * whose other two buttons are indistinguishable in play. */\n"
+        "    mask = rr_fx_shift(mask, rr_fx_frame_counter,\n"
+        "                       GPAD_UP, GPAD_DOWN, GPAD_LEFT, GPAD_RIGHT,\n"
+        "                       GPAD_A, GPAD_B, GPAD_C, GPAD_START);",
+    )
+
+    main_c.write_text(text, encoding="utf-8")
+
+
 def patch_engine_audio_c(audio_c_path: pathlib.Path) -> None:
     text = audio_c_path.read_text(encoding="utf-8")
     if "/* retro-roulette-audio-controller */" in text:
@@ -1324,6 +1460,7 @@ def stage_engine_source(
     shutil.copytree(engine_root, staged_engine_root, ignore=ignore_entries, symlinks=False)
     patch_engine_main_c(staged_engine_root / "runner" / "main.c")
     patch_engine_audio_c(staged_engine_root / "runner" / "audio.c")
+    patch_engine_viewer_effects(staged_engine_root)
     patch_engine_cmd_server_c(staged_engine_root / "runner" / "cmd_server.c")
     stamp_file.write_text(expected_stamp, encoding="utf-8")
 
