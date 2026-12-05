@@ -101,6 +101,25 @@ static int rr_fx_clamp(int v, int lo, int hi)
     return v;
 }
 
+/* Diagnostics, off unless RR_FX_DEBUG is set.
+ *
+ * Without this an effect that does nothing is indistinguishable from an effect
+ * that was never asked for: the runtime is inside a game process, and the
+ * launcher can only see that it wrote the file. One line per state change and
+ * per poll failure makes the difference visible in the game's own output.
+ */
+static void rr_fx_debug(const char *why, long long value)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *v = getenv("RR_FX_DEBUG");
+        enabled = (v && v[0] && v[0] != '0') ? 1 : 0;
+    }
+    if (!enabled) return;
+    fprintf(stderr, "[rr_fx] %s=%lld\n", why, value);
+    fflush(stderr);
+}
+
 /* One read every RR_FX_POLL_EVERY frames, whichever hook asks first. Reading on
  * a frame boundary rather than per call keeps a frame from being filtered with
  * one effect and paced with another. */
@@ -125,9 +144,9 @@ static void rr_fx_poll(long frame)
         long long seq = -1, ttl = 0;
         RrFxState next;
         char *p;
-        if (!cf || !cf[0]) return;
+        if (!cf || !cf[0]) { rr_fx_debug("no control file", frame); return; }
         fp = fopen(cf, "rb");
-        if (!fp) return;
+        if (!fp) { rr_fx_debug("control file unreadable", frame); return; }
         rd = fread(buf, 1, sizeof(buf) - 1, fp);
         fclose(fp);
         buf[rd] = '\0';
@@ -157,7 +176,7 @@ static void rr_fx_poll(long frame)
             else if (strncmp(p, "ttl_ms=", 7) == 0) ttl = strtoll(p + 7, NULL, 10);
             p = nl ? (nl + 1) : NULL;
         }
-        if (seq < 0 || seq == s_rr_fx_seq) return;
+        if (seq < 0 || seq == s_rr_fx_seq) { rr_fx_debug("stale or missing seq", seq); return; }
         s_rr_fx_seq = seq;
 
         /* Clamp to what the renderer can actually do: a hand-edited file must
@@ -169,6 +188,9 @@ static void rr_fx_poll(long frame)
         next.slowmo = rr_fx_clamp(next.slowmo, 100, 400);
         next.until_ms = (ttl > 0) ? (rr_fx_now_ms() + ttl) : 0;
         s_rr_fx_state = next;
+        rr_fx_debug("applied seq", seq);
+        if (next.pixelate > 1 || next.ink)
+            rr_fx_debug("pixelate/ink armed", (long long)next.pixelate * 1000 + next.ink);
     }
 }
 
@@ -361,6 +383,7 @@ int rr_fx_wanted(long frame)
 
 void rr_fx_frame(uint32_t *pixels, size_t pitch_px, int w, int h, long frame)
 {
+    rr_fx_debug("frame() reached w", w);
     const size_t need = (size_t)w * (size_t)h;
     uint32_t *a;
     uint32_t *b;

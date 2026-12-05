@@ -65,6 +65,27 @@ import pathlib
 #: a binary in which cheats did not exist.
 PATCH_REVISION = "gb-engine-hooks-v3"
 
+
+def _console_effects_digest() -> str:
+    """Digest of the embedded effect runtime's contents.
+
+    The patch copies scripts/runner_effects_console.c into the engine tree. A
+    revision string cannot see an edit to that file, so a tree patched before
+    the edit kept being reused and a fix to the filters never reached a Game Boy
+    build. Folding the contents in makes the identity honest.
+    """
+    import hashlib
+
+    runtime = pathlib.Path(__file__).resolve().parent / "runner_effects_console.c"
+    try:
+        return hashlib.sha256(runtime.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "no-console-effects-runtime"
+
+
+#: The revision as build_gb.py should use it: the string above plus the runtime.
+EFFECTIVE_PATCH_REVISION = f"{PATCH_REVISION}-{_console_effects_digest()}"
+
 #: In the engine source only after the patch has been applied.
 _MARKER = "Retro Roulette: gb engine hooks"
 

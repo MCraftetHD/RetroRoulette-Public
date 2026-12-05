@@ -266,7 +266,7 @@ def cache_key(engine: pathlib.Path, title: str) -> str:
     digest = hashlib.sha256()
     digest.update(GBCLLR_REF.encode())
     digest.update(_GB_BUILD_REVISION.encode())
-    digest.update(gb_engine_patch.PATCH_REVISION.encode())
+    digest.update(gb_engine_patch.EFFECTIVE_PATCH_REVISION.encode())
     digest.update(engine_revision(engine).encode())
     digest.update(title.encode())
     digest.update(GB_TITLES[title]["sha256"].encode())
@@ -348,7 +348,7 @@ def _tree_name(engine: pathlib.Path, prefix_path: list[pathlib.Path] | None) -> 
     digest.update(revision.encode())
     digest.update(str(engine.resolve()).encode())
     digest.update(_GB_BUILD_REVISION.encode())
-    digest.update(gb_engine_patch.PATCH_REVISION.encode())
+    digest.update(gb_engine_patch.EFFECTIVE_PATCH_REVISION.encode())
     digest.update(("headless" if os.environ.get("RR_GB_HEADLESS") else "windowed").encode())
     digest.update(sys.platform.encode())
     for prefix in prefix_path or []:
