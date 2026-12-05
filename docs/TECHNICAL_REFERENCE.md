@@ -294,6 +294,26 @@ Pac-Man is useful for difficulty progression, but it does **not** provide a diff
 
 The exact supported Yoshi’s Cookie ROM exposes round `$040B`, stage `$040C`, and paired mode/transition bytes `$03D9/$03DA`. For every roulette level, the seeded planner independently samples a round/stage from all 100 combinations, using a soft probability bias toward later combinations as the run progresses rather than unlocking them linearly. Because the game resets these bytes during its natural boot path, the launcher holds the selected values from connection and confirms them by readback. After the title finishes initializing, paired RAM writes advance the mode/transition bytes (`$03D9/$03DA`) from the title state through the one-player setup and push-Start state (`$14`) into gameplay (`$02`), without touching controller input. The SDL runner keeps its window visible but holds the last complete title frame during those transitions, then resumes presentation after the selected-stage start screen is confirmed and has had time to settle. It releases the selection holds after confirming play. Exact-ROM headless runs confirmed Round 08 / Stage 07 survives startup and appears in the active game. See the [Yoshi’s Cookie NES RAM map](https://datacrystal.tcrf.net/wiki/Yoshi%27s_Cookie_(NES)/RAM_map).
 
+**Wario's Woods: what is verified about the addresses.** Disassembling the
+catalogued ROM confirms the mechanism rather than assuming it. `$6291` is
+referenced 25 times, and the game itself executes `inc $6291` -- that increment
+is the progression the clear detector watches. `$6292` is dispatched through a
+jump table of 16-bit pointers at `$8015` indexed by `asl a`/`tay`, so it is
+bounded: the launcher's values `04`, `07` and `17` are all in range, and `$17`'s
+handler (`$8CC9`) writes `$70DE` and then `inc $6292` itself. `$6291` and `$6292`
+sit in cartridge PRG-RAM, not internal RAM: this ROM's iNES header does *not*
+declare PRG-RAM (flags6 bit 1 is clear), but the runner allocates it from the
+mapper table (`{ 4, "MMC3", 1, 1 }`, final field `wram = 1`), so `read_ram` and
+`cheat POKE` both reach it. The pokes are also applied on every frame --
+`cyc_cheat_frame()` runs immediately before `cyc_run_frame()` -- so a value the
+game writes back is restored within one frame, which is what makes a hold work.
+
+Because every one of those writes is a request the game or the runner can
+refuse, the launcher now reads the reply to each control command instead of
+firing and forgetting: a refusal is logged with the runner's own reason, and the
+runner is pinged at launch so an unresponsive channel cannot masquerade as
+broken per-game logic.
+
 Wario’s Woods supports randomized round starts on the exact catalogued US ROM. Holding `$6291` through the normal menu/startup path selects the corresponding zero-based round byte; sample rounds 1, 2, 5, 100, and 104 were confirmed in headless runs, including both boundaries. The launcher instead reads the original title/round-selection state at `$6292` and advances it with RAM writes (`$04`, `$07`, then `$17`) to enter Round Game; the selected value in `$6291` remains held throughout initialization. It releases that hold when the game reaches active state `$00`. No controller buttons or timed input route are used, so normal controller input remains available. The community [practice hack](https://github.com/SBDWolf/Warios-Woods-NES-Practice-Hack) was a research lead, not a dependency.
 
 The Dr. Mario integration targets only the checked-in European dump (full-file SHA-1 above). I assembled the region-specific [Dr. Mario disassembly](https://github.com/Nostaljipi/dr-mario-disassembly) in its EU configuration and confirmed its complete output matches that ROM byte-for-byte. The verified option values are `$0316` (virus level 0–20) and `$030B` (pill fall speed: `0=LOW`, `1=MED`, `2=HI`, configurable per-title via **Game Options** and held alongside `$0316` until frame 100); the private runtime patch at file offset `$1923` replaces the title loop's start-button test/back edge with the game's own mode-state increments, reaching its normal level-init path without modifying controller state. Input-free CYC runs confirmed displayed levels 0, 5, and 20 with the corresponding 4, 24, and 84 viruses, and confirmed that releasing the RAM hold after frame 100 preserves the selected level. This validates startup and the range boundaries, not full-game completion.
