@@ -4600,6 +4600,12 @@ static int rr_interrupt_state(void);
      * clocks are where it left them -- so the next field continues it from
      * stop_pc before any mainline code runs. */
     if (stop_reason == 2) s_rr_beat_caps++; else s_rr_beat_slice++;
+    /* A handler with nowhere to run is ended here rather than carried into the
+     * next field, so this field presents only work the guest finished. */
+    if (!rr_interrupt_slice_enabled()) {
+      rr_suspension_drop();
+      return;
+    }
     s_interrupt_suspended = true;
     s_interrupt_resume_pc = stop_pc;
     s_interrupt_entry_s = entry_s;
@@ -5431,6 +5437,34 @@ static int rr_interrupt_diag(void) {
   if (on < 0)
     on = (getenv("RR_VERBOSE") || getenv("RR_INTERRUPT_DIAG")) ? 1 : 0;
   return on;
+}
+
+/* Retro Roulette: whether a handler may be continued across fields at all.
+ *
+ * The slice exists for titles that cannot finish a handler inside one field --
+ * DKC's sound upload, DKC3's multi-field decompression -- and for those it is
+ * the difference between a running game and a wedge. But a sustained handler is
+ * not free: a field it holds is a field that reaches the picture without the
+ * work that handler was doing. Yoshi's Island's SCROLLS2/SCROLLS3 pair is
+ * written by the V=216 IRQ handler straight into the PPU scroll registers, so a
+ * handler spanning fields leaves the band between its own split points drawing
+ * with a half-updated scroll pair -- the picture lurches vertically, and two
+ * fixed splits on screen give a lower band the content slides through.
+ *
+ * The same mechanism cannot be right for both titles, so it is switchable.
+ * Default stays on: it is what made DKC playable. RR_INTERRUPT_SLICE=0 runs
+ * each handler to completion inside its own field, so the field presents only
+ * work the guest finished. On a title that responds, hnested=/hresume= drop to
+ * zero in the heartbeat, which is the whole experiment.
+ */
+static int s_rr_interrupt_slice = -1;
+
+static int rr_interrupt_slice_enabled(void) {
+  if (s_rr_interrupt_slice < 0) {
+    const char *env = getenv("RR_INTERRUPT_SLICE");
+    s_rr_interrupt_slice = (env && env[0] == '0') ? 0 : 1;
+  }
+  return s_rr_interrupt_slice;
 }
 
 /* Whether an interrupt handler is mid-flight across frames. Reported by the

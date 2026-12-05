@@ -253,6 +253,11 @@ if(BUILD_TESTING)
     # read, so a stranded round looked exactly like a game that ignores input.
     add_test(NAME wario-control-channel
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/wario_control_channel_test.py)
+    # The SNES interrupt slice is what made DKC playable and is also what can put
+    # a half-updated per-line scroll on screen. RR_INTERRUPT_SLICE=0 has to be a
+    # real switch: the emitted C must compile in the order it is written.
+    add_test(NAME interrupt-slice-switch
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/interrupt_slice_switch_test.py)
     # The hosted Super Bomberman 3 module: the intro press must stop on a bound
     # and on arrival, and the stage cell must be rewritten once and only after
     # the title screen. The module is C in the patch script, so it is compiled.
