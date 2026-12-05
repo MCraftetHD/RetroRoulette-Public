@@ -1598,6 +1598,24 @@ def _system_zlib_available() -> bool:
     return False
 
 
+def _console_effects_digest() -> str:
+    """Digest of the embedded effect runtime's contents.
+
+    The staged engine copies scripts/runner_effects_console.c into
+    runner/rr_viewer_effects.c. A stamp built only from revision strings cannot
+    see an edit to that file, so a warm staged tree kept serving the old runtime
+    and a fix to the filters never reached a Genesis build. Folding the contents
+    in makes the stamp honest.
+    """
+    import hashlib
+
+    runtime = pathlib.Path(__file__).resolve().parent / "runner_effects_console.c"
+    try:
+        return hashlib.sha256(runtime.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "<no console effects runtime>"
+
+
 def stage_engine_source(
     engine_root: pathlib.Path,
     staged_engine_root: pathlib.Path,
@@ -1610,6 +1628,7 @@ def stage_engine_source(
         "fill-window-v1",
         "savestate-rewind-gate-v1",
         "audio-ctrl-v1",
+        _console_effects_digest(),
     ]) + "\n"
     if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == expected_stamp:
         return

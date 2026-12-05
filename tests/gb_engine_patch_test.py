@@ -162,8 +162,12 @@ class RevisionTest(unittest.TestCase):
         compiled objects. A patch that adds a cheat list to a binary that was
         compiled without one would be invisible until the game misbehaved.
         """
-        self.assertIn("gb_engine_patch.PATCH_REVISION", BUILD_GB)
-        self.assertEqual(BUILD_GB.count("gb_engine_patch.PATCH_REVISION.encode()"), 2,
+        # EFFECTIVE_PATCH_REVISION, not the bare string: the patch copies
+        # scripts/runner_effects_console.c into the engine tree, so the identity
+        # has to follow that file's contents too. A revision string alone cannot
+        # see an edit to it, and a fix to the filters then never got rebuilt.
+        self.assertIn("gb_engine_patch.EFFECTIVE_PATCH_REVISION", BUILD_GB)
+        self.assertEqual(BUILD_GB.count("gb_engine_patch.EFFECTIVE_PATCH_REVISION.encode()"), 2,
                          "both the cache key and the tree name must carry the patch "
                          "revision, or a patch update reuses stale objects")
 

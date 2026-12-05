@@ -242,6 +242,12 @@ if(BUILD_TESTING)
     # of that, which is exactly how "Ink Splat did nothing" shipped.
     add_test(NAME effects-delivery
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_delivery_test.py)
+    # Every console embeds scripts/runner_effects_console.c and caches the tree
+    # it patched. The cache identity must include that file's contents, or a fix
+    # to the filters is never rebuilt. It did not: the SNES key hashed only the
+    # patch functions, which read the file without containing it.
+    add_test(NAME effects-cache-identity
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_cache_identity_test.py)
     # The hosted Super Bomberman 3 module: the intro press must stop on a bound
     # and on arrival, and the stage cell must be rewritten once and only after
     # the title screen. The module is C in the patch script, so it is compiled.

@@ -7985,6 +7985,18 @@ def _patch_source_digest() -> bytes:
     import inspect
 
     digest = hashlib.sha256()
+    # The embedded effect runtime is a FILE those patch functions read, so its
+    # contents are invisible to getsource(). Without this, editing
+    # runner_effects_console.c left the cache key identical and a warm framework
+    # cache kept serving the old runtime -- so a fix to the filters never
+    # reached a single SNES build.
+    runtime = pathlib.Path(__file__).resolve().parent / "runner_effects_console.c"
+    try:
+        digest.update(runtime.read_bytes())
+    except OSError:
+        digest.update(b"<no console effects runtime>")
+    else:
+        digest.update(b"\0runner_effects_console.c\0")
     for name in sorted(globals()):
         if not name.startswith("patch_framework_"):
             continue
