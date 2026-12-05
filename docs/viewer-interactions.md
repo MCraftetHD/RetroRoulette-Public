@@ -44,6 +44,35 @@ touches a save state, a screenshot or a hash: it is applied after the game has
 composed the frame and before the texture upload, so it cannot change what the
 machine actually ran.
 
+### When a pixel effect does not appear
+
+The effect is applied inside the game's process, so the launcher can only see
+that it wrote the request -- not what the game did with it. Start the game with
+`RR_FX_DEBUG=1` in its environment and the runner reports each step it reached
+on stderr:
+
+```
+[rr_fx] applied seq=1796298083388
+[rr_fx] pixelate/ink armed=1
+[rr_fx] frame() reached w=256
+[rr_fx] stale or missing seq=-1
+```
+
+That separates the three cases that otherwise look identical:
+
+* **no lines at all** -- the build predates the effect runtime, so rebuild it;
+* **`no control file` / `control file unreadable`** -- the runner never learned
+  where `effects-live.cfg` is, or the path does not exist;
+* **`stale or missing seq`** -- the request was read but not accepted, which is
+  what a missing `seq` or an expired `ttl_ms` looks like;
+* **`applied` but no `frame()`** -- the runtime has the effect, but the console's
+  pixel hook is not on the path that uploads the picture. That is a build
+  problem, not a settings problem.
+
+Always rebuild the affected title after an effects change. All three consoles
+key their build caches on the runtime's contents, so a rebuild is what picks a
+new runtime up -- but an old binary stays old until it is rebuilt.
+
 If a reward's card appears but nothing happens in the game, the runner was built
 before the effect runtime existed — the library will offer **UPDATE** on that
 title. Rebuild it and the effect lands.
