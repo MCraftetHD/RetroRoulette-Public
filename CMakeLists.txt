@@ -248,6 +248,11 @@ if(BUILD_TESTING)
     # patch functions, which read the file without containing it.
     add_test(NAME effects-cache-identity
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/effects_cache_identity_test.py)
+    # Wario's Woods walks the game's own scene table with RAM writes, and every
+    # one of them used to be fire-and-forget: the runner's refusal was never
+    # read, so a stranded round looked exactly like a game that ignores input.
+    add_test(NAME wario-control-channel
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/wario_control_channel_test.py)
     # The hosted Super Bomberman 3 module: the intro press must stop on a bound
     # and on arrival, and the stage cell must be rewritten once and only after
     # the title screen. The module is C in the patch script, so it is compiled.

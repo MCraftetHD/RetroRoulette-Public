@@ -4457,8 +4457,8 @@ public:
         connect(&warioStartDelayTimer_, &QTimer::timeout, this, [this] {
             if (!warioHoldActive_ || warioStartPhase_ != 2 || warioTopState_ >= 2 ||
                 startupSocket_.state() != QAbstractSocket::ConnectedState) return;
-            sendCheat("POKE 7B50 00");
-            sendCheat("POKE 6292 17");
+            sendVerifiedCheat("POKE 7B50 00", QStringLiteral("Wario’s Woods round %1").arg(warioExpectedRound_ + 1));
+            sendVerifiedCheat("POKE 6292 17", QStringLiteral("Wario’s Woods round %1").arg(warioExpectedRound_ + 1));
             warioStartPhase_ = 3;
             writeDiagnosticMessage("Wario’s Woods: round-select delay elapsed; poked $7B50=00 and $6292=17");
         });
@@ -4486,6 +4486,33 @@ public:
             startupConnectTimer_.stop();
             runnerConnected_ = true;
             pushLiveAudioToConnectedRunner();
+            /* Ask one question we know the answer to, before any stage depends
+             * on the channel. A socket that connects and then never answers is
+             * indistinguishable from a game that ignores its effects and its
+             * round select, and that is exactly the state these reports
+             * describe: "it starts and is playable, and nothing happens".
+             * Naming the result in the log turns that into one line. */
+            if (stage_ < stages_.size()) {
+                const auto& probeStage = stages_.at(stage_);
+                const QString probeTitle = qs(games_.at(probeStage.gameIndex).title);
+                const int probeId = sendDebugRequest(QJsonObject{{"cmd", "ping"}});
+                cheatRequestCallbacks_.insert(probeId, [probeTitle](const QJsonObject& response) {
+                    if (!response.value("ok").toBool(true)) {
+                        writeDiagnosticMessage(QString("%1: the runner answered the launch probe with an error: %2")
+                            .arg(probeTitle, response.value("err").toString("none")), "launcher", true);
+                        return;
+                    }
+                    writeDiagnosticMessage(QString("%1: runner channel is live (ping ok, frame %2)")
+                        .arg(probeTitle).arg(response.value("frame").toVariant().toString()));
+                });
+                QTimer::singleShot(4000, this, [this, probeId, probeTitle] {
+                    if (!cheatRequestCallbacks_.contains(probeId)) return;
+                    cheatRequestCallbacks_.remove(probeId);
+                    writeDiagnosticMessage(QString("%1: the runner connection opened but never answered a ping; "
+                                                   "stage control cannot work on this build").arg(probeTitle),
+                        "launcher", true);
+                });
+            }
             if (!resumeStatePath_.isEmpty()) {
                 resumeLoadRequestId_ = sendDebugRequest(QJsonObject{{"cmd", "load_state"}, {"path", resumeStatePath_}});
                 statusLabel_->setText("Restoring saved level state…");
@@ -4590,8 +4617,10 @@ public:
             } else if (game.title == "Wario’s Woods" && stage.gameLevel >= 0) {
                 const int level = stage.gameLevel + 1;
                 const QString value = QString::number(stage.gameLevel, 16).rightJustified(2, QChar('0')).toUpper();
-                sendCheat(QString("HOLD 6291 %1").arg(value));
-                sendCheat("POKE 7B50 00");
+                sendVerifiedCheat(QString("HOLD 6291 %1").arg(value),
+                    QStringLiteral("Wario’s Woods round %1").arg(level));
+                sendVerifiedCheat("POKE 7B50 00",
+                    QStringLiteral("Wario’s Woods round %1").arg(level));
                 warioHoldActive_ = true;
                 warioCompletionArmed_ = false;
                 warioTopStatePending_ = false;
@@ -4601,6 +4630,7 @@ public:
                 warioExpectedRound_ = stage.gameLevel;
                 warioClearDetector_.reset(stage.gameLevel);
                 warioStartPhase_ = 0;
+                warioPollStoppedReason_.clear();
                 writeDiagnosticMessage(QString("Wario’s Woods Round %1 ($%2): holding $6291 and watching $0054/$6291/$6292")
                     .arg(level).arg(value));
                 statusLabel_->setText(QString("Wario’s Woods · Round %1 selected; entering by RAM state")
@@ -5673,6 +5703,41 @@ private:
     void sendCheat(const QString& text) {
         sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
     }
+    /* A control write whose reply is actually read.
+     *
+     * sendCheat() is fire-and-forget: the runner answers every cheat with
+     * {ok:true, holds:"..."} or {ok:false, err:"..."}, and nothing looked. That
+     * is how a refused command became a stage that simply did not respond --
+     * the launcher logged that it had sent the write, the runner rejected it,
+     * and the two facts never met. Every command a stage *depends* on goes
+     * through here instead, so a refusal is a diagnostic line naming the
+     * command and the runner's reason, not silence.
+     *
+     * Only for control writes. A periodic hold does not need this much
+     * ceremony, and the caller passes what to log so the line reads like the
+     * stage it belongs to.
+     */
+    void sendVerifiedCheat(const QString& text, const QString& what) {
+        if (startupSocket_.state() != QAbstractSocket::ConnectedState) {
+            writeDiagnosticMessage(QString("%1: %2 not sent; the runner connection is gone").arg(what, text),
+                "launcher", true);
+            return;
+        }
+        const int id = sendDebugRequest(QJsonObject{{"cmd", "cheat"}, {"text", text}});
+        cheatRequestCallbacks_.insert(id, [text, what](const QJsonObject& response) {
+            if (response.value("ok").toBool()) return;
+            writeDiagnosticMessage(QString("%1: the runner refused \"%2\": %3")
+                .arg(what, text, response.value("err").toString("no reason given")),
+                "launcher", true);
+        });
+        /* Four seconds is the same ceiling the cheat console uses; a key that
+         * never replays must not be reported as delivered either. */
+        QTimer::singleShot(4000, this, [this, id, text, what] {
+            if (!cheatRequestCallbacks_.contains(id)) return;
+            cheatRequestCallbacks_.remove(id);
+            writeDiagnosticMessage(QString("%1: no reply for \"%2\"").arg(what, text), "launcher", true);
+        });
+    }
     void clearActiveInvincibilityHolds() {
         if (startupSocket_.state() == QAbstractSocket::ConnectedState && runnerConnected_) {
             for (const auto& cheat : activeInvincibilityHolds_) {
@@ -5799,8 +5864,26 @@ private:
         statusLabel_->setText(reason);
     }
     void pollWarioMode() {
-        if ((!warioHoldActive_ && !warioCompletionArmed_) ||
-            startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) return;
+        if (!warioHoldActive_ && !warioCompletionArmed_) return;
+        if (startupSocket_.state() != QAbstractSocket::ConnectedState || gameSignalTriggered_) {
+            /* This used to be a silent return, which made the two most
+             * expensive cases look identical to "the game is just sitting
+             * there": the round was never selected, or the round loaded and
+             * the clear detector had already been stood down. Say which. */
+            if (warioPollStoppedReason_ != (gameSignalTriggered_ ? "cleared" : "socket")) {
+                warioPollStoppedReason_ = gameSignalTriggered_ ? "cleared" : "socket";
+                writeDiagnosticMessage(gameSignalTriggered_
+                        ? QStringLiteral("Wario’s Woods: round %1 already completed; no longer polling $6291")
+                              .arg(warioExpectedRound_ + 1)
+                        : QStringLiteral("Wario’s Woods: runner connection unavailable; the round cannot be selected"),
+                    "launcher", true);
+                statusLabel_->setText(gameSignalTriggered_
+                    ? QStringLiteral("Wario’s Woods · round %1 complete").arg(warioExpectedRound_ + 1)
+                    : QStringLiteral("Wario’s Woods · runner connection unavailable; round not applied"));
+            }
+            return;
+        }
+        warioPollStoppedReason_.clear();
         // $0054 is the top-level engine state (0 = title/menus, >= 2 = round
         // loading/gameplay), $6291 is the selected/current round, and $6292 is
         // the menu scene. Read $0054 before $6291-$6292 on the same socket.
@@ -6775,15 +6858,15 @@ private:
                     const auto action = rr::advanceWarioStartup(
                         warioStartPhase_, stage.gameLevel, actualRound, sceneByte, warioTopState_);
                     if (action == rr::WarioStartAction::PokeFileSelect) {
-                        sendCheat("POKE 7B50 00");
-                        sendCheat("POKE 6292 04");
+                        sendVerifiedCheat("POKE 7B50 00", QStringLiteral("Wario’s Woods round %1").arg(level));
+                        sendVerifiedCheat("POKE 6292 04", QStringLiteral("Wario’s Woods round %1").arg(level));
                         writeDiagnosticMessage(QString("Wario’s Woods Round %1: menu scene $%2 -> poked $6292=04 (phase 1)")
                             .arg(level).arg(scene));
                         statusLabel_->setText(QString("Wario’s Woods · Round %1 queued through game RAM")
                             .arg(level));
                     } else if (action == rr::WarioStartAction::PokeRoundSelect) {
-                        sendCheat("POKE 7B50 00");
-                        sendCheat("POKE 6292 07");
+                        sendVerifiedCheat("POKE 7B50 00", QStringLiteral("Wario’s Woods round %1").arg(level));
+                        sendVerifiedCheat("POKE 6292 07", QStringLiteral("Wario’s Woods round %1").arg(level));
                         warioStartDelayTimer_.start(1800);
                         writeDiagnosticMessage(QString("Wario’s Woods Round %1: file select ($%2) -> poked $6292=07 (phase 2, 1.8s)")
                             .arg(level).arg(scene));
@@ -6797,7 +6880,7 @@ private:
                             .arg(level));
                     } else if (action == rr::WarioStartAction::ReleaseHoldAndArm) {
                         warioStartDelayTimer_.stop();
-                        sendCheat("UNHOLD 6291");
+                        sendVerifiedCheat("UNHOLD 6291", QStringLiteral("Wario’s Woods round %1").arg(level));
                         warioHoldActive_ = false;
                         warioExpectedRound_ = actualRound;
                         warioClearDetector_.reset(warioExpectedRound_);
@@ -8256,6 +8339,8 @@ private:
     int warioExpectedRound_ = -1;
     int warioStartPhase_ = 0;
     rr::WarioRoundClearDetector warioClearDetector_;
+    // Which reason last stopped the $6291 poll, so the log gets one line per change.
+    QString warioPollStoppedReason_;
     int researchRamReadRequestId_ = 0;
     bool researchRamReadPending_ = false;
     bool researchRamMonitoring_ = false;
