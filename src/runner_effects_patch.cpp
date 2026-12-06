@@ -407,6 +407,50 @@ static uint8_t rr_fx_chaos(uint8_t pad)
 }
 )RR_FX";
 
+/* ── one window name for OBS ───────────────────────────────────────────────
+ *
+ * The NES host has never had this. The other three consoles grew it separately
+ * -- SNES, Genesis and Game Boy each call rr_window_title() from their build
+ * script -- while this runner kept naming its window "NESRecomp - <game>", which
+ * is a different title per cartridge and therefore unmatchable by a single
+ * window-capture source.
+ *
+ * It goes in at the TOP of cyc_sdl.c, not next to the presentation hook. The
+ * title is set in cyc_sdl_main(), which is defined ~180 lines before
+ * present_shot(), so inserting there would use a function declared later --
+ * an implicit declaration, and an error under C23.
+ *
+ * `title` in cyc_sdl_main() is the window's create-time name, derived from the
+ * ROM file's stem. The F3 loop later repaints it with that name plus an FPS
+ * counter, so the base has to be the constant one. That suffix is the only
+ * thing that changes afterwards, and only while the FPS overlay is on, which is
+ * not when anyone is capturing.
+ *
+ * The name is resolved once. The environment is read on the first call and
+ * never again, which is what makes it constant for the life of the process.
+ */
+constexpr std::string_view kCaptureTitle =
+    "/* Retro Roulette: one window name for OBS. Resolved once, so nothing later\n"
+    " * renames the window away from the name a capture source was configured for. */\n"
+    "static const char *rr_capture_title(const char *fallback) {\n"
+    "    static char s_name[160];\n"
+    "    static int s_ready;\n"
+    "    if (!s_ready) {\n"
+    "        const char *base = getenv(\"RR_WINDOW_TITLE\");\n"
+    "        if (!base || !base[0]) base = getenv(\"RR_WINDOW_TITLE_BASE\");\n"
+    "        /* Only a name the launcher actually set is cached. Caching the\n"
+    "         * fallback would freeze the per-cartridge name on the first call. */\n"
+    "        if (!base || !base[0]) return fallback;\n"
+    "        {\n"
+    "            size_t n = 0;\n"
+    "            while (base[n] && n + 1 < sizeof(s_name)) { s_name[n] = base[n]; ++n; }\n"
+    "            s_name[n] = 0;\n"
+    "        }\n"
+    "        s_ready = 1;\n"
+    "    }\n"
+    "    return s_name;\n"
+    "}\n";
+
 } // namespace
 
 std::optional<std::string> patchRunnerEffectsRuntime(std::string_view source) {
@@ -415,6 +459,33 @@ std::optional<std::string> patchRunnerEffectsRuntime(std::string_view source) {
      * exactly once and everything below it can use the runtime. */
     constexpr std::string_view anchor = "static void present_shot(long frame)";
     return insertAtUnique(source, anchor, kRuntime, true);
+}
+
+std::optional<std::string> patchRunnerWindowTitle(std::string_view source) {
+    /* Both halves: put the helper at the top of the file, then wrap the
+     * create-time name with it.
+     *
+     * The helper must come first. `title` is built inside cyc_sdl_main(), which
+     * is defined ~180 lines before present_shot(), so inserting the helper next
+     * to the presentation hook would leave rr_capture_title used before it is
+     * declared -- an implicit declaration, and a hard error under C23. Anchored
+     * on the SDL include, which appears exactly once. */
+    auto withHelper = insertAtUnique(source, "#include <SDL.h>\n",
+                                     kCaptureTitle, false);
+    if (!withHelper) return std::nullopt;
+    constexpr std::string_view anchor =
+        "    snprintf(title, sizeof(title), \"%s\", base);";
+    constexpr std::string_view replacement =
+        "    snprintf(title, sizeof(title), \"%s\", base);\n"
+        "    /* Retro Roulette: every NES cartridge answers to one capture name.\n"
+        "     * Read through a separate buffer: snprintf()ing title from a pointer\n"
+        "     * into title is overlapping source and destination, and shifts it. */\n"
+        "    if (*title) {\n"
+        "        char rr_title_keep[256];\n"
+        "        snprintf(rr_title_keep, sizeof(rr_title_keep), \"%s\", title);\n"
+        "        snprintf(title, sizeof(title), \"%s\", rr_capture_title(rr_title_keep));\n"
+        "    }";
+    return replaceUnique(*withHelper, anchor, replacement);
 }
 
 std::optional<std::string> patchRunnerPixelEffects(std::string_view source) {

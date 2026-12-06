@@ -1182,12 +1182,13 @@ static long rr_fx_frame_counter;
         """    const char *window_title = g_game_spec.display_name && *g_game_spec.display_name
                                    ? g_game_spec.display_name : \"Sega Genesis\";
     /* Retro Roulette: one window name for OBS to capture. Set only when the
-     * launcher asks for it; unset leaves the upstream titles untouched. */
-    {
-        char rr_title_buf[160];
-        window_title = rr_window_title(window_title, rr_title_buf, sizeof(rr_title_buf));
-    }""",
+     * launcher asks for it; unset leaves the upstream titles untouched.
+     *
+     * Resolved once and cached by the runtime, so the caption cannot drift back
+     * to the per-title name later in the run. */
+    window_title = rr_capture_title(window_title);""",
     )
+
 
     # 4. The pad transform. collect_pad_mask is the single place a player's
     #    buttons become a GPAD_* word, so it is the one hook that covers both
@@ -1653,7 +1654,38 @@ def stage_engine_source(
     patch_engine_audio_c(staged_engine_root / "runner" / "audio.c")
     patch_engine_viewer_effects(staged_engine_root)
     patch_engine_cmd_server_c(staged_engine_root / "runner" / "cmd_server.c")
+    host_state = staged_engine_root / "runner" / "host_state.h"
+    if host_state.is_file():
+        patch_engine_host_state_h(host_state)
     stamp_file.write_text(expected_stamp, encoding="utf-8")
+
+
+def patch_engine_host_state_h(host_state_path: pathlib.Path) -> None:
+    """Keep the capture name across a state-save notice.
+
+    host_state.h retitles the window for a "State saved" toast and then puts the
+    title back. What it puts back is ``g_game_spec.display_name`` -- the spec's
+    own name -- not whatever the window was called before. With one capture name
+    configured, that means the name survives the notice's five seconds and is
+    gone afterwards, for the rest of the run. It is the same shape as the SNES
+    in-game launcher restoring its own caption, and it is why the setting could
+    look like it worked on launch and then quietly stop.
+    """
+    text = host_state_path.read_text(encoding="utf-8")
+    anchor_line = ("        if (s_runtime_ui.window) "
+                   "SDL_SetWindowTitle(s_runtime_ui.window,g_game_spec.display_name);")
+    count = text.count(anchor_line)
+    if count != 1:
+        raise RuntimeError(
+            f"Cannot apply {_GENESIS_PATCH_REVISION}: expected one state-save notice "
+            f"restore in {host_state_path}, found {count}")
+    text = text.replace(
+        anchor_line,
+        "        /* Retro Roulette: restore the capture name, not the per-title one. */\n"
+        "        if (s_runtime_ui.window) "
+        "SDL_SetWindowTitle(s_runtime_ui.window,rr_capture_title(g_game_spec.display_name));",
+        1)
+    host_state_path.write_text(text, encoding="utf-8")
 
 
 def main() -> int:

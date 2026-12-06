@@ -259,6 +259,54 @@ const char *rr_window_title(const char *fallback, char *buffer, size_t capacity)
     return base;
 }
 
+/* ── the capture title, held still ─────────────────────────────────────────
+ *
+ * rr_window_title() answers "what should this window be called", and the host
+ * calls it wherever it happens to set a title. That is not enough on its own,
+ * because several hosts set the title more than once: a watchdog or
+ * "State saved" notice replaces it for a few seconds and then puts back a name
+ * of its own, and a title that changes mid-run breaks the capture source that
+ * was configured for it.
+ *
+ * So the name is resolved ONCE, on the first call, and cached. Every later call
+ * returns the same pointer, whatever the caller was about to overwrite it with.
+ * The environment is read at that point and never again, which is what makes the
+ * window name a constant for the life of the process.
+ *
+ * `capacity` doubles as the cache: the first call fills `buffer` and returns it,
+ * so a host can hold the result in its own storage and never see this file's
+ * static. Returning the same pointer every time is what lets a host compare
+ * cheaply, e.g. `if (rr_capture_title(...) != g_window_title)`.
+ */
+static char s_rr_capture_name[160];
+static int s_rr_capture_ready;
+
+const char *rr_capture_title(const char *fallback)
+{
+    if (!s_rr_capture_ready) {
+        const char *base = getenv("RR_WINDOW_TITLE");
+        if (!base || !base[0]) base = getenv("RR_WINDOW_TITLE_BASE");
+        /* Only a name the launcher actually set is cached. Resolving through
+         * rr_window_title() and caching its answer would freeze the FALLBACK --
+         * the per-game name -- on the first call, which is the opposite of what
+         * this is for. With nothing set the host must keep its own title, so the
+         * cache is left unwritten and the fallback simply passes through. */
+        if (base && base[0]) {
+            size_t n = 0;
+            while (base[n] && n + 1 < sizeof(s_rr_capture_name)) {
+                s_rr_capture_name[n] = base[n];
+                ++n;
+            }
+            s_rr_capture_name[n] = 0;
+            s_rr_capture_ready = 1;
+        } else {
+            return fallback;
+        }
+    }
+    return s_rr_capture_name;
+}
+
+
 /* ── the pixel filters ─────────────────────────────────────────────────────
  *
  * Order matters and is deliberate:

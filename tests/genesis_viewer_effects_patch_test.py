@@ -161,7 +161,8 @@ def main() -> int:
               "the presented copy is built only when an effect is live")
         check("rr_fx_frame((uint32_t *)present_src" in body("static void present_frame("),
               "the pixel pass only ever writes the presented copy")
-        check("rr_window_title(" in body("static SDL_Window *create_window("),
+        # rr_capture_title() caches the name so a later restore cannot undo it.
+        check("rr_capture_title(" in body("static SDL_Window *create_window("),
               "the window title goes through the shared helper")
         check("rr_fx_shift(" in body("static uint16_t collect_pad_mask("),
               "the pad transform runs where the pad word is built")

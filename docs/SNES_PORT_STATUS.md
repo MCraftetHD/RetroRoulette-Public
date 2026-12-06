@@ -2038,6 +2038,44 @@ identical, it belongs to the GSU model upstream and Yoshi's Island stays
 importable-but-unqualified until that model is qualified; if it is clean, the
 two behavioural patches above are implicated and get fixed here.
 
+### Yoshi's Island: the vertical-scroll glitch in the Boos fort (2-4)
+
+Reported on Windows: the part of 2-4 where the camera tracks the player
+vertically is disorientating to play. Nothing is corrupt -- the tiles, the
+palette and the split positions are all correct -- but the picture lurches as it
+scrolls, and the lower band slides past the two fixed splits.
+
+The line the game is built on is `SCROLLS2`/`SCROLLS3`. Its scanline handler
+compares the current beam line against those two thresholds and rewrites the
+affine scroll registers (BGnVOFS for the layers it moves) at each one, so the
+top of the screen, the playfield and the bottom band scroll independently. That
+is exactly the mechanism this project patches elsewhere in order to keep a
+handler alive across a field boundary: `patch_framework_interrupt_slice` pauses a
+handler at its field slice and continues it from the same PC on the next field.
+On DKC that is what makes the game playable at all. Here it has a visible cost
+the same code cannot avoid: a handler spanning fields is rasterized by the next
+field *while still holding a half-updated scroll pair*, so the band between its
+two splits is drawn with one value updated and the next not. The result reads as
+a vertical jump during a vertical scroll, and as a band of content moving through
+two splits that do not move.
+
+This is a hypothesis from the code, not a measurement: it predicts that the
+glitch disappears when handlers are not carried across fields, and that the
+heartbeat's `hnested=`/`hresume=` counters fall to zero when it does.
+
+So the behaviour is switchable now, because the same mechanism cannot be right
+for both titles:
+
+```
+RR_INTERRUPT_SLICE=0    # run each handler to completion inside its own field
+```
+
+The default remains on. The experiment is one run of 2-4 with the variable set:
+if the lurch goes, the fix is to enable the opt-out for the titles whose scroll
+is written from a scanline handler rather than to change the slice that DKC
+depends on. `[heartbeat]` reports `hnested=` and `hresume=` for exactly this
+check -- both should stay at zero while the switch is off.
+
 Level randomization and auto advance are still not written. The hook is known
 -- `$7E:021A` is the level index the loader takes, computed by the world map's
 `level_select` at `$17E03E` -- but whether the loader honours a rewritten value,

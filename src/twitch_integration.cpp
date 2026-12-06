@@ -1,6 +1,7 @@
 #include "twitch_integration.hpp"
 
 #include <QDesktopServices>
+#include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -87,6 +88,20 @@ events.addEventListener('alert',ev=>{
     toast(d);
   }catch(_){}
 });
+/* Retro Roulette is closing: hide everything and stop reconnecting.
+   The server is about to go away, so EventSource will error; without the flag
+   the browser would retry against a closed port and, in the meantime, keep the
+   last alert on screen over the stream. */
+events.addEventListener('clear',()=>{
+  clearTimeout(timer);
+  box.classList.remove('show');
+  while(toasts.firstChild)toasts.removeChild(toasts.firstChild);
+});
+events.onerror=()=>{
+  clearTimeout(timer);
+  box.classList.remove('show');
+  while(toasts.firstChild)toasts.removeChild(toasts.firstChild);
+};
 </script></body></html>)HTML";
 
 QByteArray reasonForStatus(int status) {
@@ -230,6 +245,65 @@ void TwitchIntegration::disconnectAccount() {
     existingRewards_.clear(); seenMessageIds_.clear(); seenMessageOrder_.clear(); redemptionRewardIds_.clear();
     emit connectedChanged(false);
     setStatus("Not connected");
+}
+
+void TwitchIntegration::shutDownAtExit() {
+    /* 1. Tell the OBS overlay to clear, and let it.
+     *
+     * The overlay is a browser source: closing the server makes its EventSource
+     * fail, but it reconnects and, until it does, it keeps whatever it was last
+     * showing. So an explicit "clear" event is sent FIRST and the sockets are
+     * flushed before the server goes away. That is the difference between a
+     * scene that goes quiet and a banner that sits on stream after the app has
+     * exited. */
+    const QByteArray bye = "event: clear\ndata: {}\n\n";
+    for (auto it = overlayClients_.begin(); it != overlayClients_.end(); ++it) {
+        if (*it && (*it)->state() == QAbstractSocket::ConnectedState) {
+            (*it)->write(bye);
+            (*it)->flush();
+            (*it)->disconnectFromHost();
+        }
+    }
+    overlayClients_.clear();
+    overlayHeartbeat_.stop();
+    overlayServer_.close();
+    overlayBuffers_.clear();
+
+    /* 2. Take the rewards out of service while nothing is listening.
+     *
+     * Disabling is not deleting: the ids and settings survive, and the next
+     * connect sends is_enabled true again. A redemption that arrives while the
+     * app is closed cannot be fulfilled by anything, so leaving the rewards
+     * live means a viewer pays for nothing.
+     *
+     * Only rewards this app created are touched -- the ids in rewardIdByAction_
+     * are ones it saw returned by Helix -- so a streamer's own rewards are not
+     * affected. The requests are fired without waiting: this runs during
+     * shutdown, and Qt's event loop is about to stop, so the reply is abandoned
+     * on purpose rather than blocking the close. */
+    if (authorized_ && !broadcasterId_.isEmpty()) {
+        for (auto it = rewardIdByAction_.cbegin(); it != rewardIdByAction_.cend(); ++it) {
+            if (it.value().isEmpty()) continue;
+            QUrl url("https://api.twitch.tv/helix/channel_points/custom_rewards");
+            QUrlQuery query;
+            query.addQueryItem("broadcaster_id", broadcasterId_);
+            query.addQueryItem("id", it.value());
+            url.setQuery(query);
+            QNetworkRequest request(url);
+            request.setRawHeader("Authorization", "Bearer " + accessToken_.toUtf8());
+            request.setRawHeader("Client-Id", clientId_.toUtf8());
+            request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+            network_.sendCustomRequest(request, "PATCH", QJsonDocument(QJsonObject{{"is_enabled", false}}).toJson(QJsonDocument::Compact));
+        }
+        /* Give the event loop one turn so the requests reach the socket before
+         * the process tears the network stack down. Bounded: a hung DNS lookup
+         * must not stop the app from closing. */
+        QEventLoop wait;
+        QTimer::singleShot(250, &wait, &QEventLoop::quit);
+        wait.exec();
+    }
+
+    disconnectAccount();
 }
 
 void TwitchIntegration::startAuthorization() {

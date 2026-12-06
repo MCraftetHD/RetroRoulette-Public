@@ -33,7 +33,21 @@ public:
                         const QSet<QString>& bitsActions,
                         const QHash<QString, QString>& titles);
     void disconnectAccount();
-    void completeAction(const QString& redemptionId, const QString& action, bool success);
+    /* Shutdown: stop delivering alerts and take the rewards out of service.
+     *
+     * Called when Retro Roulette is closing. Dropping the connection alone was
+     * not enough -- the OBS browser source keeps its EventSource open and the
+     * widget it loaded keeps painting, so the last alert sat on stream after the
+     * app was gone. This tells every connected overlay to clear itself and then
+     * closes the server, so a scene that is still live shows nothing rather than
+     * a stale banner.
+     *
+     * Rewards are disabled on Twitch too (not deleted): a viewer who redeems one
+     * while the app is closed would otherwise pay Points for an action nothing
+     * can perform. They are re-enabled on the next connect, so this costs the
+     * streamer nothing.
+     */
+    void shutDownAtExit();
 
 signals:
     void statusChanged(const QString& status);

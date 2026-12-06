@@ -66,7 +66,7 @@ def synthetic_host_main() -> str:
       * it is a whole translation unit, so the patched result can be compiled
         rather than only read.
     """
-    return """#include <stdio.h>
+    return r"""#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -105,7 +105,18 @@ unsigned int SDL_GetTicks(void);
 
 static unsigned g_snes_width = 256, g_snes_height = 224;
 static char g_window_title[128];
-struct GameSpec { const char *window_title; const char *display_name; };
+struct GameSpec { const char *window_title; const char *display_name; const char *launcher_title; };
+static char g_window_title[128];
+static char g_launcher_title[160];
+static void *g_window;
+static int HitTestCallback(void *w, void *d, int *x, int *y) {
+  (void)w; (void)d; (void)x; (void)y; return 0;
+}
+static void SDL_SetWindowHitTest(void *w, int (*cb)(void *, void *, int *, int *), void *d) {
+  (void)w; (void)cb; (void)d;
+}
+static void SDL_SetWindowTitle(void *w, const char *t) { (void)w; (void)t; }
+
 static void SetTitles(const struct GameSpec *game) {
   if (game->window_title && game->window_title[0])
     snprintf(g_window_title, sizeof(g_window_title), "%s", game->window_title);
@@ -185,6 +196,35 @@ static void Frame(void) {
     RtlRunFrame(inputs);
 }
 
+/* The desktop entry point. Three patch sites live in these lines and each one
+ * is a distinct window-name statement, so the fixture has to carry all three or
+ * the patch cannot be applied at all:
+ *
+ *   g_window_title    the gameplay window's create-time name
+ *   g_launcher_title  the in-game launcher, a second separately titled window
+ *   SDL_SetWindowTitle  the caption on the window that actually exists
+ */
+static void snesrecomp_desktop_main(void) {
+  int game_window_named = 0, launcher_title_named = 0;
+  const struct GameSpec fixture_game = {0, "Fixture", 0};
+  const struct GameSpec *game = &fixture_game;
+  const char *display_name = game->display_name;
+  const char *game_window_title = 0;
+  const char *game_launcher_title = 0;
+  if (game_window_title && game_window_title[0])
+    snprintf(g_window_title, sizeof(g_window_title), "%s", game_window_title);
+  else
+    snprintf(g_window_title, sizeof(g_window_title), "%s (Recompiled)", display_name);
+  if (game->launcher_title && game->launcher_title[0])
+    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s", game->launcher_title);
+  else
+    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s \xE2\x80\x94 Launcher", game->display_name);
+  void *window = 0;
+  g_window = window;
+  SDL_SetWindowHitTest(window, HitTestCallback, NULL);
+  (void)game_window_named; (void)launcher_title_named;
+}
+
 /* Never called: this fixture is only ever compiled, never linked or run. It
  * exists so the file is a complete translation unit and so the hooks above are
  * genuinely reachable code rather than dead declarations. */
@@ -244,7 +284,9 @@ def main() -> int:
               "the slow-motion factor is inside the presenter's wait")
         check("rr_fx_shift(inputs," in body("Frame"),
               "the pad transform sees the combined input word")
-        check("rr_window_title(" in body("SetTitles"),
+        # The gameplay window resolves its name through rr_capture_title(),
+        # which caches it; the in-game launcher goes through the same helper.
+        check("rr_capture_title(" in body("SetTitles"),
               "the window title goes through the shared helper")
         check("rr_fx_frame(" not in body("WaitUntil"),
               "the pixel pass was not placed in the wrong function")
