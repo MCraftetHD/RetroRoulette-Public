@@ -80,10 +80,24 @@ title. Rebuild it and the effect lands.
 ### One window name for a capture tool
 
 *Settings → Window & overlay → “Give every game window one name for OBS”*.
-Every native game window is then titled `Retro Roulette · <game>`, so OBS needs
-one **Window Capture** source instead of one per console. The game's own title is
-still there, which keeps two builds launched in parallel distinguishable. Off by
-default; it applies to the next game launched.
+
+With it on, every native game window on every console — NES, SNES, Genesis and
+Game Boy — is titled exactly `Retro Roulette`. Exactly, with no per-game suffix:
+OBS matches a **Window Capture** source on the complete window name and has no
+wildcards, so `Retro Roulette · <game>` would still be a different source for
+every cartridge. The launcher's run panel names the game instead.
+
+Set up **one** Window Capture source on `Retro Roulette` and it follows whatever
+you launch. Off by default; it applies to the next game launched.
+
+Two consequences worth knowing:
+
+-   Two game windows open at once — two builds running in parallel — share the
+    name. A capture source picks one of them; there is no way to tell them apart
+    by title, which is the trade the setting makes.
+-   The name is fixed for the life of the game process. It is resolved once at
+    startup and cannot change mid-run, so a source cannot lose the window.
+    Nothing the game or the in-game launcher does afterwards renames it.
 
 **Durations belong to the streamer.** A viewer cannot choose how long an effect
 lasts or how far to rewind — every viewer gets the amount you configured, and no
@@ -106,6 +120,25 @@ Channel Points rewards are created by Retro Roulette, so you do not need to add
 them by hand. If you disable an effect, its reward is simply not created — an
 existing reward with that title is left alone but no longer subscribed, so it
 will not fire.
+
+### What happens when Retro Roulette closes
+
+The alerts stop with the app, on both screens:
+
+-   The OBS overlay is told to clear and the page removes anything it is
+    showing. Without that it kept the last redemption on screen: the browser
+    source outlives Retro Roulette, and losing its event stream does not make a
+    browser stop painting. It also clears if the stream errors, so a crash
+    leaves nothing behind either.
+-   The Channel Points rewards are **disabled** on Twitch. Nothing is listening
+    once the app is gone, so a redemption would charge a viewer for an effect
+    that cannot happen. They are re-enabled by the next **CONNECT & CREATE
+    REWARDS**, so this costs you nothing. Only rewards Retro Roulette created are
+    touched.
+
+This needs Retro Roulette to be closed normally. If the process is killed
+outright there is no chance to disable anything — the overlay still clears
+itself, but a viewer could redeem in the gap.
 
 ## The OBS overlay
 

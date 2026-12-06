@@ -6,7 +6,7 @@ Retro Roulette can create Channel Points rewards for each of its viewer effects 
 
 Resetting restarts the current roulette stage from the beginning without changing the stage or heart count. Rewind restores the current NES game to the closest captured state at or before the requested time; it needs an active native NES runner and enough rewind history, and SNES hosts do not expose this control yet.
 
-Each redemption produces a launcher alert and an alert on the local OBS browser-source overlay. If the requested game action cannot be applied (for example, there is no active run, or Rewind is redeemed during an SNES game), the launcher asks Twitch to cancel the redemption so the Channel Points are refunded.
+Each redemption produces a launcher alert and an alert on the local OBS browser-source overlay. Both stop when Retro Roulette is closed: the overlay is told to clear itself, and the rewards are disabled on Twitch so a redemption cannot be paid for while nothing is running. See [Viewer Interactions](viewer-interactions.md) for what that means on stream. If the requested game action cannot be applied (for example, there is no active run, or Rewind is redeemed during an SNES game), the launcher asks Twitch to cancel the redemption so the Channel Points are refunded.
 
 ## Twitch app setup
 
