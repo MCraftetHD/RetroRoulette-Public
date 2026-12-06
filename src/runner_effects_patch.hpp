@@ -33,6 +33,12 @@
  */
 namespace rr {
 
+/* One window name for a capture tool. The NES host derives its window title
+ * from the ROM file's stem, so every cartridge is a different, unmatchable
+ * name; RR_WINDOW_TITLE replaces it with a constant. This is the console the
+ * setting silently used to skip. */
+std::optional<std::string> patchRunnerWindowTitle(std::string_view source);
+
 /* Pixel filters: heavy pixelation, ink splat, zoom, camera shake. Injected
  * before the frame reaches the texture. */
 std::optional<std::string> patchRunnerPixelEffects(std::string_view source);

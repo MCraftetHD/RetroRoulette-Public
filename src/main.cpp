@@ -1513,7 +1513,7 @@ QString genesisPatchRevision() {
 /* The whole-console NES lever. Per-title NES scoping lives in
  * src/runner_patch_scope.cpp, which carries the same table and the same
  * promise; SNES and Genesis get theirs from scripts/patch_scope.py. */
-inline constexpr int kNesRunnerBuildVersion = 28;
+inline constexpr int kNesRunnerBuildVersion = 29;
 
 QStringList buildPatchIdentities(const rr::Game& game);
 QString patchIdentitiesFor(const rr::Game& game, const QJsonObject& helperResult);
@@ -2786,7 +2786,15 @@ bool prepareRunnerSource(const QString& buildDir, QString& patchedPath, QString&
     // hook to a file without the runtime would produce source that does not
     // compile -- a failure that would surface only in the upstream build.
     const auto fxRuntimePatched = rr::patchRunnerEffectsRuntime(*audioCtrlPatched);
-    const auto fxPixelsPatched = fxRuntimePatched ? rr::patchRunnerPixelEffects(*fxRuntimePatched) : std::nullopt;
+    /* After the runtime, because the title patch calls the helper it defines. */
+    const auto windowTitlePatched = fxRuntimePatched
+        ? rr::patchRunnerWindowTitle(*fxRuntimePatched) : std::nullopt;
+    if (!windowTitlePatched) {
+        error = "The pinned NESRecomp window-title statement did not match the expected source; "
+                "no upstream file was modified.";
+        return false;
+    }
+    const auto fxPixelsPatched = windowTitlePatched ? rr::patchRunnerPixelEffects(*windowTitlePatched) : std::nullopt;
     const auto fxSlowMoPatched = fxPixelsPatched ? rr::patchRunnerSlowMotion(*fxPixelsPatched) : std::nullopt;
     const auto effectsPatched = fxSlowMoPatched ? rr::patchRunnerControllerChaos(*fxSlowMoPatched) : std::nullopt;
     if (!effectsPatched) {
@@ -9226,6 +9234,14 @@ public:
 
     ~MainWindow() override {
         shuttingDown_ = true;
+        /* Also here, not only in closeEvent: an application quit that never
+         * closes the window (a session logout, or a command-line exit) skips
+         * that path entirely, and the alerts would outlive the app. The flag
+         * makes a normal close-then-destroy a single shutdown. */
+        if (!twitchShutDown_) {
+            twitchShutDown_ = true;
+            twitchIntegration_.shutDownAtExit();
+        }
         if (compileManager_) {
             compileManager_->onStateChanged = {};
             compileManager_->onConcurrencyChanged = {};
@@ -9268,6 +9284,16 @@ protected:
         }
         if (activeRun_) {
             activeRun_->forceQuitRun();
+        }
+        /* Closing Retro Roulette must stop the alerts, not just stop listening
+         * for them: the OBS browser source outlives this process, so anything on
+         * screen when the app exits stays on screen. This clears the overlay and
+         * takes the rewards out of service so a viewer cannot redeem an effect
+         * that nothing is left to perform. Guarded so it runs once even if the
+         * window is closed and reopened. */
+        if (!twitchShutDown_) {
+            twitchShutDown_ = true;
+            twitchIntegration_.shutDownAtExit();
         }
         QMainWindow::closeEvent(event);
     }
@@ -9684,9 +9710,9 @@ private:
         auto* unanimousWindowTitle = new QCheckBox("Give every game window one name for OBS");
         unanimousWindowTitle->setChecked(unanimousGameWindowTitle_);
         unanimousWindowTitle->setToolTip(
-            "Every native game window is titled exactly “Retro Roulette”, whatever game is "
-            "running. OBS then needs one window-capture source instead of one per console. "
-            "Applies to the next game launched.");
+            "Every native game window on every console (NES, SNES, Genesis and Game Boy) is "
+            "titled exactly “Retro Roulette”, whatever game is running. OBS then needs one "
+            "window-capture source instead of one per game. Applies to the next game launched.");
         auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
         alwaysOnTop->setChecked(runPanelOnTop_);
         auto* neverOnTop = new QCheckBox("Never keep any window above the game");
@@ -15269,6 +15295,8 @@ private:
      * Off by default: it changes what the window is called, and a player who
      * has never opened OBS should not have that changed underneath them. */
     bool unanimousGameWindowTitle_ = false;
+    /*: Set once when the window closes, so the Twitch shutdown happens once. */
+    bool twitchShutDown_ = false;
     bool runPanelOnTop_ = true;
     /* "Never keep any window above the game". Read through
      * configuredAnyWindowOnTop(), which makes it win over runPanelOnTop_. */

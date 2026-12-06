@@ -10247,6 +10247,9 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
         ' * its own state and scratch buffers static, and needs no build-system\n'
         ' * change: the framework CMake lists this host, not a new translation unit. */\n'
         'static long rr_fx_frame_counter;\n'
+        '/* Retro Roulette: hold the capture name here as well as in the runtime.\n'
+        ' * The helper below is defined by the runtime, but the includes that bring\n'
+        ' * <stdlib.h> for getenv() are the host\'s business -- see rr_capture_title. */\n'
         '/* The runtime cannot pick its own clock: it is included after <time.h>\n'
         ' * has been, so a POSIX feature request inside it is too late. SDL_GetTicks()\n'
         ' * is a plain millisecond count from library init, which is what an effect\n'
@@ -10260,6 +10263,29 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
         ' * framework cache was rebuilt. */\n'
         '#define RR_FX_NOW_MS() ((long long)SDL_GetTicks())\n'
         '#include "rr_viewer_effects.c"\n',
+    )
+
+    # Nail the name onto the window once it exists.
+    #
+    # Setting g_window_title is not the same as setting the window's title: the
+    # window is created from that string, but the SDL backend and the in-game
+    # launcher both own the caption afterwards, and the launcher puts its own
+    # back when it closes. A capture source matches the live caption, so the
+    # constant name has to be re-applied to the real window rather than trusted
+    # to survive in a buffer. `window` is assigned by the create call just above
+    # and is the only SDL_Window this host makes.
+    replace_once(
+        "  g_window = window;\n  SDL_SetWindowHitTest(window, HitTestCallback, NULL);",
+        "  g_window = window;\n"
+        "  /* Retro Roulette: hold the capture name on the real window, not just in\n"
+        "   * the buffer it was created from -- the launcher restores its own\n"
+        "   * caption when it closes. No-op unless the launcher set a name. */\n"
+        "  {\n"
+        "    const char *rr_cap = rr_capture_title(g_window_title);\n"
+        "    if (rr_cap && rr_cap != g_window_title)\n"
+        "      SDL_SetWindowTitle(window, rr_cap);\n"
+        "  }\n"
+        "  SDL_SetWindowHitTest(window, HitTestCallback, NULL);",
     )
 
     replace_once(
@@ -10300,9 +10326,15 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
 
     # The window title. OBS matches a capture source by title, and each runner
     # names its window differently; RR_WINDOW_TITLE gives every console the same
-    # window name to capture on. Applied here because this is the statement
-    # that sets the title from the game's own header, and the branch below it is
-    # the "(Recompiled)" fallback.
+    # window name to capture on.
+    #
+    # Two settings, because the host has two titles and for a long time only one
+    # of them was renamed. `g_window_title` is what the gameplay window is
+    # created with; `g_launcher_title` is the in-game launcher, which is a
+    # separate window created by recomp_launcher_run_window(). Renaming only the
+    # first left the second still reading "<game> — Launcher", so a capture
+    # source locked to the constant name lost the picture whenever the in-game
+    # launcher was open -- which is exactly when a streamer opens it.
     replace_once(
         """  if (game->window_title && game->window_title[0])
     snprintf(g_window_title, sizeof(g_window_title), \"%s\", game->window_title);
@@ -10313,13 +10345,41 @@ def patch_framework_viewer_effects(framework: pathlib.Path) -> None:
   else
     snprintf(g_window_title, sizeof(g_window_title), \"%s (Recompiled)\", game->display_name);
   /* Retro Roulette: one window name for OBS to capture. Set only when the
-   * launcher asks for it; unset leaves the upstream titles untouched. */
+   * launcher asks for it; unset leaves the upstream titles untouched.
+   *
+   * Resolved once and cached, so nothing later in the run can rename the
+   * window away from the name a capture source was configured for. */
   {
-    char rr_title_buf[160];
-    const char *rr_title = rr_window_title(g_window_title, rr_title_buf,
-                                           sizeof(rr_title_buf));
-    if (rr_title != g_window_title)
+    const char *rr_title = rr_capture_title(g_window_title);
+    if (rr_title && rr_title != g_window_title)
       snprintf(g_window_title, sizeof(g_window_title), \"%s\", rr_title);
+  }""",
+    )
+
+    # The in-game launcher is a second, separately titled window. Same rule, same
+    # helper, so both windows answer to the one capture name.
+    replace_once(
+        """  if (game->launcher_title && game->launcher_title[0])
+    snprintf(g_launcher_title, sizeof(g_launcher_title), \"%s\", game->launcher_title);
+  else
+    snprintf(g_launcher_title, sizeof(g_launcher_title), \"%s \\xE2\\x80\\x94 Launcher\", game->display_name);""",
+        """  if (game->launcher_title && game->launcher_title[0])
+    snprintf(g_launcher_title, sizeof(g_launcher_title), \"%s\", game->launcher_title);
+  else
+    snprintf(g_launcher_title, sizeof(g_launcher_title), \"%s \\xE2\\x80\\x94 Launcher\", game->display_name);
+  /* Retro Roulette: the in-game launcher is its own window and needs the same
+   * name, or a capture source loses the picture while it is open. */
+  {
+    /* Seen through a separate pointer on purpose: passing g_launcher_title as
+     * its own fallback and then snprintf()ing it from the result would overlap
+     * source and destination, which is undefined and shifts the text. */
+    char rr_launcher_keep[160];
+    snprintf(rr_launcher_keep, sizeof(rr_launcher_keep), \"%s\", g_launcher_title);
+    {
+      const char *rr_title = rr_capture_title(rr_launcher_keep);
+      if (rr_title != rr_launcher_keep)
+        snprintf(g_launcher_title, sizeof(g_launcher_title), \"%s\", rr_title);
+    }
   }""",
     )
 
