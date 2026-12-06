@@ -325,11 +325,7 @@ The complete attribution, license names, and links are in [docs/CREDITS.md](docs
 
 ## AI disclosure
 
-Parts of Retro Roulette’s code, tests, and documentation were written or edited with **AI-assisted development tools** (including DeepSeek models through the DeepSeek Harness). AI assistance was used for implementation, refactoring, test generation, code review, research summaries, and documentation drafting. Maintainers remain responsible for the result: changes are built and tested before release, and uncertain behavior is called out in the docs rather than presented as verified.
-
-The shipped application **does not contain an AI feature and does not send gameplay, ROMs, saves, or telemetry to an AI service**. AI tools were used during development, not at runtime.
-
-Read the full [AI disclosure](docs/AI_DISCLOSURE.md) for scope, limitations, and how to report an AI-introduced problem.
+Parts of Retro Roulette’s code, tests, and documentation were written or edited with **AI-assisted development tools**. AI assistance was used for implementation, refactoring, test generation, code review, research summaries, and documentation drafting. Maintainers remain responsible for the result: changes are built and tested before release, and uncertain behavior is called out in the docs rather than presented as verified.
 
 ---
 
@@ -341,18 +337,5 @@ Retro Roulette’s own source code does **not yet declare a license** in this re
 
 ## ROMs are not part of this repository
 
-No cartridge image is committed or shipped. The `roms/` directory is local-only and ignored by git; it keeps development dumps in a console/bucket layout:
+Import your own exact dumps through **ADD ROMS** or **SCAN FOLDER**; the launcher verifies each image against the hash catalog before accepting it. Public builds and packages of RetroRoulette will not distribute copyrighted ROM images.
 
-```text
-roms/
-├── nes/catalog/        nes/candidates/
-├── snes/catalog/       snes/candidates/
-├── genesis/catalog/    genesis/candidates/
-└── gb/catalog/         gb/candidates/
-```
-
-`catalog/` mirrors the exact hashes in `src/rom_catalog.cpp`; `candidates/` holds alternatives, work-in-progress dumps, and removed entries. The folder is **not** part of a commit, source ZIP, or release. See [roms/README.md](roms/README.md).
-
-Import your own exact dumps through **ADD ROMS** or **SCAN FOLDER**; the launcher verifies each image against the hash catalog before accepting it. Public builds and packages must not distribute copyrighted ROM images.
-
-If you publish a fork, read [Publishing without shipping ROMs](docs/PUBLISHING.md) first: a `.gitignore` only protects new commits, not ROM blobs that are already in the Git history.
