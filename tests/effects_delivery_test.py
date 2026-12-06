@@ -127,8 +127,13 @@ def main() -> int:
     check("graphics/unanimousGameWindowTitle" in function_body(code, "void openGeneralSettings("),
           "the option persists across launches")
     check('getenv("RR_WINDOW_TITLE")' in runtime, "the runtime reads the window title")
+    # SNES resolves the name through rr_capture_title(), which caches it so a
+    # later rename cannot break a capture source mid-run; the other two still
+    # call rr_window_title() directly. Either satisfies "goes through the shared
+    # helper", so match the helper rather than one function's name.
     for name, text in (("SNES", snes), ("Genesis", genesis), ("GB", gb)):
-        check("rr_window_title(" in text, f"{name}: the window title goes through the shared helper")
+        check("rr_window_title(" in text or "rr_capture_title(" in text,
+              f"{name}: the window title goes through the shared helper")
 
     # The value must be one name for every game. A per-game suffix defeats the
     # only thing the option exists for: OBS matches a capture source on the whole

@@ -258,6 +258,11 @@ if(BUILD_TESTING)
     # real switch: the emitted C must compile in the order it is written.
     add_test(NAME interrupt-slice-switch
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/interrupt_slice_switch_test.py)
+    # The OBS capture name is one setting the user reported as not working, and
+    # it is spread across four console build paths with no shared place a mistake
+    # would show up. This covers all four, and the alert shutdown.
+    add_test(NAME capture-name
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/capture_name_test.py)
     # The hosted Super Bomberman 3 module: the intro press must stop on a bound
     # and on arrival, and the stage cell must be rewritten once and only after
     # the title screen. The module is C in the patch script, so it is compiled.
