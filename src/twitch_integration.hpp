@@ -48,6 +48,10 @@ public:
      * streamer nothing.
      */
     void shutDownAtExit();
+    /* Finish a viewer redemption: FULFILLED when the effect ran, CANCELED
+     * (which refunds the points) when it could not be applied. Safe to call
+     * with an empty redemption id or while disconnected; it then does nothing. */
+    void completeAction(const QString& redemptionId, const QString& action, bool success);
 
 signals:
     void statusChanged(const QString& status);

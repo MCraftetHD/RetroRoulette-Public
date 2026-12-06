@@ -11,14 +11,14 @@ So this test checks, without needing gbcllr or a compiler:
 
   * every title in the build table exists in the C++ catalogue, with the same
     SHA-1, size and console;
-  * the SHA-256 recorded for each title matches the actual checked-in cartridge,
+  * the SHA-256 recorded for each title matches the local cartridge, when present,
     so the two fingerprints agree about which file is meant;
   * no profile name is one of gbcllr's qualified profiles, which would demand
     game-specific DX assets the build helper cannot produce;
   * the title list is stable, and each entry is complete.
 
-The ROM files are in ROMs/finished/gb/. If they are absent (a source checkout
-without them) the hash checks are skipped rather than failed.
+The ROM files are local-only in roms/gb/catalog/ (see roms/README.md). If they
+are absent (a public checkout) the hash checks are skipped rather than failed.
 """
 
 from __future__ import annotations
@@ -95,12 +95,12 @@ def sha1_of(path: pathlib.Path) -> str:
 
 
 def find_rom(title: str, size: int) -> pathlib.Path | None:
-    """Locate a checked-in cartridge by content, not by filename.
+    """Locate a local cartridge by content, not by filename.
 
     Filenames carry region tags the catalogue title does not, and the whole
     point of hashing is that the name does not matter.
     """
-    for path in sorted((ROOT / "ROMs" / "finished" / "gb").glob("*.gb")):
+    for path in sorted((ROOT / "roms" / "gb" / "catalog").glob("*.gb")):
         if path.stat().st_size != size:
             continue
         if sha1_of(path) == find_rom.sha1_by_title.get(title):
@@ -150,9 +150,9 @@ def main() -> int:
         check(entry["year"] >= 1980, f"{entry['title']}: implausible year")
 
     # The two fingerprints must agree about which file is meant.
-    rom_dir = ROOT / "ROMs" / "finished" / "gb"
+    rom_dir = ROOT / "roms" / "gb" / "catalog"
     if not rom_dir.is_dir() or not any(rom_dir.glob("*.gb")):
-        print("game_build_test: no checked-in GB ROMs; hash agreement skipped")
+        print("game_build_test: no local GB dumps; hash agreement skipped")
     else:
         for title, spec in titles.items():
             entry = by_title.get(title)
@@ -160,7 +160,7 @@ def main() -> int:
                 continue
             rom = find_rom(title, entry["size"])
             if rom is None:
-                FAILURES.append(f"{title}: no checked-in cartridge matches SHA-1 {entry['sha1']}")
+                FAILURES.append(f"{title}: no local cartridge matches SHA-1 {entry['sha1']}")
                 continue
             actual = hashlib.sha256(rom.read_bytes()).hexdigest()
             check(actual == spec["sha256"],

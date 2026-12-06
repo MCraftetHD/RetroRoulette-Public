@@ -1,3 +1,4 @@
+# Build output
 build/
 build-all/
 build-win64/
@@ -10,18 +11,36 @@ dist-win64/
 scripts/log.*
 opencode.json
 verbose_build.sh
-roms/
-NES_ROMs/
+
+# Local game dumps. These are NEVER committed and NEVER shipped.
+#
+# The launcher accepts an exact, hash-verified cartridge image that the player
+# supplies; no copyrighted ROM may be part of this repository, a source ZIP or
+# a release. `roms/` is therefore local-only. Only the structure README is
+# tracked so a fresh clone explains where dumps belong.
+/roms/*
+!/roms/README.md
+
+# Defensive: a dump dropped anywhere else in the tree stays out of git too.
+# (`*.md` cannot be listed here: it is also Markdown. Genesis dumps live under
+# roms/, which is covered above.)
 *.nes
-!ROMs/
-!ROMs/**
-!ROMs/**/*.nes
 *.unf
 *.unif
 *.fds
-*.qd
+*.sfc
+*.smc
+*.gb
+*.gbc
 *.sav
 *.state
+
+# Local archives and scratch work
+*.zip
+/buildrun.txt
+/.scratch/
+/.perf-logs/
+
 *.user
 .idea/
 .vscode/

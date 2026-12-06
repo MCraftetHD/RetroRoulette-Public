@@ -1,10 +1,10 @@
 # Building Retro Roulette
 
-This guide covers source builds for Linux and Windows, Linux-to-Windows cross-builds, packaging, and development tests. Public releases must not distribute the private test ROM files in the development checkout.
+This guide covers source builds for Linux and Windows, Linux-to-Windows cross-builds, packaging, and development tests. Public releases must not distribute the local dumps kept under `roms/` (see [roms/README.md](../roms/README.md)); that directory is git-ignored and never part of a build.
 
 ## Fast path: build on your current OS
 
-Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`), and Python 3.11+ for native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
+Requirements: Git with submodule support, CMake 3.21+, a C++17 toolchain, Qt 6.2+ (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`, `Concurrent`), and Python 3.11+ for native game runners. Initialize the NESRecomp submodule and run the all-in-one builder:
 
 ```sh
 git clone --recurse-submodules https://github.com/MCraftetHD/retro-roulette.git
@@ -57,7 +57,7 @@ py -3 scripts/build.py --init-submodules
 py -3 scripts/build.py --qt-root 'C:/Qt/6.8.3/msvc2022_64' --package-dir release
 ```
 
-For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The runnable deployed launcher is under `build-all/windows-native/dist/bin/retro-roulette.exe` (and raw build output under `build-all/windows-native/`). Pass `--no-deploy` to skip `windeployqt` staging. See the [Windows Guide](WINDOWS_GUIDE.md) for manual CMake steps, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
+For native Windows builds, install Visual Studio 2022 or Build Tools with **Desktop development with C++**, the Windows SDK, Git, CMake 3.21+, Python 3.11+, and Qt 6 MSVC 2022 x64 with the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`, and `Concurrent` modules. The runnable deployed launcher is under `build-all/windows-native/dist/bin/retro-roulette.exe` (and raw build output under `build-all/windows-native/`). Pass `--no-deploy` to skip `windeployqt` staging. See the [Windows Guide](WINDOWS_GUIDE.md) for manual CMake steps, compiling native game runners, and troubleshooting. Do not mix MSVC with a MinGW Qt kit.
 
 ## Linux-to-Windows cross-build
 

@@ -11,7 +11,7 @@ Super FX matters for this project: the runner emulates the GSU, but the
 framework has only qualified Star Fox on that cartridge type, so the report
 says so rather than letting a build fail thirty steps later.
 
-    python3 scripts/snes_rom_report.py "ROMs/finished/snes/Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc"
+    python3 scripts/snes_rom_report.py "roms/snes/catalog/Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc"
 
 Run from the repository root; the path is taken as given.
 """

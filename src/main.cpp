@@ -48,6 +48,7 @@
 #include <QFontDatabase>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHash>
 #include <QHeaderView>
 #include <QImage>
 #include <QInputDialog>
@@ -75,6 +76,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QProgressBar>
+#include <QProgressDialog>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -101,6 +103,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QUrl>
+#include <QWheelEvent>
 #include <QCloseEvent>
 #include <QElapsedTimer>
 #include <QGuiApplication>
@@ -111,6 +114,7 @@
 #include <QHostAddress>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QtConcurrent>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -124,10 +128,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <iterator>
@@ -179,6 +185,63 @@ void writeDiagnosticMessage(const QString& message, const char* channel = "launc
     if (!bytes.endsWith('\n')) bytes.append('\n');
     writeDiagnosticOutput(bytes, channel, errorStream);
 }
+
+/* Timing lines are useful when diagnosing a slow launch, but they are noise in
+ * a normal support log. The Advanced page owns this switch. */
+bool performanceDiagnosticsEnabled() {
+    return QSettings().value("diagnostics/performanceLog", true).toBool();
+}
+
+/* Freeze or thaw the whole native game process.
+ *
+ * The NES and Genesis runners have a TCP pause command. The SNES host and
+ * gbcllr do not, and a runner whose debug bridge failed to connect has no
+ * command channel either. Suspending the process is the one mechanism that
+ * works for every console: it stops the guest, its audio thread and every
+ * other thread it owns without needing cooperation from the engine. */
+bool setNativeProcessSuspended(qint64 pid, bool suspended, QString& error) {
+    if (pid <= 0) {
+        error = QStringLiteral("The game process is not running.");
+        return false;
+    }
+#ifdef Q_OS_WIN
+#ifndef PROCESS_SUSPEND_RESUME
+#define PROCESS_SUSPEND_RESUME 0x0800
+#endif
+    using NtProcessControl = LONG (NTAPI *)(HANDLE);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto control = ntdll
+        ? reinterpret_cast<NtProcessControl>(
+              GetProcAddress(ntdll, suspended ? "NtSuspendProcess" : "NtResumeProcess"))
+        : nullptr;
+    if (!control) {
+        error = QStringLiteral("This Windows version does not expose process suspension.");
+        return false;
+    }
+    HANDLE handle = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, static_cast<DWORD>(pid));
+    if (!handle) {
+        error = QStringLiteral("Could not open the game process (Windows error %1).").arg(GetLastError());
+        return false;
+    }
+    const LONG status = control(handle);
+    CloseHandle(handle);
+    if (status != 0) {
+        error = QStringLiteral("Could not %1 the game process (NT status %2).")
+                    .arg(suspended ? QStringLiteral("pause") : QStringLiteral("resume"))
+                    .arg(status);
+        return false;
+    }
+#else
+    if (::kill(static_cast<pid_t>(pid), suspended ? SIGSTOP : SIGCONT) != 0) {
+        error = QStringLiteral("Could not %1 the game process: %2")
+                    .arg(suspended ? QStringLiteral("pause") : QStringLiteral("resume"),
+                         QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+#endif
+    return true;
+}
+
 void diagnosticQtMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& message) {
     QByteArray bytes = qFormatLogMessage(type, context, message).toLocal8Bit();
     if (!bytes.endsWith('\n')) bytes.append('\n');
@@ -1465,7 +1528,26 @@ HWND findProcessMainWindow(DWORD pid) {
 #endif
 
 struct RomHashes { std::uint64_t bytes; QString sha1; QString sha256; std::uint32_t crc32 = 0; };
-std::optional<RomHashes> hashRomFile(const QString& path) {
+/* Hashing is the launcher's only CPU-heavy file work and the same cartridge is
+ * asked for its hashes from several places: once while loading the library,
+ * again every time the table is rebuilt to match the catalog's CRC-only
+ * entries, once before a native build, and once in a support report. A 4 MiB
+ * SNES image is three digest passes over the whole file, so doing that work
+ * twice per table refresh is visible.
+ *
+ * The cache is keyed by absolute path and invalidated by size plus mtime, so a
+ * replaced ROM is hashed again on the next look. It is in memory only: a
+ * persisted cache would let a tampered image keep its old "verified" hashes,
+ * and this project's whole import story is that the bytes are checked. */
+struct RomHashCacheEntry {
+    qint64 size = -1;
+    qint64 mtimeMs = 0;
+    RomHashes hashes;
+};
+QMutex romHashCacheMutex;
+QHash<QString, RomHashCacheEntry> romHashCache;
+
+std::optional<RomHashes> hashRomFileUncached(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
     const auto bytes = static_cast<std::uint64_t>(file.size());
@@ -1481,6 +1563,87 @@ std::optional<RomHashes> hashRomFile(const QString& path) {
                                 static_cast<std::size_t>(chunk.size()));
     }
     return RomHashes{bytes, QString::fromLatin1(sha1.result().toHex()), QString::fromLatin1(sha256.result().toHex()), crc32};
+}
+std::optional<RomHashes> hashRomFile(const QString& path) {
+    if (path.isEmpty()) return std::nullopt;
+    const QFileInfo info(path);
+    if (!info.isFile()) return std::nullopt;
+    const QString key = info.absoluteFilePath();
+    const qint64 size = info.size();
+    const qint64 mtimeMs = info.lastModified().toMSecsSinceEpoch();
+    {
+        QMutexLocker locker(&romHashCacheMutex);
+        const auto found = romHashCache.constFind(key);
+        if (found != romHashCache.constEnd() && found->size == size && found->mtimeMs == mtimeMs)
+            return found->hashes;
+    }
+    const std::optional<RomHashes> hashes = hashRomFileUncached(path);
+    if (!hashes) return std::nullopt;
+    {
+        QMutexLocker locker(&romHashCacheMutex);
+        romHashCache.insert(key, RomHashCacheEntry{size, mtimeMs, *hashes});
+    }
+    return hashes;
+}
+/* One cartridge on its way into the library. Import runs on the thread pool,
+ * so this carries everything the UI thread needs afterwards; nothing in here
+ * touches widgets. */
+struct RomImportOutcome {
+    QString sourcePath;
+    QString failure;
+    QString id;
+    QString destinationPath;
+    RomHashes hashes{};
+    const rr::SupportedRom* catalog = nullptr;
+    bool ok = false;
+};
+RomImportOutcome importRomFile(const QString& path, const QString& romDirectory) {
+    RomImportOutcome outcome;
+    outcome.sourcePath = path;
+    const QFileInfo source(path);
+    const auto hashes = hashRomFile(path);
+    if (!hashes) {
+        outcome.failure = source.fileName() + ": cannot read file";
+        return outcome;
+    }
+    const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
+    if (!catalog) {
+        if (hashes->bytes == 0x80000u && hashes->crc32 == 0x6382B2C5u) {
+            outcome.failure = QString("%1: Sonic 1 REV01 (CRC32 6382B2C5) is not supported by SonicTheHedgehogRecomp; import Sonic & Knuckles + Sonic 1 (CRC32 E01F6ED5) instead")
+                .arg(source.fileName());
+        } else if (hashes->bytes == 0x100000u && hashes->crc32 == 0x24AB4C3Au) {
+            outcome.failure = QString("%1: Sonic 2 REV00 (CRC32 24AB4C3A) is not supported by SonicTheHedgehog2Recomp; import Knuckles in Sonic 2 (CRC32 2AC1E7C6) instead")
+                .arg(source.fileName());
+        } else {
+            outcome.failure = QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
+                .arg(source.fileName(), hashes->sha1,
+                     QString("%1").arg(hashes->crc32, 8, 16, QChar('0')).toUpper());
+        }
+        return outcome;
+    }
+    const QString id = hashes->sha256.left(16);
+    const QString destination = romDirectory + "/" + id + "." + source.suffix();
+    if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
+        if (!QFile::copy(path, destination) && !QFile::exists(destination)) {
+            outcome.failure = source.fileName() + ": could not copy into app data";
+            return outcome;
+        }
+    }
+    /* The bytes just written are the bytes that were hashed, so seed the cache
+     * for the copy: the table refresh that follows the import would otherwise
+     * read every new cartridge a second time. */
+    const QFileInfo destinationInfo(destination);
+    if (destinationInfo.isFile()) {
+        QMutexLocker locker(&romHashCacheMutex);
+        romHashCache.insert(destinationInfo.absoluteFilePath(),
+            RomHashCacheEntry{destinationInfo.size(), destinationInfo.lastModified().toMSecsSinceEpoch(), *hashes});
+    }
+    outcome.ok = true;
+    outcome.id = id;
+    outcome.destinationPath = destination;
+    outcome.hashes = *hashes;
+    outcome.catalog = catalog;
+    return outcome;
 }
 QString snesPatchRevision() {
 #ifdef RR_SNES_PATCH_REVISION
@@ -1579,10 +1742,11 @@ PatchDescription& patchDescription(const QString& console) {
     if (found != cache.end()) return found->second;
     PatchDescription& description = cache[console];
 
+    QElapsedTimer describeTimer;
+    describeTimer.start();
     const QString script = supportRoot() + (console == "SNES"
         ? "/scripts/build_snes.py" : "/scripts/build_genesis.py");
-    const QString python = patchDescriptionPython();
-    if (python.isEmpty() || !QFileInfo::exists(script)) return description;
+    if (!QFileInfo::exists(script)) return description;
 
     QStringList arguments{script, "--describe"};
     if (console == "SNES") {
@@ -1601,25 +1765,76 @@ PatchDescription& patchDescription(const QString& console) {
                       << (title + QLatin1Char('=') + genesisEngineRefFor(title));
         }
     }
-    /* This runs on the UI thread, so it must never block on a hung child.
-     * `--describe` imports the helper and reads its own source: tens of
-     * milliseconds, and it does not touch a ROM. A helper that somehow does not
-     * finish in a second and a half is treated as "no information" and the
-     * caller falls back to the console-wide revision, which is the old
-     * behaviour. */
-    QProcess process;
-    process.setProcessChannelMode(QProcess::SeparateChannels);
-    process.start(python, arguments);
-    if (!process.waitForStarted(5000)) return description;
-    if (!process.waitForFinished(1500)) {
-        process.kill();
-        process.waitForFinished(500);
-        return description;
+    /* `--describe` imports the helper and reads its own source: ~180 ms on the
+     * UI thread for the two consoles, on every launch, for data that only
+     * changes when the helper or patch_scope.py changes. Cache the helper's
+     * own JSON under app data, keyed by the *content* of both scripts and the
+     * exact arguments, so editing a patch misses the cache immediately and a
+     * stale fingerprint can never make a binary look current. */
+    auto readScriptBytes = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    QCryptographicHash cacheKey(QCryptographicHash::Sha256);
+    cacheKey.addData("retro-roulette-patch-description-v1");
+    cacheKey.addData(script.toUtf8());
+    cacheKey.addData(readScriptBytes(script));
+    const QString scopeScript = supportRoot() + "/scripts/patch_scope.py";
+    cacheKey.addData(scopeScript.toUtf8());
+    cacheKey.addData(readScriptBytes(scopeScript));
+    for (const QString& argument : arguments) {
+        cacheKey.addData(QByteArray(1, '\0'));
+        cacheKey.addData(argument.toUtf8());
     }
-    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-        return description;
-    const QJsonObject payload =
-        QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+    const QString cacheDirectory = appDataRoot() + "/patch-description-cache";
+    const QString cachePath = cacheDirectory + "/"
+        + QString::fromLatin1(cacheKey.result().toHex()) + ".json";
+
+    QJsonObject payload;
+    bool fromCache = false;
+    QFile cachedFile(cachePath);
+    if (cachedFile.open(QIODevice::ReadOnly)) {
+        const QJsonObject cached = QJsonDocument::fromJson(cachedFile.readAll()).object();
+        if (!cached.value("games").toObject().isEmpty()) {
+            payload = cached;
+            fromCache = true;
+        }
+    }
+    if (!fromCache) {
+        const QString python = patchDescriptionPython();
+        if (python.isEmpty()) return description;
+        /* This runs on the UI thread, so it must never block on a hung child.
+         * A helper that does not finish in a second and a half is treated as
+         * "no information" and the caller falls back to the console-wide
+         * revision, which is the old behaviour. */
+        QProcess process;
+        process.setProcessChannelMode(QProcess::SeparateChannels);
+        process.start(python, arguments);
+        if (!process.waitForStarted(5000)) return description;
+        if (!process.waitForFinished(1500)) {
+            process.kill();
+            process.waitForFinished(500);
+            return description;
+        }
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
+            return description;
+        payload = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        if (payload.value("games").toObject().isEmpty()) return description;
+        if (QDir().mkpath(cacheDirectory)) {
+            QSaveFile cacheFile(cachePath);
+            if (cacheFile.open(QIODevice::WriteOnly)) {
+                cacheFile.write(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                if (cacheFile.commit()) {
+                    /* One small file per helper/scope revision; keep a handful
+                     * so an edit-test-edit cycle does not accumulate them. */
+                    const QFileInfoList old = QDir(cacheDirectory).entryInfoList(
+                        {QStringLiteral("*.json")}, QDir::Files, QDir::Time);
+                    for (int index = 8; index < old.size(); ++index)
+                        QFile::remove(old.at(index).absoluteFilePath());
+                }
+            }
+        }
+    }
     const QJsonObject games = payload.value("games").toObject();
     if (games.isEmpty()) return description;
     // Copies, not two temporaries: `payload.value(...).toArray()` returns a
@@ -1639,6 +1854,15 @@ PatchDescription& patchDescription(const QString& console) {
             identities[patch.key()] = patch.value().toString();
     }
     description.available = !description.fingerprints.empty();
+    if (performanceDiagnosticsEnabled()) {
+        writeDiagnosticMessage(
+            QString("Patch description (%1): %2 title(s) in %3 ms%4")
+                .arg(console)
+                .arg(description.fingerprints.size())
+                .arg(describeTimer.elapsed())
+                .arg(fromCache ? QStringLiteral(" (cached)") : QString()),
+            "performance");
+    }
     return description;
 }
 
@@ -3756,6 +3980,30 @@ void styleCompactNumber(QSpinBox* spin, int width, int fontSize) {
     spin->setFixedWidth(width);
     spin->setStyleSheet(spin->styleSheet() + QString(" QSpinBox{padding:3px;font-size:%1px;font-weight:700;} QSpinBox::up-button,QSpinBox::down-button{width:14px;}").arg(fontSize));
 }
+
+/* A number field that only accepts the wheel once it has keyboard focus.
+ *
+ * A plain QSpinBox changes its value when the pointer happens to scroll over
+ * it, even while another control is being used. The settings pages are long
+ * and scrollable, so merely moving through them could silently change a run
+ * rule. Requiring focus keeps wheel scrolling as navigation and leaves the
+ * arrows, keyboard and click-to-edit paths untouched. */
+class WheelSafeSpinBox final : public QSpinBox {
+public:
+    explicit WheelSafeSpinBox(QWidget* parent = nullptr) : QSpinBox(parent) {
+        /* StrongFocus means click and Tab, never the wheel. */
+        setFocusPolicy(Qt::StrongFocus);
+    }
+
+protected:
+    void wheelEvent(QWheelEvent* event) override {
+        if (!hasFocus()) {
+            event->ignore();
+            return;
+        }
+        QSpinBox::wheelEvent(event);
+    }
+};
 enum class RunMode { ClassicHearts = 0, SoftcoreMedals = 1 };
 
 /* A heart at unit scale: two lobes and a point, drawn in a 1x1 box so the row
@@ -3953,9 +4201,14 @@ public:
         runWonSoundPlayer_.setAudioOutput(&runWonSoundOutput_);
         invincibilityEnabled_ = false;
         invincibilityTitles_.clear();
-        compactMode_ = soundSettings.value("ui/runCompactMode", false).toBool();
+        /* The explicit "always start compact" preference wins; without it,
+         * keep remembering the last manual compact toggle. */
+        compactMode_ = soundSettings.value(
+            "ui/startCompactRun",
+            soundSettings.value("ui/runCompactMode", false)).toBool();
         audioDrawerOpen_ = soundSettings.value("ui/runAudioDrawerOpen", false).toBool();
         setMinimumWidth(compactMode_ ? 440 : 680);
+        setWindowOpacity(std::clamp(soundSettings.value("ui/runPanelOpacity", 100).toInt(), 60, 100) / 100.0);
         setStyleSheet(runWindowStyleSheet(QStringLiteral("#141e2d")));
         auto* root = new QVBoxLayout(this);
         root->setContentsMargins(23, 20, 23, 20);
@@ -4907,6 +5160,7 @@ public:
             writeDiagnosticMessage(QStringLiteral("Started native game: %1").arg(command));
             runnerConnected_ = false;
             if (!paused_) setRunClockActive(true);
+            pauseButton_->setEnabled(true);
             reopenButton_->hide();
             reopenButton_->setEnabled(true);
             if (debugConnectionEnabled_) {
@@ -4985,8 +5239,9 @@ public:
                     if (mode_ == RunMode::SoftcoreMedals && !softcoreRunFinished_)
                         updateSoftcoreMedals(static_cast<int>(currentElapsedMs() / 1000));
                     paused_ = false;
+                    hostPaused_ = false;
                     pauseButton_->setText("Ⅱ  PAUSE");
-                    pauseButton_->setEnabled(true);
+                    pauseButton_->setEnabled(false);
                     cheatRequestCallbacks_.clear();
                     if (saveCheckpointRequestId_ > 0) {
                         saveCheckpointRequestId_ = 0;
@@ -5669,7 +5924,8 @@ protected:
         }
     }
     void closeEvent(QCloseEvent* event) override {
-        if (!skipQuitConfirmation_ &&
+        if (QSettings().value("ui/confirmQuitDuringRun", true).toBool() &&
+            !skipQuitConfirmation_ &&
             rr::shouldConfirmQuitRun(historyRecorded_, levelsCleared_, currentElapsedMs(), stage_)) {
             QMessageBox prompt(this);
             prompt.setWindowTitle("End Current Run?");
@@ -6341,7 +6597,9 @@ private:
                     }
                     pauseButton_->setText(paused_ ? "▶  RESUME" : "Ⅱ  PAUSE");
                     statusLabel_->setText(paused_ ? "Game fully paused · timer stopped" : "Game resumed");
-                } else statusLabel_->setText("Runner pause command unavailable · rebuild this native game");
+                } else if (!applyHostPause(pendingPauseDesired_)) {
+                    statusLabel_->setText("Runner pause command unavailable · rebuild this native game");
+                }
                 continue;
             }
             if (responseId == resumeLoadRequestId_ && resumeLoadRequestId_ > 0) {
@@ -7135,8 +7393,18 @@ private:
         showPostRunSummary();
     }
     void requestPause(bool pause) {
-        if (!runnerConnected_ || startupSocket_.state() != QAbstractSocket::ConnectedState || pendingPauseRequestId_ > 0) {
-            statusLabel_->setText("Pause control needs an active runner connection; rebuild if necessary.");
+        if (pendingPauseRequestId_ > 0) return;
+        if (process_.state() != QProcess::Running) {
+            pauseButton_->setEnabled(false);
+            statusLabel_->setText("No game is running.");
+            return;
+        }
+        /* A process paused at the host level has a frozen TCP thread, so it
+         * can only be resumed the same way. */
+        if (hostPaused_ ||
+            !runnerConnected_ ||
+            startupSocket_.state() != QAbstractSocket::ConnectedState) {
+            applyHostPause(pause);
             return;
         }
         pendingPauseDesired_ = pause;
@@ -7157,6 +7425,33 @@ private:
                 statusLabel_->setText("Pause response timed out · rebuild this native game");
             }
         });
+    }
+    /* Pause without a runner command channel. Suspending the native process
+     * freezes the guest, audio and all engine threads; it is the only pause
+     * available for SNES, Game Boy and runners whose debug bridge failed. */
+    bool applyHostPause(bool pause) {
+        if (process_.state() != QProcess::Running) {
+            pauseButton_->setEnabled(false);
+            statusLabel_->setText("No game is running.");
+            return false;
+        }
+        QString error;
+        if (!setNativeProcessSuspended(process_.processId(), pause, error)) {
+            statusLabel_->setText(error);
+            return false;
+        }
+        hostPaused_ = pause;
+        paused_ = pause;
+        setRunClockActive(!pause);
+        if (pause) {
+            levelPollTimer_.stop();
+        } else if (!levelPollTimer_.isActive()) {
+            levelPollTimer_.start();
+        }
+        pauseButton_->setText(pause ? "▶  RESUME" : "Ⅱ  PAUSE");
+        pauseButton_->setEnabled(true);
+        statusLabel_->setText(pause ? "Game paused · timer stopped" : "Game resumed");
+        return true;
     }
     int ensureResolvedStageTarget(std::size_t stageIndex) {
         if (stageIndex >= stages_.size()) return -1;
@@ -7352,13 +7647,15 @@ private:
         runnerConnected_ = false;
         cheatRequestCallbacks_.clear();
         paused_ = false;
+        hostPaused_ = false;
         pendingPauseRequestId_ = 0;
         pauseButton_->setText("Ⅱ  PAUSE");
         updateRunTimerDisplay();
-        pauseButton_->setEnabled(game.console != "SNES");
-        pauseButton_->setToolTip(game.console == "SNES"
-            ? "Use the SNES game's own pause control; this standalone host has no Roulette pause bridge."
-            : "Freeze emulation and audio until resumed.");
+        /* Usable once the process has actually started. Every console can be
+         * paused now: runners with a debug bridge use their pause command, and
+         * SNES/GB (or a failed bridge) suspend the native process instead. */
+        pauseButton_->setEnabled(false);
+        pauseButton_->setToolTip("Freeze the game process and its audio until resumed.");
         startupSocket_.abort();
         startupConnectTimer_.stop();
         levelPollTimer_.stop();
@@ -7889,6 +8186,16 @@ private:
             (runtimeInvincibilityHolds.isEmpty() ? QString() : QStringLiteral(" · INVINCIBLE")));
     }
     void stopGame() {
+        /* SIGSTOP/NtSuspendProcess also freezes the process's signal handling,
+         * so a paused game must be thawed before terminate() can be delivered. */
+        if (hostPaused_) {
+            if (process_.state() == QProcess::Running) {
+                QString ignored;
+                setNativeProcessSuspended(process_.processId(), false, ignored);
+            }
+            hostPaused_ = false;
+            paused_ = false;
+        }
         writeLiveInvincibilityControlFile(QString());
         setRunClockActive(false);
         if (tetrisChallengeMonitoring_ || tetrisGameOverPending_ || tetrisGoalReached_) sendTetrisOverlay(false);
@@ -8056,7 +8363,9 @@ private:
         entry.outcome = outcome;
         entry.splits = splits_;
         lastRecordedEntry_ = entry;
-        appendRunHistoryEntry(std::move(entry));
+        if (QSettings().value("history/record", true).toBool()) {
+            appendRunHistoryEntry(std::move(entry));
+        }
     }
     void showPostRunSummary() {
         if (!postRunCard_ || !postRunSplitsTable_) return;
@@ -8247,6 +8556,7 @@ private:
     QElapsedTimer runClock_;
     bool runClockActive_ = false;
     bool paused_ = false;
+    bool hostPaused_ = false;
     bool runnerConnected_ = false;
     bool expectedExit_ = false;
     bool debugConnectionEnabled_ = false;
@@ -8744,7 +9054,7 @@ public:
 
         auto* concurrencyLbl = new QLabel("SIMULTANEOUS:");
         concurrencyLbl->setStyleSheet("color:#aeb9c8;font:10px sans-serif;font-weight:700;letter-spacing:.4px;border:0;");
-        maxSimultaneousSpin_ = new QSpinBox;
+        maxSimultaneousSpin_ = new WheelSafeSpinBox;
         maxSimultaneousSpin_->setRange(1, kMaxSimultaneousBuilds);
         maxSimultaneousSpin_->setValue(1);
         maxSimultaneousSpin_->setToolTip("Maximum native builds allowed to compile at the same time (1 to 8). Higher values use more CPU and memory.");
@@ -9234,6 +9544,7 @@ public:
 
     ~MainWindow() override {
         shuttingDown_ = true;
+        if (librarySaveTimer_ && librarySaveTimer_->isActive()) saveLibrary();
         /* Also here, not only in closeEvent: an application quit that never
          * closes the window (a session logout, or a command-line exit) skips
          * that path entirely, and the alerts would outlive the app. The flag
@@ -9484,7 +9795,7 @@ private:
         headerLayout->setSpacing(2);
         auto* headerTitle = new QLabel("SETTINGS");
         headerTitle->setStyleSheet("font-size:17px;font-weight:800;letter-spacing:1.2px;color:#f4f1e9;");
-        auto* headerSubtitle = new QLabel("Configure run rules, audio and display, controller layouts, Twitch rewards, and library behavior.");
+        auto* headerSubtitle = new QLabel("Configure run rules, audio and cues, controller layouts, Twitch rewards, and library behavior.");
         headerSubtitle->setStyleSheet("color:#93a4b8;font-size:11px;");
         headerLayout->addWidget(headerTitle);
         headerLayout->addWidget(headerSubtitle);
@@ -9499,9 +9810,11 @@ private:
         nav->setFixedWidth(196);
         nav->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         nav->addItems({
-            QStringLiteral("Run & Rules"),
-            QStringLiteral("Audio & Display"),
+            QStringLiteral("General"),
+            QStringLiteral("Runs & Rules"),
+            QStringLiteral("Audio & Cues"),
             QStringLiteral("Controls"),
+            QStringLiteral("Games"),
             QStringLiteral("Twitch"),
             QStringLiteral("Library & Advanced"),
         });
@@ -9551,7 +9864,122 @@ private:
             return label;
         };
 
-        // ── 1. Run & Rules ────────────────────────────────────────────────────
+        // ── 1. General ────────────────────────────────────────────────────────
+        auto* generalPage = makePage();
+
+        auto* windowCard = makeCard(generalPage, "LAUNCHER WINDOW",
+            "Starting size, remembered positions, and how windows sit over the game.");
+        auto* windowForm = new QFormLayout;
+        windowForm->setSpacing(10);
+        auto* windowSize = new QComboBox;
+        windowSize->addItem("720p · 1280 × 720", 0);
+        windowSize->addItem("900p · 1600 × 900", 1);
+        windowSize->addItem("Maximized", 2);
+        windowSize->setCurrentIndex(std::max(0, windowSize->findData(windowSizePreset_)));
+        styleInput(windowSize);
+        auto* windowPositionMemory = new QComboBox;
+        windowPositionMemory->addItem("Off · always center/default", static_cast<int>(WindowPositionMemory::Off));
+        windowPositionMemory->addItem("Session only · reset when closed", static_cast<int>(WindowPositionMemory::SessionOnly));
+        windowPositionMemory->addItem("On · remember across launches", static_cast<int>(WindowPositionMemory::Persistent));
+        windowPositionMemory->setCurrentIndex(std::max(0, windowPositionMemory->findData(
+            static_cast<int>(configuredWindowPositionMemory()))));
+        styleInput(windowPositionMemory);
+        auto* unanimousWindowTitle = new QCheckBox("Give every game window one name for OBS");
+        unanimousWindowTitle->setChecked(unanimousGameWindowTitle_);
+        unanimousWindowTitle->setToolTip(
+            "Every native game window on every console (NES, SNES, Genesis and Game Boy) is "
+            "titled exactly “Retro Roulette”, whatever game is running. OBS then needs one "
+            "window-capture source instead of one per game. Applies to the next game launched.");
+        auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
+        alwaysOnTop->setChecked(runPanelOnTop_);
+        auto* neverOnTop = new QCheckBox("Never keep any window above the game");
+        neverOnTop->setChecked(neverOnTop_);
+        neverOnTop->setToolTip("Overrides the setting above, and anything else on this tab that "
+                               "would raise a window over the game.");
+        connect(neverOnTop, &QCheckBox::toggled, alwaysOnTop, [alwaysOnTop](bool on) {
+            alwaysOnTop->setEnabled(!on);
+        });
+        alwaysOnTop->setEnabled(!neverOnTop_);
+        windowForm->addRow("Launcher window", windowSize);
+        windowForm->addRow("Window positions", windowPositionMemory);
+        windowForm->addRow(QString(), unanimousWindowTitle);
+        windowForm->addRow(QString(), alwaysOnTop);
+        windowForm->addRow(QString(), neverOnTop);
+        windowCard->addLayout(windowForm);
+        windowCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and each console’s game window (including maximized state)."));
+
+        auto* panelCard = makeCard(generalPage, "RUN PANEL",
+            "How the live panel behaves when a run starts and while it is on screen.");
+        auto* startCompactCheck = new QCheckBox("Always start the run panel in compact mode");
+        startCompactCheck->setChecked(QSettings().value(
+            "ui/startCompactRun", QSettings().value("ui/runCompactMode", false)).toBool());
+        startCompactCheck->setStyleSheet("font-weight:600;");
+        panelCard->addWidget(startCompactCheck);
+        panelCard->addWidget(makeHint("Compact mode keeps the seed, hearts, timer and clear controls visible without the full stage table. You can still toggle it from the panel itself."));
+        auto* opacityRow = new QHBoxLayout;
+        opacityRow->setSpacing(12);
+        auto* opacitySlider = new QSlider(Qt::Horizontal);
+        opacitySlider->setRange(60, 100);
+        opacitySlider->setValue(std::clamp(QSettings().value("ui/runPanelOpacity", 100).toInt(), 60, 100));
+        opacitySlider->setStyleSheet("QSlider::groove:horizontal{height:6px;background:#344960;} QSlider::handle:horizontal{width:18px;margin:-6px 0;background:#c5f36b;border:0;}");
+        auto* opacityValue = new QLabel(QString("%1%").arg(opacitySlider->value()));
+        opacityValue->setMinimumWidth(44);
+        opacityValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        opacityValue->setStyleSheet("color:#c5f36b;font-weight:700;");
+        connect(opacitySlider, &QSlider::valueChanged, opacityValue, [opacityValue](int value) {
+            opacityValue->setText(QString("%1%").arg(value));
+        });
+        opacityRow->addWidget(new QLabel("Panel opacity"));
+        opacityRow->addWidget(opacitySlider, 1);
+        opacityRow->addWidget(opacityValue);
+        panelCard->addLayout(opacityRow);
+        panelCard->addWidget(makeHint("Applies to the active run panel immediately after saving. Lower values let the game show through; 100% is fully opaque."));
+
+        auto* behaviorCard = makeCard(generalPage, "RUN BEHAVIOR",
+            "Confirmation and local history for finished or abandoned runs.");
+        auto* confirmQuitCheck = new QCheckBox("Ask before ending an active run");
+        confirmQuitCheck->setChecked(QSettings().value("ui/confirmQuitDuringRun", true).toBool());
+        confirmQuitCheck->setStyleSheet("font-weight:600;");
+        behaviorCard->addWidget(confirmQuitCheck);
+        behaviorCard->addWidget(makeHint("When on, closing the run panel during an unfinished run asks whether to keep playing or record the run as ended."));
+        auto* recordHistoryCheck = new QCheckBox("Save finished runs to the local run history");
+        recordHistoryCheck->setChecked(QSettings().value("history/record", true).toBool());
+        behaviorCard->addWidget(recordHistoryCheck);
+        behaviorCard->addWidget(makeHint("The post-run summary and splits still appear when this is off; only the permanent history entry is skipped. History never leaves this computer."));
+
+        auto* maintenanceCard = makeCard(generalPage, "MAINTENANCE",
+            "Open the per-user configuration and log folder, or start over.", true);
+        auto* maintenanceRow = new QHBoxLayout;
+        maintenanceRow->setSpacing(10);
+        auto* openConfigBtn = new QPushButton("OPEN CONFIG & LOGS");
+        openConfigBtn->setObjectName("secondary");
+        connect(openConfigBtn, &QPushButton::clicked, this, [] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
+        });
+        auto* resetSettingsBtn = new QPushButton("RESET ALL SETTINGS…");
+        resetSettingsBtn->setObjectName("secondary");
+        resetSettingsBtn->setStyleSheet("QPushButton{background:#4a2531;border:1px solid #6b3c4b;color:#f3a8b8;} QPushButton:hover{background:#663041;color:#ffd0da;}");
+        connect(resetSettingsBtn, &QPushButton::clicked, &dialog, [&dialog] {
+            const auto answer = QMessageBox::warning(&dialog, "Reset all settings?",
+                "This removes every Retro Roulette preference: the imported library, per-game options, "
+                "window positions, Twitch rewards, controller mappings and run-history settings. "
+                "ROM files and native builds are not deleted.\n\nRetro Roulette will close afterwards.",
+                QMessageBox::Cancel | QMessageBox::Reset, QMessageBox::Cancel);
+            if (answer != QMessageBox::Reset) return;
+            QSettings settings;
+            settings.clear();
+            settings.sync();
+            QMessageBox::information(&dialog, "Settings reset",
+                "Preferences were cleared. Retro Roulette will close now; start it again to import your ROMs.");
+            QCoreApplication::quit();
+        });
+        maintenanceRow->addWidget(openConfigBtn);
+        maintenanceRow->addWidget(resetSettingsBtn);
+        maintenanceRow->addStretch(1);
+        maintenanceCard->addLayout(maintenanceRow);
+        generalPage->addStretch();
+
+        // ── 2. Runs & Rules ───────────────────────────────────────────────────
         auto* runPage = makePage();
 
         auto* modeCard = makeCard(runPage, "RUN MODE & PACING",
@@ -9567,7 +9995,7 @@ private:
         targetLayout->setContentsMargins(26, 2, 0, 2);
         targetLayout->setSpacing(10);
         targetLayout->addWidget(new QLabel("Gold medal target"));
-        auto* targetSpin = new QSpinBox;
+        auto* targetSpin = new WheelSafeSpinBox;
         targetSpin->setRange(1, 180);
         targetSpin->setSuffix(" min");
         targetSpin->setValue(survivalMinutes_);
@@ -9601,39 +10029,10 @@ private:
             rampControl->setEnabled(!enabled);
         });
 
-        auto* tetrisCard = makeCard(runPage, "TETRIS CHALLENGE (CLASSIC HEARTS)",
-            "Tetris stages require the line goal before time expires; timeout costs one life.");
-        auto* tetrisGrid = new QGridLayout;
-        tetrisGrid->setHorizontalSpacing(14);
-        tetrisGrid->setVerticalSpacing(6);
-        auto* tetrisTimeLimit = new QSpinBox;
-        tetrisTimeLimit->setRange(30, 600);
-        tetrisTimeLimit->setSuffix(" s");
-        tetrisTimeLimit->setValue(std::clamp(QSettings().value("tetris/timeLimitSeconds", 180).toInt(), 30, 600));
-        styleInput(tetrisTimeLimit);
-        auto* tetrisGoalLines = new QSpinBox;
-        tetrisGoalLines->setRange(1, 100);
-        tetrisGoalLines->setSuffix(" lines");
-        tetrisGoalLines->setValue(std::clamp(QSettings().value("tetris/goalLines", 10).toInt(), 1, 100));
-        styleInput(tetrisGoalLines);
-        tetrisGrid->addWidget(new QLabel("Time limit"), 0, 0);
-        tetrisGrid->addWidget(new QLabel("Line goal"), 0, 1);
-        tetrisGrid->addWidget(tetrisTimeLimit, 1, 0);
-        tetrisGrid->addWidget(tetrisGoalLines, 1, 1);
-        tetrisGrid->setColumnStretch(0, 1);
-        tetrisGrid->setColumnStretch(1, 1);
-        tetrisCard->addLayout(tetrisGrid);
-
-        auto* sb3Card = makeCard(runPage, "SUPER BOMBERMAN 3",
-            "Choose whether clearing a drawn stage completes after one substage or the entire World.");
-        auto* sb3AllSubstagesCheck = new QCheckBox("Require all remaining substages in the World (through the World Boss)");
-        sb3AllSubstagesCheck->setChecked(QSettings().value("superBomberman3/allSubstages", false).toBool());
-        sb3AllSubstagesCheck->setStyleSheet("font-weight:600;");
-        sb3Card->addWidget(sb3AllSubstagesCheck);
-        sb3Card->addWidget(makeHint("When off (default), advancing to the next substage completes the stage. When on, you must clear every remaining substage in that World up to its Boss."));
+        runPage->addWidget(makeHint("Tetris time and line goals, Super Bomberman 3 substage rules, Dr. Mario pill speed and every other title-specific option now live under Games."));
         runPage->addStretch();
 
-        // ── 2. Audio & Display ────────────────────────────────────────────────
+        // ── 3. Audio & Cues ───────────────────────────────────────────────────
         auto* avPage = makePage();
 
         auto* audioCard = makeCard(avPage, "AUDIO CONTROLLER & CUES",
@@ -9690,51 +10089,9 @@ private:
         });
         audioCard->addLayout(soundboardRow);
 
-        auto* displayCard = makeCard(avPage, "WINDOW & OVERLAY",
-            "Launcher dimensions and live run panel placement during gameplay.");
-        auto* displayForm = new QFormLayout;
-        displayForm->setSpacing(10);
-        auto* windowSize = new QComboBox;
-        windowSize->addItem("720p · 1280 × 720", 0);
-        windowSize->addItem("900p · 1600 × 900", 1);
-        windowSize->addItem("Maximized", 2);
-        windowSize->setCurrentIndex(std::max(0, windowSize->findData(windowSizePreset_)));
-        styleInput(windowSize);
-        auto* windowPositionMemory = new QComboBox;
-        windowPositionMemory->addItem("Off · always center/default", static_cast<int>(WindowPositionMemory::Off));
-        windowPositionMemory->addItem("Session only · reset when closed", static_cast<int>(WindowPositionMemory::SessionOnly));
-        windowPositionMemory->addItem("On · remember across launches", static_cast<int>(WindowPositionMemory::Persistent));
-        windowPositionMemory->setCurrentIndex(std::max(0, windowPositionMemory->findData(
-            static_cast<int>(configuredWindowPositionMemory()))));
-        styleInput(windowPositionMemory);
-        auto* unanimousWindowTitle = new QCheckBox("Give every game window one name for OBS");
-        unanimousWindowTitle->setChecked(unanimousGameWindowTitle_);
-        unanimousWindowTitle->setToolTip(
-            "Every native game window on every console (NES, SNES, Genesis and Game Boy) is "
-            "titled exactly “Retro Roulette”, whatever game is running. OBS then needs one "
-            "window-capture source instead of one per game. Applies to the next game launched.");
-        auto* alwaysOnTop = new QCheckBox("Keep the live run panel above the game");
-        alwaysOnTop->setChecked(runPanelOnTop_);
-        auto* neverOnTop = new QCheckBox("Never keep any window above the game");
-        neverOnTop->setChecked(neverOnTop_);
-        neverOnTop->setToolTip("Overrides the setting above, and anything else on this tab that "
-                               "would raise a window over the game.");
-        /* The two are mutually exclusive in effect, so show that in the UI rather
-         * than letting one silently cancel the other. */
-        connect(neverOnTop, &QCheckBox::toggled, alwaysOnTop, [alwaysOnTop](bool on) {
-            alwaysOnTop->setEnabled(!on);
-        });
-        alwaysOnTop->setEnabled(!neverOnTop_);
-        displayForm->addRow("Launcher window", windowSize);
-        displayForm->addRow("Window positions", windowPositionMemory);
-        displayForm->addRow(QString(), unanimousWindowTitle);
-        displayForm->addRow(QString(), alwaysOnTop);
-        displayForm->addRow(QString(), neverOnTop);
-        displayCard->addLayout(displayForm);
-        displayCard->addWidget(makeHint("Remembers where you placed the launcher, live run panel, and each console’s game window (including maximized state)."));
         avPage->addStretch();
 
-        // ── 3. Controls ───────────────────────────────────────────────────────
+        // ── 4. Controls ───────────────────────────────────────────────────────
         auto* controlsPage = makePage();
 
         auto* nesCard = makeCard(controlsPage, "NES CONTROLLER",
@@ -9768,7 +10125,53 @@ private:
         bgInputCard->addWidget(makeHint("Uncheck so gamepads only respond when the game window itself has focus. Applies to the next launched game across NES, SNES, and Genesis."));
         controlsPage->addStretch();
 
-        // ── 4. Twitch ─────────────────────────────────────────────────────────
+        // ── 5. Games ──────────────────────────────────────────────────────────
+        auto* gamesPage = makePage();
+
+        auto* gamesCard = makeCard(gamesPage, "GAME-SPECIFIC SETTINGS",
+            "Every rule that applies to one title lives here. Select a game, then open its options.");
+        auto* gamesList = new QListWidget;
+        gamesList->setObjectName("gameList");
+        gamesList->setMinimumHeight(280);
+        for (const auto& game : games_) {
+            auto* item = new QListWidgetItem(
+                QString("%1  ·  %2  ·  %3%").arg(qs(game.title), qs(game.console)).arg(game.selectionWeight));
+            item->setData(Qt::UserRole, qs(game.id));
+            gamesList->addItem(item);
+        }
+        if (games_.empty()) {
+            auto* item = new QListWidgetItem("No games imported yet. Import a ROM in the launcher first.");
+            item->setFlags(item->flags() & ~Qt::ItemIsEnabled);
+            gamesList->addItem(item);
+        }
+        gamesCard->addWidget(gamesList);
+        auto* gameActions = new QHBoxLayout;
+        gameActions->setSpacing(10);
+        auto* editGameBtn = new QPushButton("GAME OPTIONS…");
+        editGameBtn->setObjectName("secondary");
+        auto* gameHintLabel = makeHint("Double-click a title for the same options.");
+        gameActions->addWidget(editGameBtn);
+        gameActions->addWidget(gameHintLabel, 1);
+        gamesCard->addLayout(gameActions);
+        auto editSelectedGame = [this, gamesList] {
+            auto* item = gamesList->currentItem();
+            if (!item) return;
+            const QString id = item->data(Qt::UserRole).toString();
+            if (!id.isEmpty()) openGameOptionsDialog(ss(id));
+        };
+        connect(editGameBtn, &QPushButton::clicked, this, editSelectedGame);
+        connect(gamesList, &QListWidget::itemDoubleClicked, this, [this, gamesList](QListWidgetItem*) {
+            auto* item = gamesList->currentItem();
+            if (!item) return;
+            const QString id = item->data(Qt::UserRole).toString();
+            if (!id.isEmpty()) openGameOptionsDialog(ss(id));
+        });
+        gamesCard->addWidget(makeHint(
+            "Tetris time/line goals, Super Bomberman 3 substage rules, Dr. Mario pill speed and selection weight are stored per title. "
+            "All other titles use the run rules on this page."));
+        gamesPage->addStretch();
+
+        // ── 6. Twitch ─────────────────────────────────────────────────────────
         auto* twitchPage = makePage();
 
         auto* twitchCard = makeCard(twitchPage, "VIEWER REWARDS",
@@ -9828,7 +10231,7 @@ private:
             widgets.enabled = new QCheckBox;
             widgets.enabled->setChecked(settings.value(enabledKey, effect.defaultEnabled).toBool());
 
-            widgets.cost = new QSpinBox;
+            widgets.cost = new WheelSafeSpinBox;
             widgets.cost->setRange(effect.minCost, effect.maxCost);
             widgets.cost->setValue(std::clamp(settings.value(QStringLiteral("twitch/%1").arg(effect.settingsKey),
                                                             effect.defaultCost).toInt(),
@@ -9846,7 +10249,7 @@ private:
              * than hide, so the row keeps its shape. The streamer sets how long
              * an effect lasts, and a viewer cannot change it: no reward prompts
              * for a number. */
-            widgets.duration = new QSpinBox;
+            widgets.duration = new WheelSafeSpinBox;
             widgets.duration->setRange(std::max(0, effect.minDuration),
                                        std::max(0, effect.maxDuration));
             widgets.duration->setValue(std::clamp(settings.value(durationKey, effect.defaultDuration).toInt(),
@@ -9950,7 +10353,7 @@ private:
             statusBar()->showMessage("OBS overlay URL copied.", 4000);
         });
 
-        // ── 5. Library & Advanced ─────────────────────────────────────────────
+        // ── 7. Library & Advanced ─────────────────────────────────────────────
         auto* libraryPage = makePage();
 
         auto* catalogCard = makeCard(libraryPage, "CARTRIDGE LIBRARY",
@@ -9973,12 +10376,17 @@ private:
             QDesktopServices::openUrl(QUrl::fromLocalFile(appDataRoot()));
         });
         diagCard->addLayout(diagRow);
+        auto* performanceCheck = new QCheckBox("Write [performance] timing lines to the support log");
+        performanceCheck->setChecked(QSettings().value("diagnostics/performanceLog", true).toBool());
+        performanceCheck->setToolTip("Logs startup, library-table and patch-description timings. "
+                                     "Turn off for a quieter support log once the launcher is running well.");
+        diagCard->addWidget(performanceCheck);
 
         auto* expCard = makeCard(libraryPage, "NATIVE BUILD QUEUE",
             "Control native build concurrency; auto-advance now lives on the front page.", true);
         auto* buildModeRow = new QHBoxLayout;
         buildModeRow->setSpacing(12);
-        auto* maxBuildsSpin = new QSpinBox;
+        auto* maxBuildsSpin = new WheelSafeSpinBox;
         maxBuildsSpin->setRange(1, kMaxSimultaneousBuilds);
         maxBuildsSpin->setValue(std::clamp(maxSimultaneousBuilds_, 1, kMaxSimultaneousBuilds));
         maxBuildsSpin->setToolTip("Maximum native builds allowed to run simultaneously (1 to 8). Higher values use considerably more CPU and RAM.");
@@ -10034,9 +10442,6 @@ private:
         settings.setValue("softcore/enabled", softcoreEnabled_);
         settings.setValue("survivalMinutes", survivalMinutes_);
         settings.setValue("rampStyle", rampStyle_);
-        settings.setValue("tetris/timeLimitSeconds", tetrisTimeLimit->value());
-        settings.setValue("tetris/goalLines", tetrisGoalLines->value());
-        settings.setValue("superBomberman3/allSubstages", sb3AllSubstagesCheck->isChecked());
         /* Per-effect costs, currencies, durations and toggles are written by the
          * "connect" handler, which owns those widgets. Only the client id is
          * global enough to save here. */
@@ -10046,6 +10451,12 @@ private:
         settings.setValue("audio/autoNormalize", autoNormalizeCheck->isChecked());
         settings.setValue("audio/masterMuted", muteCheck->isChecked());
         if (activeRun_) activeRun_->syncAudioControllerFromSettings();
+        settings.setValue("ui/startCompactRun", startCompactCheck->isChecked());
+        settings.setValue("ui/runPanelOpacity", std::clamp(opacitySlider->value(), 60, 100));
+        settings.setValue("ui/confirmQuitDuringRun", confirmQuitCheck->isChecked());
+        settings.setValue("history/record", recordHistoryCheck->isChecked());
+        settings.setValue("diagnostics/performanceLog", performanceCheck->isChecked());
+        if (activeRun_) activeRun_->setWindowOpacity(std::clamp(opacitySlider->value(), 60, 100) / 100.0);
         settings.setValue("graphics/windowSize", windowSizePreset_);
         settings.setValue("graphics/windowPositionMemory", static_cast<int>(newPosMode));
         settings.setValue("graphics/unanimousGameWindowTitle", unanimousGameWindowTitle_);
@@ -10084,6 +10495,9 @@ private:
         saveLibrary();
     }
     void loadLibrary() {
+        QElapsedTimer loadTimer;
+        loadTimer.start();
+        qint64 hashedBytes = 0;
         QSettings settings;
         goal_ = settings.value("goal", 30).toInt();
         lives_ = settings.value("lives", 3).toInt();
@@ -10117,11 +10531,27 @@ private:
         invincibilityGames_.clear();
         const bool legacyWeightsWereEnabled = settings.value("library/weightsEnabled", false).toBool();
         const auto entries = settings.value("library").toList();
-        for (const auto& entry : entries) {
-            const auto map = entry.toMap();
-            const QString romPath = map.value("rom").toString();
-            const auto hashes = hashRomFile(romPath);
+        /* Verifying the library is tens of megabytes of SHA-1/SHA-256/CRC work
+         * before the window can appear. The cartridges are independent files,
+         * so hash them across the thread pool instead of one after another. */
+        QStringList libraryPaths;
+        libraryPaths.reserve(entries.size());
+        for (const auto& entry : entries)
+            libraryPaths << entry.toMap().value("rom").toString();
+        QList<std::optional<RomHashes>> libraryHashes;
+        if (!libraryPaths.isEmpty()) {
+            QFuture<std::optional<RomHashes>> hashing =
+                QtConcurrent::mapped(libraryPaths, [](const QString& path) { return hashRomFile(path); });
+            hashing.waitForFinished();
+            libraryHashes = hashing.results();
+        }
+        for (int entryIndex = 0; entryIndex < entries.size(); ++entryIndex) {
+            const auto map = entries.at(entryIndex).toMap();
+            const QString romPath = libraryPaths.value(entryIndex);
+            if (entryIndex >= libraryHashes.size()) continue;
+            const std::optional<RomHashes>& hashes = libraryHashes.at(entryIndex);
             if (!hashes) continue;
+            hashedBytes += static_cast<qint64>(hashes->bytes);
             const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
             const QString id = hashes->sha256.left(16);
             if (!catalog || map.value("id").toString() != id) continue;
@@ -10149,8 +10579,20 @@ private:
             useSelection_[game.id] = map.value("use", true).toBool();
         }
         std::sort(games_.begin(), games_.end(), [](const rr::Game& a, const rr::Game& b) { return a.title < b.title; });
+        /* Startup cost is dominated by verifying every imported cartridge, so
+         * report it: a number in the support log turns "the launcher feels
+         * slow" into something that can be compared across machines. */
+        if (performanceDiagnosticsEnabled()) {
+            writeDiagnosticMessage(
+                QString("Library loaded: %1 game(s), %2 byte(s) hashed, %3 ms")
+                    .arg(games_.size())
+                    .arg(hashedBytes)
+                    .arg(loadTimer.elapsed()),
+                "performance");
+        }
     }
     void saveLibrary() {
+        if (librarySaveTimer_ && librarySaveTimer_->isActive()) librarySaveTimer_->stop();
         QVariantList entries;
         for (const auto& game : games_) {
             QVariantMap map;
@@ -10184,6 +10626,18 @@ private:
         settings.setValue("library/weightsEnabled", true); // Legacy migration marker: weights are always honored now.
         settings.setValue("library/hideMissingGames", hideMissingGames_);
         settings.sync();
+    }
+    /* A spin box emits valueChanged for every tick while the user drags it, and
+     * each tick used to rewrite and sync the whole library. Coalesce those
+     * writes; the in-memory state (and therefore the UI) is updated at once. */
+    void scheduleLibrarySave() {
+        if (!librarySaveTimer_) {
+            librarySaveTimer_ = new QTimer(this);
+            librarySaveTimer_->setSingleShot(true);
+            librarySaveTimer_->setInterval(400);
+            connect(librarySaveTimer_, &QTimer::timeout, this, [this] { saveLibrary(); });
+        }
+        librarySaveTimer_->start();
     }
     void buildUi() {
         auto* page = new QWidget;
@@ -10536,14 +10990,14 @@ private:
         runLimits->setVerticalSpacing(4);
         courseGoalLabel_ = new QLabel("LEVELS TO CLEAR");
         courseGoalLabel_->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.5px;border:0;");
-        goalSpin_ = new QSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_);
+        goalSpin_ = new WheelSafeSpinBox; goalSpin_->setRange(1, 100); goalSpin_->setValue(goal_);
         goalSpin_->setToolTip("Number of levels in a Classic Hearts course.");
         styleCompactNumber(goalSpin_, 105, 19);
         goalSpin_->setStyleSheet(goalSpin_->styleSheet() + QStringLiteral(" QSpinBox{border:1px solid #c5f36b;}"));
 
         auto* livesLabel = new QLabel("STARTING HEARTS");
         livesLabel->setStyleSheet("color:#9eb0c4;font:9px sans-serif;font-weight:700;letter-spacing:.5px;border:0;");
-        livesSpin_ = new QSpinBox; livesSpin_->setRange(1, HeartsWidget::kMaxHearts); livesSpin_->setValue(lives_);
+        livesSpin_ = new WheelSafeSpinBox; livesSpin_->setRange(1, HeartsWidget::kMaxHearts); livesSpin_->setValue(lives_);
         livesSpin_->setToolTip("Shared hearts for the run, up to twenty.");
         styleCompactNumber(livesSpin_, 105, 19);
         livesSpin_->setStyleSheet(livesSpin_->styleSheet() + QStringLiteral(" QSpinBox{border:1px solid #c5f36b;}"));
@@ -10708,12 +11162,12 @@ private:
         connect(goalSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
             goal_ = value;
             updateRunSummaryUi();
-            saveLibrary();
+            scheduleLibrarySave();
         });
         connect(livesSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
             lives_ = value;
             updateRunSummaryUi();
-            saveLibrary();
+            scheduleLibrarySave();
         });
         connect(searchInput_, &QLineEdit::textChanged, this, [this] { applyFilters(); });
         const QList<QComboBox*> filterControls{genreFilter_, consoleFilter_, publisherFilter_, seriesFilter_,
@@ -10730,7 +11184,7 @@ private:
             const std::string id = ss(item->data(Qt::UserRole).toString());
             if (!findGame(id)) return;
             useSelection_[id] = item->checkState() == Qt::Checked;
-            saveLibrary();
+            scheduleLibrarySave();
             applyFilters();
         });
         connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int row, int column) {
@@ -10856,6 +11310,11 @@ private:
         applyFilters();
     }
     void refreshTable() {
+        QElapsedTimer refreshTimer;
+        refreshTimer.start();
+        QElapsedTimer phaseTimer;
+        phaseTimer.start();
+        qint64 phaseClear = 0, phaseInstalled = 0, phaseSort = 0, phaseRows = 0;
         updateBuildButtonsState();
         table_->setSortingEnabled(false);
         table_->blockSignals(true);
@@ -10866,26 +11325,61 @@ private:
             for (int column = 0; column < table_->columnCount(); ++column)
                 if (table_->cellWidget(row, column)) table_->removeCellWidget(row, column);
         table_->clearContents();
+        phaseClear = phaseTimer.elapsed();
         struct LibraryRow { const rr::Game* game; const rr::SupportedRom* missing; };
         std::vector<LibraryRow> order;
         order.reserve(games_.size() + rr::supportedRoms().size());
         for (const auto& game : games_) order.push_back({&game, nullptr});
         if (!hideMissingGames_) {
+            /* Which catalog entries are installed, answered with one set lookup
+             * each. This used to be std::any_of over the library per catalog
+             * entry, and for every CRC-only entry it hashed each same-console
+             * cartridge again: four Genesis rows times several 2-4 MiB files on
+             * every refresh, for a table that was already built from the same
+             * library. Build the index once per refresh instead. */
+            QSet<QString> installedSha1;
+            QSet<QString> installedCrc;
+            QSet<QString> unreadableTitles;
+            QSet<QString> crcCatalogConsoles;
+            for (const auto& catalog : rr::supportedRoms())
+                if (catalog.sha1.empty()) crcCatalogConsoles.insert(qs(catalog.console));
+            for (const auto& game : games_) {
+                /* The SHA-1 cached on the game covers every catalog entry that
+                 * has one, so only consoles with CRC-only entries (Genesis
+                 * lock-on images) need the file looked at again. */
+                if (!game.romSha1.empty()) installedSha1.insert(qs(game.romSha1));
+                const bool needsCrc = crcCatalogConsoles.contains(qs(game.console));
+                if (!game.romSha1.empty() && !needsCrc) continue;
+                const auto hashes = hashRomFile(qs(game.romPath));
+                if (!hashes) {
+                    /* A file that cannot be read still belonged to the library
+                     * before this index existed; keep the old title fallback so
+                     * a locked cartridge does not turn into a duplicate row. */
+                    unreadableTitles.insert(qs(game.console) + QLatin1Char('|') + qs(game.title));
+                    continue;
+                }
+                installedSha1.insert(hashes->sha1);
+                if (needsCrc) {
+                    installedCrc.insert(QString("%1|%2|%3")
+                        .arg(qs(game.console))
+                        .arg(static_cast<qulonglong>(hashes->bytes))
+                        .arg(hashes->crc32));
+                }
+            }
+            auto installedCatalogEntry = [&](const rr::SupportedRom& catalog) {
+                if (!catalog.sha1.empty()) return installedSha1.contains(qs(catalog.sha1));
+                if (installedCrc.contains(QString("%1|%2|%3")
+                    .arg(qs(catalog.console))
+                    .arg(static_cast<qulonglong>(catalog.fileSize))
+                    .arg(catalog.crc32))) return true;
+                return unreadableTitles.contains(qs(catalog.console) + QLatin1Char('|') + qs(catalog.gameTitle));
+            };
             for (const auto& catalog : rr::supportedRoms()) {
-                const bool installed = std::any_of(games_.begin(), games_.end(), [&](const rr::Game& game) {
-                    if (catalog.crc32 != 0 && catalog.sha1.empty()) {
-                        if (game.console != catalog.console) return false;
-                        const auto hashes = hashRomFile(qs(game.romPath));
-                        if (hashes) return hashes->bytes == catalog.fileSize && hashes->crc32 == catalog.crc32;
-                        return game.title == catalog.gameTitle;
-                    }
-                    if (!game.romSha1.empty()) return game.romSha1 == catalog.sha1;
-                    const auto hashes = hashRomFile(qs(game.romPath));
-                    return hashes && hashes->bytes == catalog.fileSize && ss(hashes->sha1) == catalog.sha1;
-                });
+                const bool installed = installedCatalogEntry(catalog);
                 if (!installed) order.push_back({nullptr, &catalog});
             }
         }
+        phaseInstalled = phaseTimer.elapsed();
         const QString key = sortByCombo_ ? sortByCombo_->currentData().toString() : QStringLiteral("title");
         const bool descending = sortOrderCombo_ && sortOrderCombo_->currentData().toBool();
         auto compare = [&key, descending](const LibraryRow& left, const LibraryRow& right) {
@@ -10930,6 +11424,7 @@ private:
             return descending ? cmp > 0 : cmp < 0;
         };
         std::stable_sort(order.begin(), order.end(), compare);
+        phaseSort = phaseTimer.elapsed();
         table_->setRowCount(static_cast<int>(order.size()));
         auto makeGameCell = [this](const QString& title, const QString& console, const QString& publisher,
                                    int year, int stars, const QString& tip, bool installed,
@@ -11068,7 +11563,7 @@ private:
             auto* weightLayout = new QHBoxLayout(weightWrap);
             weightLayout->setContentsMargins(2, 0, 2, 0);
             weightLayout->setAlignment(Qt::AlignCenter);
-            auto* weightControl = new QSpinBox;
+            auto* weightControl = new WheelSafeSpinBox;
             weightControl->setRange(0, 500);
             weightControl->setValue(std::clamp(game.selectionWeight, 0, 500));
             weightControl->setSuffix("%");
@@ -11076,7 +11571,7 @@ private:
             styleCompactNumber(weightControl, 66, 11);
             connect(weightControl, qOverload<int>(&QSpinBox::valueChanged), this, [this, id = game.id](int value) {
                 if (auto* selectedGame = findGame(id)) selectedGame->selectionWeight = value;
-                saveLibrary();
+                scheduleLibrarySave();
                 applyFilters();
             });
             weightLayout->addWidget(weightControl);
@@ -11159,9 +11654,23 @@ private:
             table_->setRowHeight(row, 58);
         }
         table_->blockSignals(false);
+        phaseRows = phaseTimer.elapsed();
         emptyState();
         applyFilters();
         updateSelectAllGamesCheck();
+        /* A full rebuild is the launcher's heaviest routine and it runs after
+         * every import, weight change and finished run. Only report the slow
+         * ones so the support log stays readable. */
+        const qint64 refreshMs = refreshTimer.elapsed();
+        if (refreshMs >= 25 && performanceDiagnosticsEnabled()) {
+            writeDiagnosticMessage(
+                QString("Library table refreshed in %1 ms (%2 row(s)); clear=%3 installed=%4 sort=%5 rows=%6")
+                    .arg(refreshMs)
+                    .arg(table_->rowCount())
+                    .arg(phaseClear).arg(phaseInstalled - phaseClear)
+                    .arg(phaseSort - phaseInstalled).arg(phaseRows - phaseSort),
+                "performance");
+        }
     }
     void updateSelectAllGamesCheck() {
         if (!table_ || !selectionHeader_) return;
@@ -11379,47 +11888,58 @@ private:
         importRomPaths(found, true);
     }
     void importRomPaths(const QStringList& paths, bool batchSummary) {
+        if (paths.isEmpty()) return;
         const QString romDirectory = appDataRoot() + "/roms";
-        QDir().mkpath(romDirectory);
+        if (!QDir().mkpath(romDirectory)) {
+            QMessageBox::warning(this, "Import failed", "The app-data ROM folder could not be created.");
+            return;
+        }
+        /* Importing a folder used to hash and copy every cartridge on the GUI
+         * thread, so the window stopped repainting for as long as the copying
+         * took. The files are independent: hash and stage them on the pool,
+         * then merge the accepted results here. */
+        auto* watcher = new QFutureWatcher<RomImportOutcome>(this);
+        auto* progress = new QProgressDialog(
+            QString("Checking %1 ROM file%2…").arg(paths.size()).arg(paths.size() == 1 ? QStringLiteral("") : QStringLiteral("s")),
+            QString(), 0, paths.size(), this);
+        progress->setWindowTitle("Importing ROMs");
+        progress->setWindowModality(Qt::WindowModal);
+        progress->setCancelButton(nullptr);
+        progress->setMinimumDuration(300);
+        progress->setAutoClose(false);
+        progress->setAutoReset(false);
+        connect(watcher, &QFutureWatcher<RomImportOutcome>::progressRangeChanged,
+                progress, &QProgressDialog::setRange);
+        connect(watcher, &QFutureWatcher<RomImportOutcome>::progressValueChanged,
+                progress, &QProgressDialog::setValue);
+        connect(watcher, &QFutureWatcher<RomImportOutcome>::finished, this,
+                [this, watcher, progress, batchSummary]() {
+                    const QList<RomImportOutcome> outcomes = watcher->future().results();
+                    progress->close();
+                    progress->deleteLater();
+                    watcher->deleteLater();
+                    mergeImportedRoms(outcomes, batchSummary);
+                });
+        watcher->setFuture(QtConcurrent::mapped(paths, [romDirectory](const QString& path) {
+            return importRomFile(path, romDirectory);
+        }));
+    }
+    void mergeImportedRoms(const QList<RomImportOutcome>& outcomes, bool batchSummary) {
         int importedCount = 0;
         int alreadyPresentCount = 0;
         QStringList failures;
-        for (const auto& path : paths) {
-            const QFileInfo source(path);
-            const auto hashes = hashRomFile(path);
-            if (!hashes) { failures << source.fileName() + ": cannot read file"; continue; }
-            const auto* catalog = rr::findSupportedRom(hashes->bytes, ss(hashes->sha1), hashes->crc32);
-            if (!catalog) {
-                if (!batchSummary) {
-                    if (hashes->bytes == 0x80000u && hashes->crc32 == 0x6382B2C5u) {
-                        failures << QString("%1: Sonic 1 REV01 (CRC32 6382B2C5) is not supported by SonicTheHedgehogRecomp; import Sonic & Knuckles + Sonic 1 (CRC32 E01F6ED5) instead")
-                            .arg(source.fileName());
-                    } else if (hashes->bytes == 0x100000u && hashes->crc32 == 0x24AB4C3Au) {
-                        failures << QString("%1: Sonic 2 REV00 (CRC32 24AB4C3A) is not supported by SonicTheHedgehog2Recomp; import Knuckles in Sonic 2 (CRC32 2AC1E7C6) instead")
-                            .arg(source.fileName());
-                    } else {
-                        failures << QString("%1: ROM is not in the supported hash catalog (SHA-1 %2, CRC32 %3)")
-                            .arg(source.fileName(), hashes->sha1,
-                                 QString("%1").arg(hashes->crc32, 8, 16, QChar('0')).toUpper());
-                    }
-                } else {
-                    failures << source.fileName();
-                }
+        for (const auto& outcome : outcomes) {
+            if (!outcome.ok) {
+                if (!batchSummary) failures << outcome.failure;
+                else failures << QFileInfo(outcome.sourcePath).fileName();
                 continue;
             }
-            const QString id = hashes->sha256.left(16);
-            if (findGame(ss(id))) {
+            const std::string gameId = ss(outcome.id);
+            if (findGame(gameId)) {
                 ++alreadyPresentCount;
                 continue;
             }
-            const QString destination = romDirectory + "/" + id + "." + source.suffix();
-            if (source.canonicalFilePath() != QFileInfo(destination).canonicalFilePath() && !QFile::exists(destination)) {
-                if (!QFile::copy(path, destination)) {
-                    failures << source.fileName() + ": could not copy into app data";
-                    continue;
-                }
-            }
-            const std::string gameId = ss(id);
+            const rr::SupportedRom* catalog = outcome.catalog;
             rr::Game game;
             game.id = gameId;
             game.title = catalog->gameTitle;
@@ -11429,8 +11949,8 @@ private:
             game.series = catalog->series;
             game.releaseYear = catalog->releaseYear;
             game.genres = catalog->genres;
-            game.romPath = ss(QFileInfo(destination).absoluteFilePath());
-            game.romSha1 = ss(hashes->sha1);
+            game.romPath = ss(QFileInfo(outcome.destinationPath).absoluteFilePath());
+            game.romSha1 = ss(outcome.hashes.sha1);
             games_.push_back(std::move(game));
             useSelection_[gameId] = true;
             ++importedCount;
@@ -13768,7 +14288,7 @@ private:
         auto* weightRow = new QHBoxLayout;
         auto* weightLabel = new QLabel("SELECTION WEIGHT");
         weightLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
-        auto* weightSpin = new QSpinBox;
+        auto* weightSpin = new WheelSafeSpinBox;
         weightSpin->setRange(0, 500);
         weightSpin->setSuffix("%");
         weightSpin->setValue(std::clamp(targetGame->selectionWeight, 0, 500));
@@ -13798,13 +14318,13 @@ private:
             auto* goalLabel = new QLabel("LINE GOAL");
             goalLabel->setStyleSheet("color:#9eb0c4;font-size:10px;font-weight:700;letter-spacing:.6px;");
 
-            tetrisTimeLimit = new QSpinBox;
+            tetrisTimeLimit = new WheelSafeSpinBox;
             tetrisTimeLimit->setRange(30, 600);
             tetrisTimeLimit->setSuffix(" s");
             tetrisTimeLimit->setValue(std::clamp(settings.value("tetris/timeLimitSeconds", 180).toInt(), 30, 600));
             styleInput(tetrisTimeLimit);
 
-            tetrisGoalLines = new QSpinBox;
+            tetrisGoalLines = new WheelSafeSpinBox;
             tetrisGoalLines->setRange(1, 100);
             tetrisGoalLines->setSuffix(" lines");
             tetrisGoalLines->setValue(std::clamp(settings.value("tetris/goalLines", 10).toInt(), 1, 100));
@@ -14798,7 +15318,7 @@ private:
         auto* rewindSlider = new QSlider(Qt::Horizontal);
         rewindSlider->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
         rewindSlider->setValue(configuredRewindSeconds());
-        auto* rewindSpin = new QSpinBox;
+        auto* rewindSpin = new WheelSafeSpinBox;
         rewindSpin->setRange(rr::kMinRewindSeconds, rr::kMaxRewindSeconds);
         rewindSpin->setSuffix(" s");
         rewindSpin->setValue(configuredRewindSeconds());
@@ -15011,7 +15531,7 @@ private:
         ramAddrInput->setPlaceholderText("00A6");
         ramAddrInput->setMaximumWidth(100);
         ramAddrInput->setEnabled(nesConnected);
-        auto* ramLenSpin = new QSpinBox;
+        auto* ramLenSpin = new WheelSafeSpinBox;
         ramLenSpin->setRange(1, 32);
         ramLenSpin->setValue(8);
         ramLenSpin->setSuffix(" B");
@@ -15269,6 +15789,7 @@ private:
     QAction* buildAllAction_ = nullptr;
     QAction* buildMissingAction_ = nullptr;
     QPointer<CompileManagerWindow> compileManager_;
+    QTimer* librarySaveTimer_ = nullptr;
     std::deque<QueuedBuild> buildQueue_;
     QStringList buildAllFailures_;
     std::size_t buildAllActive_ = 0;
@@ -15309,6 +15830,8 @@ private:
 } // namespace
 
 int main(int argc, char* argv[]) {
+    QElapsedTimer launchTimer;
+    launchTimer.start();
     QApplication application(argc, argv);
     QApplication::setApplicationName("Retro Roulette");
     QApplication::setApplicationDisplayName("Retro Roulette");
@@ -15358,6 +15881,9 @@ int main(int argc, char* argv[]) {
         "QSlider::groove:horizontal{height:6px;background:#344960;} QSlider::handle:horizontal{width:18px;margin:-6px 0;background:#c5f36b;border:0;}"
         "QToolTip{background:#26384d;color:#fff;border:1px solid #425a73;padding:6px;}"));
     MainWindow window;
+    if (performanceDiagnosticsEnabled()) {
+        writeDiagnosticMessage(QString("Launcher ready in %1 ms").arg(launchTimer.elapsed()), "performance");
+    }
     if (!nativeBuildWorker) window.show();
     if (nativeBuildWorker) {
         const bool buildAll = commandLine.isSet(nativeBuildAllOption);

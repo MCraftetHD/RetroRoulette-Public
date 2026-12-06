@@ -79,7 +79,7 @@ title. Rebuild it and the effect lands.
 
 ### One window name for a capture tool
 
-*Settings → Window & overlay → “Give every game window one name for OBS”*.
+*Settings → General → “Give every game window one name for OBS”*.
 
 With it on, every native game window on every console — NES, SNES, Genesis and
 Game Boy — is titled exactly `Retro Roulette`. Exactly, with no per-game suffix:

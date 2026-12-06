@@ -1673,7 +1673,9 @@ int main() {
             check(det.observe(0x1Cu, 0x17u, 0x00u));  // Credits ending sample 2
         }
 
-        // Verify the provided repo Genesis ROMs match the catalog directly without derived duplicates.
+        // Verify the local Genesis dumps, when present, match the catalog directly
+        // without derived duplicates. `roms/` is local-only (see roms/README.md),
+        // so a public checkout skips this block rather than failing.
         {
             auto readFile = [](const char* path) -> std::vector<std::uint8_t> {
                 std::ifstream in(path, std::ios::binary);
@@ -1688,10 +1690,10 @@ int main() {
                 std::uint32_t crc32;
             };
             const RepoRomExpectation expected[] = {
-                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog (W).md", "Sonic the Hedgehog", 0xE01F6ED5u},
-                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 2 (W).md", "Knuckles in Sonic 2", 0x2AC1E7C6u},
-                {"ROMs/finished/genesis/Sonic The Hedgehog 3 (U).md", "Sonic the Hedgehog 3", 0x9BC192CEu},
-                {"ROMs/finished/genesis/Sonic and Knuckles + Sonic The Hedgehog 3 (W).md", "Sonic 3 & Knuckles", 0x63522553u},
+                {"roms/genesis/catalog/Sonic and Knuckles + Sonic The Hedgehog (W).md", "Sonic the Hedgehog", 0xE01F6ED5u},
+                {"roms/genesis/catalog/Sonic and Knuckles + Sonic The Hedgehog 2 (W).md", "Knuckles in Sonic 2", 0x2AC1E7C6u},
+                {"roms/genesis/catalog/Sonic The Hedgehog 3 (U).md", "Sonic the Hedgehog 3", 0x9BC192CEu},
+                {"roms/genesis/catalog/Sonic and Knuckles + Sonic The Hedgehog 3 (W).md", "Sonic 3 & Knuckles", 0x63522553u},
             };
             for (const auto& item : expected) {
                 const auto bytes = readFile(item.path);

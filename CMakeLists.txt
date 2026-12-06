@@ -6,7 +6,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia WebSockets)
+# Concurrent (part of Qt Base) is used to verify imported cartridges across the
+# thread pool and to import a folder of ROMs without freezing the window.
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Network Multimedia WebSockets Concurrent)
 
 set(NESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nesrecomp")
 set(SNESRECOMP_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snesrecomp")
@@ -142,7 +144,7 @@ add_executable(retro-roulette
   src/shared_seed.cpp
   src/shared_seed.hpp
 )
-target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::WebSockets)
+target_link_libraries(retro-roulette PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Multimedia Qt6::WebSockets Qt6::Concurrent)
 if(WIN32)
   # Build a GUI-subsystem executable so launching it from Explorer does not
   # open a blank console window behind the Qt launcher.
@@ -282,6 +284,11 @@ if(BUILD_TESTING)
     # shape, on any host, and skips itself when cmake is unavailable.
     add_test(NAME install-rules
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/install_rules_test.py)
+    # Publishing rule: no cartridge image may be tracked. The working tree is
+    # allowed to hold local dumps in the ignored roms/ tree, but a dump that
+    # reaches the index is one push away from being shipped.
+    add_test(NAME rom-hygiene
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/rom_hygiene_test.py)
     # A .patch file is a byte-for-byte description of another file, so its line
     # endings are part of its meaning. Git for Windows (core.autocrlf=true)
     # rewrites them to CRLF on checkout and every hunk then fails to match,

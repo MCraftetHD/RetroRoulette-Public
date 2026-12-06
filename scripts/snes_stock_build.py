@@ -13,7 +13,7 @@ plain CMake build against `third_party/snesrecomp` as pinned, with no patches at
 all. The result plays the same game through the same framework: the only
 difference is what this repository adds on top.
 
-    python3 scripts/snes_stock_build.py --rom "ROMs/finished/snes/Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc"
+    python3 scripts/snes_stock_build.py --rom "roms/snes/catalog/Super Mario World 2 - Yoshi's Island (USA) (Rev 1).sfc"
 
 Generation needs the analyzer in `recompiler-rs`, which in turn needs a Rust
 toolchain; that is the same requirement `regen.sh` has when run by hand. Pass

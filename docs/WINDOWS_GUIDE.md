@@ -20,7 +20,7 @@ This guide covers both the least-effort way to run an already-packaged copy and 
 - **Python 3.11+** via `winget`
 - **Visual Studio 2022 Build Tools** (**Desktop development with C++** + Windows SDK) via `winget` / `vs_installer.exe`
 - **Rustup + stable toolchain** via `winget` (for SNES native builds)
-- **Qt 6.8.3 MSVC 2022 64-bit** (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`) via `aqtinstall` (skipped if a compatible Qt 6 MSVC kit is already installed)
+- **Qt 6.8.3 MSVC 2022 64-bit** (`Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`, `Concurrent`) via `aqtinstall` (skipped if a compatible Qt 6 MSVC kit is already installed)
 
 Run from anywhere (clones into `%USERPROFILE%\retro-roulette`, initializes submodules, builds, and deploys):
 
@@ -56,7 +56,7 @@ The first install downloads the Visual Studio C++ workload and can take several 
 Use **64-bit Windows 10 or 11** and install:
 
 1. **Visual Studio 2022** or **Build Tools for Visual Studio 2022**. In Visual Studio Installer, select **Desktop development with C++** and include the Windows 10/11 SDK and MSVC x64/x86 build tools.
-2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, and `WebSockets` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
+2. **Qt 6, MSVC 2022 64-bit**. Install the `Core`, `Gui`, `Widgets`, `Network`, `Multimedia`, `WebSockets`, and `Concurrent` modules. The compiler and Qt kit must match: do not pair an MSVC build with MinGW Qt.
 3. **Git**, **CMake 3.21 or newer**, and **Python 3.11 or newer**. SNES builds also need Git Bash and Rust/Cargo; install Rust with [Rustup](https://rustup.rs/).
 
 The Qt Online Installer may offer several kits. Choose the `msvc2022_64` kit, not a MinGW kit. You do not need to install a separate SDL2 SDK for this repository: the initialized NESRecomp and SNESRecomp checkouts provide the game-build sources and SDL support.
@@ -137,7 +137,7 @@ Copy the entire `dist` folder (including both `bin` and `share`) to another Wind
 
 ## Windows diagnostic logs
 
-The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **General Settings → Library tools**, choose **OPEN LOG FOLDER** to open the per-user app-data directory (usually `%LOCALAPPDATA%\RetroRoulette\RetroRoulette`).
+The Windows launcher records Qt messages, launcher events, and native build/game process output automatically. In **Settings → Library & Advanced**, choose **OPEN LOG FOLDER** to open the per-user app-data directory (usually `%LOCALAPPDATA%\RetroRoulette\RetroRoulette`).
 
 Each launch writes its own file, named for the moment it started: `retro-roulette-YYYYMMDD-HHMMSS.log`. Restarting the launcher therefore never mixes two runs, and the file you send is exactly the run you reproduced — the newest file in the folder is the current session, because it starts with the year and sorts last. The ten most recent sessions are kept and older ones are deleted at startup; set `RR_LOG_KEEP` to another count (1–200), or `RR_LOG_DIR` to write them somewhere else, if you need a different policy. A log begins with the launcher version, the Qt version and the session start time.
 

@@ -84,7 +84,7 @@ beside it, and launch it when the build is current. The pieces that differ from
 the other three are worth knowing.
 
 **Importing.** The ROM dialog accepts `*.gb` and `*.gbc`, and the Game Boy
-bucket is one of the console filters. A cartridge in `ROMs/finished/gb/` can
+bucket is one of the console filters. A cartridge in `roms/gb/catalog/` can
 also be picked up by SCAN FOLDER.
 
 **Building.** A Game Boy build is produced by `scripts/build_gb.py`, not by
